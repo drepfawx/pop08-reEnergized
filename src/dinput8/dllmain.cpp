@@ -2790,6 +2790,7 @@ extern "C" void __fastcall DlcGameplaySettingsAddonDeserialize(void* obj, void* 
 static const uintptr_t ADDR_SUB_517790     = 0x00517790;   // allocate nested object, store pointer
 static const uintptr_t ADDR_OASISINFO_DESER = 0x007D1810;  // ExtraOasisInfo::Deserialize
 static int g_deoiCount = 0;
+void OasisNoteAddon(void* obj);   // see "DLC EXTRA OASIS INFO" -- records the addon instance
 
 extern "C" void __fastcall DlcExtraOasisInfoAddonDeserialize(void* obj, void* /*edx*/, void* stream) {
     uint8_t* o = reinterpret_cast<uint8_t*>(obj);
@@ -2825,6 +2826,7 @@ extern "C" void __fastcall DlcExtraOasisInfoAddonDeserialize(void* obj, void* /*
     if (trace) Log("[dlc] DLCExtraOasisInfoAddon: done, %u entr(ies), %d bytes consumed, ok=%d",
                    n, static_cast<int>(reinterpret_cast<uint8_t*>(CursorOf(stream)) -
                                        reinterpret_cast<uint8_t*>(start)), ok ? 1 : 0);
+    if (ok) OasisNoteAddon(obj);   // slot 12 (register with the manager) is ours now too
     #undef DEOI_STEP
 }
 
@@ -23124,7 +23126,13 @@ static void ResetPerWorldState(const char* why) {
     g_duelGripeReset = true;          // re-arm DuelApplyTick's own throttle (see below)
     g_wsTargetN = 0; g_wsTargetsFor = 0; g_wsAppliedN = 0;   // weak-state addon tables
     g_animMergedN = 0;                // AnimTable merge markers
-    g_locMergedPkg = 0; g_locMergedCnt = 0;   // DLC subtitles: re-merge into the rebuilt package
+    // NOT reset here: g_locMergedPkg / g_locMergedCnt. The live LocalizationPackage belongs to the
+    // GAME, not to the DLC world, and it survives a world rebuild at the same address with our
+    // strings still in it -- so clearing the marker here merged the same 871 strings again on every
+    // save load (8092 -> 8963 -> 9834 -> 10705 -> 11576 -> 12447 in one session, heading for the
+    // 14-bit count ceiling). DlcLocalizationTick's own guard is the correct signal and covers a
+    // genuine rebuild too: it re-merges when the package object changes OR when its count is no
+    // longer the one we left behind. Same reasoning for the ExtraOasisInfoManager merge.
     Log("[world] epoch %u (%s): re-armed duel apply, weak-state tables and anim merges",
         g_worldEpoch, why);
 }
@@ -23450,6 +23458,209 @@ static void DlcLocalizationTick() {
     }
 }
 
+// =================================================================================================
+// DLC EXTRA OASIS INFO -- the other half of the subtitles, and why only a few lines ever showed.
+//
+// Merging the DLC LocalizationPackage made the TEXT reachable, but a spoken line does not look its
+// text up by text id. PC's vocalization path is:
+//
+//     sub_7C5A60(dareId):                                   -- "say this line"
+//         oasis = -1; lineDir = 6; display = 0;
+//         sub_7EB500(ExtraOasisInfoManager, dareId, &oasis, &display, &lineDir)
+//             i = sub_7E0EB0(mgr, dareId)      -- binary search on ExtraOasisInfo+4 (DareID)
+//             if (i != -1) { oasis = elem[+0]; display = elem[+12]; lineDir = elem[+8]; }
+//         if (display && oasis != -1) { ... sub_9914B0(oasis, &text) ... }   -- only now the text
+//
+// So every spoken line needs an ExtraOasisInfo record mapping its DareID to its OasisID, and
+// without one the subtitle is dropped before the localization package is ever consulted. The DLC
+// ships exactly 871 of those records -- one per DLC string, their OasisIDs matching the 871 merged
+// string ids exactly (0 missing either way), 864 of them with DisplaySubtitle=1 -- inside
+// DLCExtraOasisInfoAddon (uid e5298007, 19187 B). Its Deserialize was ported; slot 12, which
+// registers them with the manager, was not. Of the 871 DareIDs only TEN are also base-game
+// DareIDs, and those ten resolve to the BASE GAME's record (a different, wrong OasisID) -- which
+// is exactly the symptom: a handful of lines subtitled, the Prince's and Elika's did not.
+//
+// X360 slot 12 = 0x8269A4B8 -> sub_82722998(dword_82E09860 /*the manager*/, addon+8):
+//     for each element: if sub_826EE778(mgr, DareID) == -1, append it to mgr+8
+//     then sort the whole manager array (sub_82715F60)
+// Slot 13 (0x8269A4C8 -> sub_82722A38) removes them again. Nothing tears the DLC down while it is
+// running, so only slot 12 is ported here.
+//
+// PC specifics, all read out of the retail code rather than assumed:
+//   * the manager instance is dword_F3827C -- sub_801410 constructs it with class hash 3807CDAB
+//   * ExtraOasisInfo is +0 OasisID, +4 DareID, +8 LineDirection, +12 DisplaySubtitle (1 byte)
+//   * the array packs its count PC-style, count = packed & 0x3FFF. sub_7E0EB0 proves it
+//     ("(*(this+3) & 0x3FFF) - 1"); X360's appender uses packed>>18, the same trap the
+//     localization merge already paid for once.
+//   * the lookup is a BINARY SEARCH, so the merged array must be sorted by DareID -- again the
+//     same shape as the string merge, and the same reason a raw append would change nothing.
+static const uintptr_t ADDR_OASIS_MGR_PTR = 0x00F3827C;  // -> the ExtraOasisInfoManager instance
+static const uint32_t  EOI_ARRAY   = 8;    // ExtraOasisInfos: data at +8, packed count at +12
+static const uint32_t  EOI_OASISID = 0;
+static const uint32_t  EOI_DAREID  = 4;
+static const uint32_t  EOI_LINEDIR = 8;
+static const uint32_t  EOI_DISPLAY = 12;
+
+static uint8_t* g_oasisAddons[4]  = {0};
+static int      g_oasisAddonN     = 0;
+static uint32_t g_oasisMergedMgr  = 0;   // the manager we merged into
+static uint32_t g_oasisMergedCnt  = 0;   // and the count we left it at
+static DWORD    g_oasisNextTry    = 0;
+static bool     g_noOasis         = false;   // cfg DLC_NO_OASISINFO
+
+void OasisNoteAddon(void* obj) {
+    if (!obj || g_oasisAddonN >= 4) return;
+    uint8_t* o = reinterpret_cast<uint8_t*>(obj);
+    for (int i = 0; i < g_oasisAddonN; ++i) if (g_oasisAddons[i] == o) return;
+    g_oasisAddons[g_oasisAddonN++] = o;
+    Log("[oasis] captured DLCExtraOasisInfoAddon #%d obj=%p", g_oasisAddonN - 1, o);
+}
+
+// Byte-for-byte the algorithm of sub_7E0EB0 / X360 sub_826EE778, kept in-process so the dedup pass
+// never calls into the engine while the array is half-swapped. Returns true when "dare" is already
+// answered for by "arr".
+static bool OasisHasDare(const uint32_t* arr, uint32_t n, uint32_t dare) {
+    if (!n) return false;
+    uint32_t lo = 0, hi = n - 1;
+    while (lo <= hi) {
+        const uint32_t mid = (lo + hi) >> 1;
+        uint32_t key = 0;
+        if (!ChargeReadU32(arr[mid] + EOI_DAREID, &key)) return false;
+        if (key == dare) return true;
+        if (key < dare) lo = mid + 1;
+        else { if (!mid) return false; hi = mid - 1; }
+    }
+    return false;
+}
+
+static int __cdecl OasisCompareByDare(const void* a, const void* b) {
+    const uint32_t pa = *reinterpret_cast<const uint32_t*>(a);
+    const uint32_t pb = *reinterpret_cast<const uint32_t*>(b);
+    uint32_t ia = 0, ib = 0;
+    __try {
+        ia = *reinterpret_cast<uint32_t*>(pa + EOI_DAREID);
+        ib = *reinterpret_cast<uint32_t*>(pb + EOI_DAREID);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return (ia < ib) ? -1 : (ia > ib) ? 1 : 0;
+}
+
+static bool OasisMergeAddon(uint32_t mgr, uint8_t* addon) {
+    uint32_t dstArr = 0, dstPacked = 0, srcArr = 0, srcPacked = 0;
+    const uint32_t a = reinterpret_cast<uint32_t>(addon);
+    if (!ChargeReadU32(mgr + EOI_ARRAY,     &dstArr)    ||
+        !ChargeReadU32(mgr + EOI_ARRAY + 4, &dstPacked) ||
+        !ChargeReadU32(a   + EOI_ARRAY,     &srcArr)    ||
+        !ChargeReadU32(a   + EOI_ARRAY + 4, &srcPacked)) return false;
+    const uint32_t dstN  = dstPacked & 0x3FFF, srcN = srcPacked & 0x3FFF;
+    const uint32_t flags = dstPacked & 0xF0000000u;
+    if (!srcN || srcN > 0x3FFF || !dstN || dstN > 0x3FFF) {
+        Log("[oasis] implausible counts (manager %u, addon %u) -- not merging", dstN, srcN);
+        return false;
+    }
+    if (!dstArr || IsBadReadPtr(reinterpret_cast<void*>(dstArr), dstN * 4) ||
+        !srcArr || IsBadReadPtr(reinterpret_cast<void*>(srcArr), srcN * 4)) return false;
+
+    const uint32_t* src = reinterpret_cast<const uint32_t*>(srcArr);
+    const uint32_t* dst = reinterpret_cast<const uint32_t*>(dstArr);
+
+    // Which of the DLC's records the manager does not already answer for. Console does exactly this
+    // test, and it matters: ten of the 871 DareIDs collide with base-game lines, and the base game
+    // must keep those (its own dialogue still plays outside the Epilogue).
+    static uint32_t keep[2048];
+    uint32_t nkeep = 0, skipped = 0, bad = 0;
+    for (uint32_t i = 0; i < srcN && nkeep < 2048; ++i) {
+        const uint32_t e = src[i];
+        if (!e || IsBadReadPtr(reinterpret_cast<void*>(e), 16)) { ++bad; continue; }
+        uint32_t dare = 0;
+        if (!ChargeReadU32(e + EOI_DAREID, &dare)) { ++bad; continue; }
+        if (OasisHasDare(dst, dstN, dare)) { ++skipped; continue; }
+        keep[nkeep++] = e;
+    }
+    if (bad) Log("[oasis] %u of %u addon records are unreadable", bad, srcN);
+    if (!nkeep) {
+        Log("[oasis] nothing to add: all %u records already known to the manager", srcN);
+        g_oasisMergedMgr = mgr;
+        g_oasisMergedCnt = dstN;
+        return true;
+    }
+
+    const uint32_t total = dstN + nkeep;
+    if (total > 0x3FFF) {
+        Log("[oasis] %u + %u records would overflow the 14-bit count -- not merging", dstN, nkeep);
+        return false;
+    }
+    void* buf = EngineAlloc(total * 4);
+    if (!buf) { Log("[oasis] EngineAlloc(%u) failed", total * 4); return false; }
+    __try {
+        uint8_t* d = reinterpret_cast<uint8_t*>(buf);
+        memcpy(d, dst, dstN * 4);
+        memcpy(d + dstN * 4, keep, nkeep * 4);
+        qsort(buf, total, 4, &OasisCompareByDare);   // console: sub_82715F60 over the merged range
+        const uint32_t first =
+            *reinterpret_cast<uint32_t*>(reinterpret_cast<uint32_t*>(buf)[0] + EOI_DAREID);
+        const uint32_t last =
+            *reinterpret_cast<uint32_t*>(reinterpret_cast<uint32_t*>(buf)[total - 1] + EOI_DAREID);
+        // Pointer first, THEN the count: a reader that catches us mid-swap sees the new array with
+        // the old, smaller count, which is a sorted prefix and therefore still a valid search. The
+        // other order would hand it the old array with a count past its end.
+        *reinterpret_cast<uint32_t*>(mgr + EOI_ARRAY)     = reinterpret_cast<uint32_t>(buf);
+        *reinterpret_cast<uint32_t*>(mgr + EOI_ARRAY + 4) = flags | total | (total << 14);
+        Log("[oasis] sorted %u records by DareID (%08x .. %08x) -- the lookup is a binary search",
+            total, first, last);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[oasis] merge FAULTED (%08X)", GetExceptionCode());
+        return false;
+    }
+    g_oasisMergedMgr = mgr;
+    g_oasisMergedCnt = total;
+    Log("[oasis] MERGED %u DLC ExtraOasisInfo records into ExtraOasisInfoManager %08x (%u -> %u, "
+        "%u already present)", nkeep, mgr, dstN, total, skipped);
+
+    // A couple of resolved lines on the record, so a future "no subtitles" report can be told apart
+    // from "the record is there and the text is missing".
+    for (uint32_t i = 0, shown = 0; i < nkeep && shown < 4; ++i) {
+        uint32_t oasis = 0, dare = 0, ld = 0;
+        uint32_t disp = 0;
+        if (!ChargeReadU32(keep[i] + EOI_OASISID, &oasis) ||
+            !ChargeReadU32(keep[i] + EOI_DAREID,  &dare)  ||
+            !ChargeReadU32(keep[i] + EOI_LINEDIR, &ld)) continue;
+        __try { disp = *reinterpret_cast<uint8_t*>(keep[i] + EOI_DISPLAY); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
+        Log("[oasis]   dare=%08x -> oasis=%08x lineDir=%u display=%u", dare, oasis, ld, disp);
+        ++shown;
+    }
+    return true;
+}
+
+static void DlcExtraOasisInfoTick() {
+    if (g_oasisAddonN == 0 || g_noOasis) return;
+    const DWORD now = GetTickCount();
+    if (now - g_oasisNextTry < 500) return;
+    g_oasisNextTry = now;
+
+    uint32_t mgr = 0;
+    __try { mgr = *reinterpret_cast<uint32_t*>(ADDR_OASIS_MGR_PTR); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (!mgr || IsBadReadPtr(reinterpret_cast<void*>(mgr), 16)) {
+        static int gripe = 0;
+        if (gripe++ < 4) Log("[oasis] no ExtraOasisInfoManager yet (*%08x = %08x)",
+                             ADDR_OASIS_MGR_PTR, mgr);
+        return;
+    }
+    uint32_t packed = 0;
+    if (!ChargeReadU32(mgr + EOI_ARRAY + 4, &packed)) return;
+    // Same guard as the string merge, and for the same reason: the manager belongs to the game and
+    // survives a world rebuild with our records still in it. Re-merge only when it is a different
+    // manager, or when its count is no longer the one we left behind.
+    if (mgr == g_oasisMergedMgr && (packed & 0x3FFF) == g_oasisMergedCnt) return;
+
+    for (int i = 0; i < g_oasisAddonN; ++i) {
+        uint8_t* o = g_oasisAddons[i];
+        if (!o || IsBadReadPtr(o, 16)) continue;
+        if (OasisMergeAddon(mgr, o)) return;
+    }
+}
+
 static void MissionWatchTick() {
     (void)&WorldFxReport;   // disabled: diagnostic only, called RtClassName on a vtable pointer
     LoadingWatchTick();
@@ -23462,7 +23673,8 @@ static void MissionWatchTick() {
     DuelProbeTick();
     WorldEpochTick();                 // must precede DuelApplyTick: it re-arms what that uses
     DuelApplyTick();
-    DlcLocalizationTick();            // DLC subtitles
+    DlcLocalizationTick();            // DLC subtitles: the TEXT
+    DlcExtraOasisInfoTick();          // DLC subtitles: which spoken line maps to it
     DlcRequestGraphBooksOnDemand();
     DlcGraphAddonApplyTick();
     RuleWatchTick();
@@ -27932,6 +28144,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         if (disabled("DLC_NO_SUBTITLES")) {
             g_noSubs = true;
             Log("[subs] DLC_NO_SUBTITLES set: the DLC LocalizationPackage is not merged");
+        }
+        if (disabled("DLC_NO_OASISINFO")) {
+            g_noOasis = true;
+            Log("[oasis] DLC_NO_OASISINFO set: DLC ExtraOasisInfo records are not registered, so "
+                "spoken DLC lines resolve no subtitle");
         }
         if (disabled("DLC_NO_HOLD_LOADSCREEN")) {
             g_holdKeepLoadScreen = false;
