@@ -23190,6 +23190,7 @@ enum : uint32_t {
     LOC_MGR_PACKAGE   = 16,   // ref slot -> the live LocalizationPackage
     LOC_PKG_LANGUAGE  = 8,
     LOC_PKG_STRINGS   = 12,   // data, packed at +16
+    LOC_STR_TEXT      = 4,    // LocalizedString: +0 TextID, +4 Text (wchar_t*)
 };
 // sub_892F00 allocates the 68-byte manager holder and stores it here (sub_678CE0 is a plain
 // setter). sub_8699D0 fills it, putting the LocalizationManager's ref slot at +0x3C -- the
@@ -23262,6 +23263,81 @@ static uint32_t LocRequestPackage(uint32_t uid, uint32_t* held) {
 // 0x18c5f) are NOT internally sorted, so appending them raw leaves the array unsearchable: the
 // strings are present and simply never found. That was the whole reason the first merge changed
 // nothing on screen.
+// The subtitle font has no glyph for the typographic punctuation the DLC's script is full of: a
+// U+2019 apostrophe draws as an empty box -- "I DIDN[]T SET HIM FREE", which is string 00018994.
+// 385 of the DLC's 871 English lines carry one, so very nearly every other line was affected.
+//
+// This is NOT a conversion fault and it is worth writing down so it is never re-investigated: the
+// converted package is codepoint-identical to the PS3 original (871/871 texts, 0 mismatches, and
+// the only non-ASCII codepoints in it are U+2018 x19, U+2019 x385, U+2026 x130). Retail's own
+// English package uses exactly the same three (U+2018 x1, U+2019 x122, U+2026 x161 across 8092
+// strings), so the font never had them; retail simply rarely hits it, at 1.5% of lines against the
+// DLC's 44%.
+//
+// So fold them to ASCII on the way in. This is the script's OWN fallback spelling, not an
+// invention: string 000186c4 is "I didn't set him free." with a straight apostrophe while 00018994
+// is the same sentence with U+2019, and 00018be7 spells its ellipsis "...". Only the DLC's strings
+// are rewritten -- the base game's array is never walked -- and the pass is idempotent, because
+// after it there is nothing left in the table to match. cfg DLC_NO_GLYPH_FIX.
+static bool     g_noGlyphFix = false;    // cfg DLC_NO_GLYPH_FIX
+static uint32_t g_glyphFixed = 0;
+
+static const wchar_t* GlyphFold(wchar_t c) {
+    switch (c) {
+        case 0x2018: case 0x2019: return L"'";      // single quotes  -- seen, draws as a box
+        case 0x201C: case 0x201D: return L"\"";     // double quotes  -- not in English, be safe
+        case 0x2013: case 0x2014: return L"-";      // en/em dash     -- ditto
+        case 0x2026: return L"...";                 // ellipsis       -- the one length change
+        default: return nullptr;
+    }
+}
+
+static void LocFixGlyphs(const uint32_t* arr, uint32_t n) {
+    if (g_noGlyphFix || !arr || !n) return;
+    uint32_t changed = 0, failed = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t elem = arr[i];
+        if (!elem || IsBadReadPtr(reinterpret_cast<void*>(elem), 8)) continue;
+        wchar_t* text = nullptr;
+        __try { text = *reinterpret_cast<wchar_t**>(elem + LOC_STR_TEXT); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
+        if (!text || IsBadReadPtr(text, 2)) continue;
+
+        // Measure first: most lines need nothing, and the ellipsis is the one fold that grows.
+        uint32_t len = 0, out = 0;
+        bool needs = false;
+        __try {
+            for (; len < 4096 && text[len]; ++len) {
+                const wchar_t* rep = GlyphFold(text[len]);
+                if (!rep) { ++out; continue; }
+                needs = true;
+                while (*rep++) ++out;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
+        if (!needs) continue;
+
+        wchar_t* buf = reinterpret_cast<wchar_t*>(EngineAlloc((out + 1) * 2));
+        if (!buf) { ++failed; continue; }
+        __try {
+            uint32_t w = 0;
+            for (uint32_t k = 0; k < len; ++k) {
+                const wchar_t* rep = GlyphFold(text[k]);
+                if (!rep) { buf[w++] = text[k]; continue; }
+                while (*rep) buf[w++] = *rep++;
+            }
+            buf[w] = 0;
+            // The old buffer belongs to the package and is left alone: it is freed with the package,
+            // and nothing else points at it by then.
+            *reinterpret_cast<wchar_t**>(elem + LOC_STR_TEXT) = buf;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { ++failed; continue; }
+        ++changed;
+    }
+    g_glyphFixed += changed;
+    if (changed || failed)
+        Log("[subs] glyph fold: rewrote %u of %u DLC strings to ASCII punctuation (%u failed) -- "
+            "the subtitle font has no U+2018/U+2019/U+2026", changed, n, failed);
+}
+
 static int __cdecl LocCompareById(const void* a, const void* b) {
     const uint32_t pa = *reinterpret_cast<const uint32_t*>(a);
     const uint32_t pb = *reinterpret_cast<const uint32_t*>(b);
@@ -23293,6 +23369,9 @@ static bool LocMergeStrings(uint32_t live, uint32_t pkg) {
     }
     if (!srcArr || IsBadReadPtr(reinterpret_cast<void*>(srcArr), srcN * 4)) return false;
     if (dstN && (!dstArr || IsBadReadPtr(reinterpret_cast<void*>(dstArr), dstN * 4))) return false;
+
+    // Before anything points at them: fold the punctuation the subtitle font cannot draw.
+    LocFixGlyphs(reinterpret_cast<const uint32_t*>(srcArr), srcN);
 
     void* buf = EngineAlloc(total * 4);
     if (!buf) { Log("[subs] EngineAlloc(%u) failed", total * 4); return false; }
@@ -28144,6 +28223,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         if (disabled("DLC_NO_SUBTITLES")) {
             g_noSubs = true;
             Log("[subs] DLC_NO_SUBTITLES set: the DLC LocalizationPackage is not merged");
+        }
+        if (disabled("DLC_NO_GLYPH_FIX")) {
+            g_noGlyphFix = true;
+            Log("[subs] DLC_NO_GLYPH_FIX set: DLC strings keep U+2018/U+2019/U+2026, which the "
+                "subtitle font draws as empty boxes");
         }
         if (disabled("DLC_NO_OASISINFO")) {
             g_noOasis = true;
