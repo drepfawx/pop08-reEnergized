@@ -7880,6 +7880,7 @@ static const uint32_t  IN_GAME_STATE_KEY      = 4;
 static void SaveLoadSetContext(int on);
 static void DlcSessionWorldReset();
 static void ResetPerWorldState(const char* why);   // defined with the world-epoch block
+static void ResetEnergizeWorldState();             // defined with the energize block
 extern bool g_ourNewGame;
 bool     g_epilogueLaunch = false;   // the pending new game is the Epilogue's
 volatile LONG g_alertChoice = 0;     // alert answer waiting for the menu's exit animation: 1 New, 2 Load
@@ -23126,6 +23127,7 @@ static void ResetPerWorldState(const char* why) {
     g_duelGripeReset = true;          // re-arm DuelApplyTick's own throttle (see below)
     g_wsTargetN = 0; g_wsTargetsFor = 0; g_wsAppliedN = 0;   // weak-state addon tables
     g_animMergedN = 0;                // AnimTable merge markers
+    ResetEnergizeWorldState();        // energize cycles refer to entities the rebuild destroyed
     // NOT reset here: g_locMergedPkg / g_locMergedCnt. The live LocalizationPackage belongs to the
     // GAME, not to the DLC world, and it survives a world rebuild at the same address with our
     // strings still in it -- so clearing the marker here merged the same 871 strings again on every
@@ -25907,6 +25909,198 @@ static void FireActionEventArray(void* owner, uint32_t off, const char* what) {
 // stop spawning when the field moved.
 static const uint32_t EO_WALL = 0x3C;
 
+// --- THE WALL'S OWN VOLUME ---------------------------------------------------------------------
+//
+// The probe answered both open questions at once, and it also found a bug older than this work.
+//
+// A PC Entity carries the volume block at exactly the X360 offset. Dumped off the live wall:
+//
+//     +164  -5.159  -5.823  -8.553      <- A
+//     +176   7.122   6.528   8.562      <- B
+//     +188   00000000                   <- shape type 0 (box)
+//     +192   3628b8d0                   <- and the wall itself was 3628b8c0, i.e. wall + 0x10
+//
+// That last dword is the giveaway. sub_82255C70's box branch does `_R11 = *(a1 + 28)` and then
+// `lvx128 v34, r11, 48`, so a1+28 is a pointer to a TRANSFORM and the translation sits at +48 of
+// it. The pointer here is the entity's own matrix at +16, and 16 + 48 = 64.
+//
+// Which means the position read this file has used all along -- matrix + 12 / 28 / 44, the 4th
+// COLUMN -- was reading the wrong three floats. This engine puts translation in the 4th ROW. That
+// is why every poll logged `prince d=0.00 elika d=0.00`: all three reads returned (0,0,0), so
+// every distance was zero, every actor was "on" every wall, and nothing could ever disappear.
+// It also means the nearest-wall matching in RecordWallContact has been picking arbitrarily since
+// the day it was written -- it just never showed, because a wrong-but-consistent zero still
+// selects a wall.
+static const uint32_t ENT_MATRIX = 16;    // 4x4 row-major; rows 0..2 are the basis, row 3 = pos
+static const uint32_t ENT_VOLUME = 164;   // A(3) at +0, B(3) at +12, type at +24, transform at +28
+
+// X360 passes the margin as the third argument of sub_82255C70: 4.0 from the wall-run states
+// (10/11/14) and flt_82D666DC = 0.5 from state 8. The actor is a sphere of that radius.
+static float    g_energizeMargin  = 4.0f;    // cfg DLC_ENERGIZE_MARGIN (X360: 4.0, or 0.5 in state 8)
+static uint32_t g_energizeCrossMs = 10000;   // cfg DLC_ENERGIZE_CROSS_MS; 0 disables the rule
+
+static bool ReadVec3(void* base, uint32_t off, float* out) {
+    __try {
+        uint8_t* b = reinterpret_cast<uint8_t*>(base);
+        out[0] = *reinterpret_cast<float*>(b + off);
+        out[1] = *reinterpret_cast<float*>(b + off + 4);
+        out[2] = *reinterpret_cast<float*>(b + off + 8);
+        return (out[0] == out[0]) && (out[1] == out[1]) && (out[2] == out[2]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// Console's shape test, box case, on the PC data. The point goes into the wall's local frame --
+// subtract the translation, then project onto each basis row, which inverts an orthonormal
+// rotation -- and is then compared against the box grown by the margin. `above` reports the
+// player standing on the upper face, which console separates out through the movement state.
+static bool PointInWallVolume(void* wall, const float* p, float margin, float* outSlack, bool* above) {
+    *outSlack = 1e9f; *above = false;
+    if (!wall || IsBadReadPtr(wall, ENT_VOLUME + 32)) return false;
+    uint32_t type = 0;
+    __try { type = *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(wall) + ENT_VOLUME + 24); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+
+    float lo[3], hi[3], t[3], r0[3], r1[3], r2[3];
+    if (!ReadVec3(wall, ENT_VOLUME,      lo) || !ReadVec3(wall, ENT_VOLUME + 12, hi)) return false;
+    if (!ReadVec3(wall, ENT_MATRIX + 48, t)) return false;
+    if (!ReadVec3(wall, ENT_MATRIX,      r0) || !ReadVec3(wall, ENT_MATRIX + 16, r1) ||
+        !ReadVec3(wall, ENT_MATRIX + 32, r2)) return false;
+
+    const float d[3] = { p[0] - t[0], p[1] - t[1], p[2] - t[2] };
+    const float l[3] = { d[0]*r0[0] + d[1]*r0[1] + d[2]*r0[2],
+                         d[0]*r1[0] + d[1]*r1[1] + d[2]*r1[2],
+                         d[0]*r2[0] + d[1]*r2[1] + d[2]*r2[2] };
+
+    if (type == 1) {                       // sphere: B[0] is the radius
+        const float dist = sqrtf(l[0]*l[0] + l[1]*l[1] + l[2]*l[2]);
+        *outSlack = dist - (hi[0] + margin);
+        return *outSlack <= 0.0f;
+    }
+    // Worst axis overshoot; <= 0 means inside the grown box.
+    float worst = -1e9f;
+    for (int i = 0; i < 3; ++i) {
+        const float over = (l[i] < lo[i]) ? (lo[i] - l[i] - margin)
+                         : (l[i] > hi[i]) ? (l[i] - hi[i] - margin) : -margin;
+        if (over > worst) worst = over;
+    }
+    *outSlack = worst;
+
+    // Standing on the top face must not hold the wall, and getting that right takes two corrections
+    // the first cut missed.
+    //
+    // 1. The up axis is not local Z. l[] is in the WALL's frame, and these walls are rotated -- a
+    //    vertical slab's local Z is along its face, not the world vertical. Pick the local axis
+    //    whose world-space direction is most vertical instead. row_i IS local axis i expressed in
+    //    world coordinates, so row_i[2] is its world-Z component; the largest |row_i[2]| wins, and
+    //    its sign says whether "up" is towards hi or towards lo.
+    // 2. The test has to use the UNGROWN box. The actor's origin is at his feet, so standing on the
+    //    top face puts him AT that face -- which the margin (4.0) then swallows whole, reporting
+    //    him comfortably inside. That is why collision survived until the player stepped off.
+    int   up = 2;
+    float best = -1.0f;
+    const float* rows[3] = { r0, r1, r2 };
+    for (int i = 0; i < 3; ++i) {
+        const float a = (rows[i][2] < 0.0f) ? -rows[i][2] : rows[i][2];
+        if (a > best) { best = a; up = i; }
+    }
+    const float eps = 0.25f;
+    *above = (rows[up][2] >= 0.0f) ? (l[up] >= hi[up] - eps) : (l[up] <= lo[up] + eps);
+    return worst <= 0.0f;
+}
+
+// --- THE ACTOR POLL (X360 sub_8262A7B0's real stage-C gate) ------------------------------------
+//
+// The collision-hook guard this replaces was the wrong mechanism, not just the wrong window.
+// RecordWallContact is driven by our hook on sub_844DB0, whose job is resolving surface
+// sound/material -- it fires on discrete events (footsteps, impacts), not continuously while you
+// are touching something. An 800 ms window against an event-driven signal lapses while the player
+// is still very much on the wall, which is why the wall dropped out from under him and why the
+// HOLD line never printed once.
+//
+// Console does not look at collisions at all. X360 sub_8262A7B0 POLLS, every update:
+//
+//     prince = resolve(dword_82E09520 + 16)          // PC: dword_F37F34
+//     state  = sub_822103F8(<his action slot>, 1)
+//     if (state == 10 || state == 11 || state == 14)
+//         if (sub_82255C70(wallVolume, actorPos)) this[55] = 1      // "the Prince was on it"
+//     else if (state == 8)
+//         ... the same test against a different volume ...
+//     ... then all of it again for dword_82E09524 (PC: dword_F37F38) -> this[56]
+//
+//     stage C fires only when:  deadline && (!this[55] || this[56] == 1) && !touchingRightNow
+//
+// Two rules in there, and we had neither:
+//   * a POLL, so it cannot miss a frame the way an event can;
+//   * `!this[55] || this[56]` -- those bytes are sticky, never cleared in that function. The wall
+//     does not vanish once the Prince has been on it until Elika has been on it too. It waits for
+//     BOTH of them to cross. That is a gameplay rule, not a safety margin.
+//
+// The two singletons are identified from their constructors: X360 sub_826408A8 stores class hash
+// 0x62282978 (BhvPrince) at +0x0C and parks itself in dword_82E09520; PC sub_6C4080 is the same
+// function, hash and all, and parks itself in dword_F37F34. Likewise sub_82640918 / sub_6C40C0 with
+// 0x63033FAA -> dword_F37F38. Each holds the live entity in a reference slot at +16.
+//
+// WHAT IS STILL APPROXIMATE, and it is only the shape test. Console asks
+// sub_82255C70(volume, point) whether the actor is inside the wall's own volume -- 8 floats at
+// entity+164 on X360, six floats plus a shape type at +24 and a flag at +28. Whether a PC Entity
+// carries that block at the same offset is not established, so this polls plain distance to the
+// wall's transform origin instead, against ENERGIZE_NEAR_UNITS. The dump below prints the bytes
+// where that volume would live, so the real test can replace the radius once the layout is
+// confirmed; everything else here is the console rule.
+static const uintptr_t ADDR_ACTOR_PRINCE = 0x00F37F34;   // X360 dword_82E09520, BhvPrince 62282978
+static const uintptr_t ADDR_ACTOR_ELIKA  = 0x00F37F38;   // X360 dword_82E09524,          63033FAA
+static const uint32_t  ACTOR_ENTITY_SLOT = 16;           // ref slot -> the live entity
+
+static int   g_energizeVolDump   = 0;
+
+// The entity one of the two trackers currently points at, or null.
+static void* EnergizeActor(uintptr_t holderGlobal) {
+    __try {
+        const uint32_t holder = *reinterpret_cast<uint32_t*>(holderGlobal);
+        if (!holder || IsBadReadPtr(reinterpret_cast<void*>(holder), ACTOR_ENTITY_SLOT + 4)) return nullptr;
+        void* slot = *reinterpret_cast<void**>(holder + ACTOR_ENTITY_SLOT);
+        return DerefRefSlot(slot);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+
+// Translation out of the entity's transform. Exactly the read RecordWallContact already uses for
+// the wall, which the nearest-wall matching has been relying on all along, so the offsets are not
+// a new assumption.
+static bool EntityPos(void* e, float* out) {
+    if (!e || IsBadReadPtr(e, ENT_MATRIX + 64)) return false;
+    return ReadVec3(e, ENT_MATRIX + 48, out);
+}
+
+// One-shot dump of where the wall's volume block would be if a PC Entity matches the X360 layout.
+// Read-only, three walls, then silent.
+static void DumpWallVolume(void* wall) {
+    if (g_energizeVolDump >= 3 || !wall || IsBadReadPtr(wall, 200)) return;
+    ++g_energizeVolDump;
+    __try {
+        uint8_t* b = reinterpret_cast<uint8_t*>(wall);
+        Log("[dlc] energize: wall %p volume probe (X360 keeps 6 floats + type@+24 + flag@+28 "
+            "at entity+164):", wall);
+        for (uint32_t off = 152; off <= 200; off += 16) {
+            Log("[dlc]   +%3u  %10.3f %10.3f %10.3f %10.3f   | %08x %08x %08x %08x", off,
+                *reinterpret_cast<float*>(b + off),      *reinterpret_cast<float*>(b + off + 4),
+                *reinterpret_cast<float*>(b + off + 8),  *reinterpret_cast<float*>(b + off + 12),
+                *reinterpret_cast<uint32_t*>(b + off),   *reinterpret_cast<uint32_t*>(b + off + 4),
+                *reinterpret_cast<uint32_t*>(b + off + 8), *reinterpret_cast<uint32_t*>(b + off + 12));
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+}
+
+// Console's per-update presence test, one actor. `onTop` reports the case console separates with
+// the movement state (10/11/14 wall-ish vs 8): standing on the wall's upper surface must NOT hold
+// it, or the player could park on a wall forever.
+static bool ActorOnWall(void* actor, void* wall, float* outSlack, bool* onTop) {
+    float p[3];
+    *outSlack = 1e9f; *onTop = false;
+    if (!EntityPos(actor, p)) return false;
+    const bool in = PointInWallVolume(wall, p, g_energizeMargin, outSlack, onTop);
+    return in && !*onTop;
+}
+
 // Per-EnergizeObject runtime state.
 // Deliberately kept in a side table rather than in the object's own runtime fields (PS3 uses
 // +160/+164 for the two spawned refs and byte +168 as a one-shot init flag): our synthesized
@@ -25921,9 +26115,46 @@ struct EnergizeState {
     void*    spawnedB;
     bool     initialized;  // one-shot initial deactivation on discovery
     uint32_t lastContact;  // GameTimeMs() of last vertical wall contact (wall run / jump)
+    uint32_t lastNear;     // GameTimeMs() an actor was last polled inside the wall (console's !v37)
+    bool     princeWasOn;  // X360 this[55] -- sticky for the whole cycle
+    bool     elikaWasOn;   // X360 this[56] -- sticky; the wall waits for BOTH to cross
 };
 static EnergizeState g_energize[64];
 static int           g_energizeStateCount = 0;
+
+// Collision-hook census, declared up here because the world reset below clears it.
+static uint32_t g_wcCalls = 0, g_wcTopReject = 0, g_wcRecorded = 0, g_wcNoMatch = 0;
+
+// RULE (the one this file already states for ResetPerWorldState, and that this table quietly
+// broke): anything keyed on "already did this" has to be re-armed when the world is rebuilt.
+//
+// A save load tears the world down and builds a new one. The EnergizeObjects themselves survive --
+// they come out of the DLCWorld bundle, and the allocator hands back the same addresses -- but
+// everything this table remembers ABOUT them does not: the wall Entity, the spawned FX, and the
+// stage the cycle had reached all belonged to the world that was just destroyed.
+//
+// Keeping the old rows meant EnergizeStateFor matched the surviving EnergizeObject pointer and
+// handed back a row with `initialized` already true, so the one-shot "start hidden and non-solid"
+// pass never ran on the new world's wall. The wall came back up in whatever half-state the mesh
+// defaulted to -- drawn, but with nothing having enabled its collider -- and no cycle was ever
+// going to take it down again, because the row also claimed a stage it had reached before the
+// reload. Hence: materialised forever, visuals only.
+//
+// Unlike the addon lists, which are validated rather than discarded because their objects really do
+// survive, every pointer in here is world-scoped. Dropping the rows is the correct answer; the next
+// tick re-adds each object with a clean row and runs the initial deactivation.
+static void ResetEnergizeWorldState() {
+    if (g_energizeStateCount)
+        Log("[dlc] energize: world rebuilt -- dropping %d cycle state(s); the walls re-arm from "
+            "scratch", g_energizeStateCount);
+    memset(g_energize, 0, sizeof(g_energize));
+    g_energizeStateCount = 0;
+    g_energizeArmed       = false;
+    g_lastActivatedPlate  = nullptr;
+    g_lastActivatedParams = nullptr;
+    g_wcCalls = g_wcTopReject = g_wcRecorded = g_wcNoMatch = 0;
+    g_energizeVolDump = 0;
+}
 
 static EnergizeState* EnergizeStateFor(void* obj) {
     for (int i = 0; i < g_energizeStateCount; ++i)
@@ -25935,7 +26166,6 @@ static EnergizeState* EnergizeStateFor(void* obj) {
     return s;
 }
 
-static uint32_t g_wcCalls = 0, g_wcTopReject = 0, g_wcRecorded = 0, g_wcNoMatch = 0;
 
 static void RecordWallContact(void* hitRecord) {
     if (!hitRecord) return;
@@ -25980,10 +26210,9 @@ static void RecordWallContact(void* hitRecord) {
             break;
         }
 
-        uint8_t* wb = reinterpret_cast<uint8_t*>(wall);
-        float wx = *reinterpret_cast<float*>(wb + 16 + 12);
-        float wy = *reinterpret_cast<float*>(wb + 16 + 28);
-        float wz = *reinterpret_cast<float*>(wb + 16 + 44);
+        float wpos[3] = {0, 0, 0};
+        if (!ReadVec3(wall, ENT_MATRIX + 48, wpos)) continue;   // 4th ROW, not the 4th column
+        float wx = wpos[0], wy = wpos[1], wz = wpos[2];
         float dx = hx - wx;
         float dy = hy - wy;
         float dz = hz - wz;
@@ -26674,6 +26903,9 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         st->stage = 1; // Armed, waiting for AppearanceTime
         st->stageAt = now;
         st->lastContact = 0;
+        st->lastNear = 0;
+        st->princeWasOn = false;
+        st->elikaWasOn  = false;
         Log("[dlc] energize: ARMED plate ctx=%p eo=%p -> delays: appear=%.2fs (endA=%ums), warn=%.2fs (endB=%ums), dis=%.2fs (endC=%ums)",
             ctx, obj, appearT, endA, warnT, endB, disT, endC);
     } else if (armThisPass && (g_lastActivatedPlate == ctx || g_lastActivatedParams == params) &&
@@ -26705,6 +26937,30 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         }
         g_energizeRemainingSec = 999.0f;
         return;
+    }
+
+    // Console polls both actors against the wall every update, whatever stage it is in, and the
+    // two "was on it" bytes are sticky for the cycle. Do the same before any stage test reads them.
+    if (st->stage >= 2) {
+        void* wall = DerefRefSlot(*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(obj) + EO_WALL));
+        if (wall) {
+            DumpWallVolume(wall);
+            float dP = 1e9f, dE = 1e9f;
+            bool topP = false, topE = false;
+            const bool pOn = ActorOnWall(EnergizeActor(ADDR_ACTOR_PRINCE), wall, &dP, &topP);
+            const bool eOn = ActorOnWall(EnergizeActor(ADDR_ACTOR_ELIKA),  wall, &dE, &topE);
+            if (pOn) { st->princeWasOn = true; st->lastNear = now; }
+            if (eOn) { st->elikaWasOn  = true; st->lastNear = now; }
+            static uint32_t s_pollLog = 0;
+            if (MsSince(now, s_pollLog) > 1000) {
+                s_pollLog = now;
+                Log("[dlc] energize: poll eo=%p  prince slack=%.2f%s%s  elika slack=%.2f%s%s  "
+                    "(margin %.1f) sticky P=%d E=%d", obj,
+                    dP, topP ? " TOP" : "", pOn ? " ON" : "",
+                    dE, topE ? " TOP" : "", eOn ? " ON" : "",
+                    g_energizeMargin, st->princeWasOn ? 1 : 0, st->elikaWasOn ? 1 : 0);
+            }
+        }
     }
 
     // Remaining active time (for CE / diagnostics)
@@ -26739,20 +26995,38 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         // Wall NEVER disappears while the player is grinding/running on its vertical face
         // or within 800ms of jumping off it.
         // Standing on top does NOT count (normal.Z >= 0.5f), so the wall will disappear under the player.
-        if (st->lastContact != 0 && MsSince(now, st->lastContact) < 800) {
-            // Player is currently grinding on the wall or jumping between it: hold solid
+        // X360: `v41 >= v42 && (!this[55] || this[56] == 1) && !v37`.
+        //   !v37                     -- nobody is on the wall right now (the poll above)
+        //   (!this[55] || this[56])  -- if the Prince has been on it, Elika must have been too
+        // The old collision signal is kept as a second opinion: it costs nothing and it catches a
+        // grind whose transform origin happens to sit outside the radius.
+        const bool nearNow    = (st->lastNear    != 0 && MsSince(now, st->lastNear)    < 400);
+        const bool contactNow = (st->lastContact != 0 && MsSince(now, st->lastContact) < 800);
+        // Console has no time limit on this: its presence test cannot miss Elika, so the wall can
+        // wait forever and will always be released. Ours is an approximation, so an Elika who never
+        // registers would hang the wall up permanently. Cap how long the rule may hold past the
+        // deadline; DLC_ENERGIZE_CROSS_MS=0 disables the rule entirely.
+        const bool crossHoldLive = (g_energizeCrossMs > 0) &&
+                                   (MsSince(now, st->stageAt) < static_cast<int32_t>(endC + g_energizeCrossMs));
+        const bool bothCrossed = (!st->princeWasOn || st->elikaWasOn) || !crossHoldLive;
+        if (nearNow || contactNow || !bothCrossed) {
             if (g_energizeWallLog < 200) {
                 ++g_energizeWallLog;
-                Log("[dlc] energize: HOLD eo=%p at %ums (target %ums) -- contact %dms ago",
-                    obj, elapsed, endC, MsSince(now, st->lastContact));
+                Log("[dlc] energize: HOLD eo=%p at %ums (target %ums) -- %s%s%s", obj, elapsed, endC,
+                    nearNow    ? "actor on the wall " : "",
+                    contactNow ? "collision contact " : "",
+                    !bothCrossed ? "waiting for Elika to cross" : "");
             }
             return;
         }
 
         Log("[dlc] energize: STAGE C (DISAPPEAR) for eo=%p at %ums (target %ums) - cycle complete "
-            "[lastContact=%u, %dms ago | hook calls=%u recorded=%u topReject=%u noMatch=%u]",
-            obj, elapsed, endC, st->lastContact,
+            "[near %dms ago, contact %dms ago, sticky P=%d E=%d | hook calls=%u recorded=%u "
+            "topReject=%u noMatch=%u]",
+            obj, elapsed, endC,
+            st->lastNear    ? MsSince(now, st->lastNear)    : -1,
             st->lastContact ? MsSince(now, st->lastContact) : -1,
+            st->princeWasOn ? 1 : 0, st->elikaWasOn ? 1 : 0,
             g_wcCalls, g_wcRecorded, g_wcTopReject, g_wcNoMatch);
         EnergizeWall(obj, 0, ctx, "stage C");
         FireStage(obj, params, 2, "stageC");
@@ -28146,6 +28420,30 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             return false;
         };
 
+        // Same scan, but hands back the number after `KEY=`. Used for the tuning knobs that are
+        // not simple on/off switches.
+        auto cfgFloat = [&](const char* v, float dflt) -> float {
+            char buf[64];
+            if (GetEnvironmentVariableA(v, buf, sizeof(buf)) != 0) return (float)atof(buf);
+            size_t vlen = strlen(v);
+            const char* p = cfg;
+            while (p && *p) {
+                while (*p == 0x20 || *p == 0x09 || *p == 0x0D || *p == 0x0A) ++p;
+                if (!*p) break;
+                const char* eol = p;
+                while (*eol && *eol != 0x0D && *eol != 0x0A) ++eol;
+                if (*p != 0x23 && (size_t)(eol - p) > vlen && strncmp(p, v, vlen) == 0 &&
+                    p[vlen] == 0x3D) {
+                    size_t n = (size_t)(eol - p) - vlen - 1;
+                    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+                    memcpy(buf, p + vlen + 1, n); buf[n] = 0;
+                    return (float)atof(buf);
+                }
+                p = eol;
+            }
+            return dflt;
+        };
+
         // Opt-in: only boots into the DLC world when dlc_dll.cfg (or an env var) says so, so the
         // stock game is untouched by default.
         // These were bundled under one flag, and that was the bug: PatchBootWorld() rewrites the
@@ -28334,6 +28632,13 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             Log("[subs] DLC_NO_GLYPH_FIX set: DLC strings keep U+2018/U+2019/U+2026, which the "
                 "subtitle font draws as empty boxes");
         }
+        // DLC_ENERGIZE_NEAR=<units> / DLC_ENERGIZE_TOP=<units>: the radius the actor poll counts
+        // as "on the wall", and how far above the wall origin counts as standing on top of it.
+        // Both stand in for console's shape test until the PC Entity volume offset is confirmed.
+        g_energizeMargin  = cfgFloat("DLC_ENERGIZE_MARGIN", g_energizeMargin);
+        g_energizeCrossMs = (uint32_t)cfgFloat("DLC_ENERGIZE_CROSS_MS", (float)g_energizeCrossMs);
+        Log("[dlc] energize: actor poll margin=%.2f units, both-crossed hold capped at %u ms",
+            g_energizeMargin, g_energizeCrossMs);
         if (disabled("DLC_NO_OASISINFO")) {
             g_noOasis = true;
             Log("[oasis] DLC_NO_OASISINFO set: DLC ExtraOasisInfo records are not registered, so "
