@@ -1,0 +1,7 @@
+LIBRARY dinput8
+EXPORTS
+    DirectInput8Create
+    g_togglePlates
+    g_toggleWalls
+    g_toggleArm
+    g_energizeRemainingSec
