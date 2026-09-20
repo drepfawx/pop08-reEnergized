@@ -25193,6 +25193,76 @@ static bool PatchShutdownDeferredDelete() {
 // This is the missing piece: what the PLAYER USING THE PLATE actually triggers. Rather than keep
 // guessing at PS3 dispatch paths, observe it. If an engine-initiated call appears the moment a
 // plate is used, that is the trigger to arm the energize from.
+// --- GAME TIME ------------------------------------------------------------------------------
+//
+// Everything energize does is timed, and all of it used to run on GetTickCount(), i.e. wall clock.
+// That is why the wall kept counting down behind the pause menu: our tick is driven from
+// PeekMessageA, which keeps pumping while the game is paused, and wall time keeps moving.
+//
+// The engine has its own clock, and it already does the right thing. PC sub_4F4340 is the per-frame
+// advance (the exact twin of X360 sub_829E6498) and it keeps TWO clocks:
+//
+//     ++dword_E44FC0;                                  // frames, never stops
+//     qword_F33318 += dword_E44FBC;                    // clock A, never stops
+//     qword_F332F0  = qword_F33318 / 30;
+//     if ((*(dword_F3332C + 4) & 0x3FFF) == 0) {       // the pause-request list is EMPTY
+//         ++dword_E44FC4;                              // frames of actual gameplay
+//         qword_F33320 += dword_E44FBC;                // clock B -- the GAME clock
+//         qword_F312E8  = qword_F33320 / 30;           // ...published here
+//     }
+//
+// dword_F3332C is the pause-requester list (X360 dword_82E33D2C); sub_518D70(requester, on/off) is
+// what adds to and removes from it -- the PC twin of X360 sub_82A0F960. Anything that pauses the
+// game, the pause menu included, is one entry in that list, so "the list is empty" IS "the game is
+// running".
+//
+// The unit comes out of sub_4E9F20(float frameMs), which sets dword_E44FBC = (int)(frameMs*30+0.1):
+// the clocks count 30ths of a millisecond, so clock B / 30 -- qword_F312E8 -- is game time in
+// MILLISECONDS. That makes it a drop-in for GetTickCount() with the same unit and the same
+// unsigned-subtraction wrap behaviour, except that it stops while the game is paused.
+//
+// Using it rather than detecting the pause menu ourselves also covers everything else that pauses
+// the game for free: cutscenes, the map, loading, an unplugged controller.
+static const uintptr_t ADDR_GAME_TIME_MS    = 0x00F312E8;   // qword, ms, stops while paused
+static const uintptr_t ADDR_PAUSE_REQUESTS  = 0x00F3332C;   // -> +4, count = packed & 0x3FFF
+
+// Low dword only: it wraps at 49.7 days of game time, exactly like GetTickCount, and every caller
+// here does unsigned `now - then` arithmetic, which is wrap-safe.
+// Deliberately NOT falling back to GetTickCount when the clock is not live yet: the two are on
+// completely different origins, so a fallback would make one `now - then` span the switch and read
+// as tens of millions of milliseconds, firing every stage at once. Zero is safe -- every consumer
+// only ever compares these values against each other, and nothing arms before gameplay runs.
+static uint32_t GameTimeMs() {
+    __try { return *reinterpret_cast<uint32_t*>(ADDR_GAME_TIME_MS); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// Every elapsed in this file goes through here.
+//
+// GetTickCount could be subtracted raw: it is coarse (~15.6 ms) and monotonic, so two reads taken
+// at different points in a frame almost always returned the SAME value and `now - then` was never
+// negative. The game clock is not like that. It steps exactly once per frame, inside sub_4F4340,
+// and the energize code samples it from two different places in the frame: RecordWallContact runs
+// from the collision hook, EnergizeObjectTick runs from our PeekMessageA tick. Straddle the step --
+// contact recorded after it, `now` sampled before it -- and an unsigned `now - lastContact`
+// underflows to ~4.29 billion, which is not < 800, so the wall vanished while the player was
+// standing on it. Intermittent, and exactly the reported symptom.
+//
+// Signed arithmetic is correct for both orders: a timestamp slightly in the future yields a small
+// negative span, which compares as "just happened" instead of "an eternity ago". It stays wrap-safe
+// at the 49.7-day rollover for the same reason the unsigned form was.
+static int32_t MsSince(uint32_t now, uint32_t then) {
+    return static_cast<int32_t>(now - then);
+}
+
+// Diagnostic only -- the state machine never asks, because a frozen clock already says it.
+static bool GamePaused() {
+    __try {
+        const uint32_t list = *reinterpret_cast<uint32_t*>(ADDR_PAUSE_REQUESTS);
+        if (!list || IsBadReadPtr(reinterpret_cast<void*>(list), 8)) return false;
+        return (*reinterpret_cast<uint32_t*>(list + 4) & 0x3FFF) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 static const uintptr_t ADDR_PLATE_ACTIVATE = 0x006DEC90;
 static bool     g_inOurPlateCall = false;
 static bool     g_energizeArmed  = false;
@@ -25450,8 +25520,8 @@ extern "C" void __cdecl OnPlateBounce(void* params, void* plate) {
         if (type == 6) { // MagicType_Energizer
             static uint32_t s_lastBounceTime = 0;
             static void* s_lastBouncePlate = nullptr;
-            uint32_t now = GetTickCount();
-            if (s_lastBouncePlate != plate || (now - s_lastBounceTime > 3000)) {
+            uint32_t now = GameTimeMs();
+            if (s_lastBouncePlate != plate || MsSince(now, s_lastBounceTime) > 3000) {
                 s_lastBouncePlate = plate;
                 s_lastBounceTime = now;
                 Log("[dlc] ENERGIZE PLATE BOUNCED! Triggering energize cycle for plate=%p", plate);
@@ -25492,9 +25562,9 @@ extern "C" void __cdecl OnPlateEventDispatch(void* thisPtr, void* a2, void* a3) 
         }
 
         static uint32_t s_lastLog = 0;
-        uint32_t now = GetTickCount();
+        uint32_t now = GameTimeMs();        // the re-trigger debounce below is gameplay timing
         if (candidateParams && plateType != 0) {
-            if (now - s_lastLog > 1000) {
+            if (MsSince(now, s_lastLog) > 1000) {
                 s_lastLog = now;
                 Log("[dlc] PLATE EVENT DISPATCH: params=%p type=%u ctx=%p this=%p a2=%p",
                     candidateParams, plateType, a3, thisPtr, a2);
@@ -25502,7 +25572,7 @@ extern "C" void __cdecl OnPlateEventDispatch(void* thisPtr, void* a2, void* a3) 
             if (plateType == 6) { // MagicType_Energizer
                 static uint32_t s_lastDispatchTime = 0;
                 static void* s_lastDispatchPlate = nullptr;
-                if (s_lastDispatchPlate != a3 || (now - s_lastDispatchTime > 3000)) {
+                if (s_lastDispatchPlate != a3 || MsSince(now, s_lastDispatchTime) > 3000) {
                     s_lastDispatchPlate = a3;
                     s_lastDispatchTime = now;
                     Log("[dlc] >>> ENERGIZER PLATE ACTIVATED (type 6)! params=%p ctx=%p <<<", candidateParams, a3);
@@ -25846,11 +25916,11 @@ struct EnergizeState {
     void*    obj;
     void*    ctx;
     int      stage;        // 0 = not started, 1..3 = stage reached
-    uint32_t stageAt;      // GetTickCount when the current stage began
+    uint32_t stageAt;      // GameTimeMs() when the current stage began
     void*    spawnedA;
     void*    spawnedB;
     bool     initialized;  // one-shot initial deactivation on discovery
-    uint32_t lastContact;  // GetTickCount of last vertical wall contact (wall run / jump)
+    uint32_t lastContact;  // GameTimeMs() of last vertical wall contact (wall run / jump)
 };
 static EnergizeState g_energize[64];
 static int           g_energizeStateCount = 0;
@@ -25865,8 +25935,13 @@ static EnergizeState* EnergizeStateFor(void* obj) {
     return s;
 }
 
+static uint32_t g_wcCalls = 0, g_wcTopReject = 0, g_wcRecorded = 0, g_wcNoMatch = 0;
+
 static void RecordWallContact(void* hitRecord) {
     if (!hitRecord) return;
+    ++g_wcCalls;
+    if (!GameTimeMs()) return;      // clock not live yet: a 0 here becomes "never touched"
+
     uint8_t* b = reinterpret_cast<uint8_t*>(hitRecord);
     // User requirement: contact guard ONLY works when grinding on the wall or jumping between it.
     // Actually standing on top of it must NOT prevent disappearance!
@@ -25878,10 +25953,11 @@ static void RecordWallContact(void* hitRecord) {
     float absNormZ = (normZ < 0.0f) ? -normZ : normZ;
     if (absNormZ >= 0.5f) {
         // Prince is on top of horizontal surface (standing on top): do NOT guard!
+        ++g_wcTopReject;
         return;
     }
 
-    uint32_t now = GetTickCount();
+    uint32_t now = GameTimeMs();
     uint32_t* refObj = *reinterpret_cast<uint32_t**>(b + 0x3C);
     void* hitEntity = (refObj && !IsBadReadPtr(refObj, 12)) ? reinterpret_cast<void*>(refObj[0]) : nullptr;
 
@@ -25921,17 +25997,19 @@ static void RecordWallContact(void* hitRecord) {
     static uint32_t s_lastContactLog = 0;
     if (bestSt) {
         bestSt->lastContact = now;
-        if (now - s_lastContactLog > 1000) {
+        ++g_wcRecorded;
+        if (MsSince(now, s_lastContactLog) > 1000) {
             s_lastContactLog = now;
             Log("[dlc] energize: vertical wall contact (grind/run) on eo=%p! Guard active.", bestSt->obj);
         }
     } else {
+        ++g_wcNoMatch;
         for (int i = 0; i < g_energizeStateCount; ++i) {
             if (g_energize[i].stage >= 2) {
                 g_energize[i].lastContact = now;
             }
         }
-        if (now - s_lastContactLog > 1000) {
+        if (MsSince(now, s_lastContactLog) > 1000) {
             s_lastContactLog = now;
             Log("[dlc] energize: vertical wall contact (grind/run)! Guard active on active walls.");
         }
@@ -26532,7 +26610,10 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
     EnergizeState* st = EnergizeStateFor(obj);
     if (!st) return;
     st->ctx = ctx;
-    uint32_t now = GetTickCount();
+    uint32_t now = GameTimeMs();
+    // Before the first frame advance the clock reads 0. Arming then would stamp stageAt = 0, and
+    // the first real reading would present as a 200-second elapsed and fire every stage at once.
+    if (!now) return;
 
     // Cheat Engine trigger: if g_toggleArm is set, arm the cycle immediately
     if (g_toggleArm) {
@@ -26595,7 +26676,8 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         st->lastContact = 0;
         Log("[dlc] energize: ARMED plate ctx=%p eo=%p -> delays: appear=%.2fs (endA=%ums), warn=%.2fs (endB=%ums), dis=%.2fs (endC=%ums)",
             ctx, obj, appearT, endA, warnT, endB, disT, endC);
-    } else if (armThisPass && (g_lastActivatedPlate == ctx || g_lastActivatedParams == params) && (now - st->stageAt > 300)) {
+    } else if (armThisPass && (g_lastActivatedPlate == ctx || g_lastActivatedParams == params) &&
+               MsSince(now, st->stageAt) > 300) {
         // Player re-bounced on the plate while cycle was running: refresh cycle timer!
         st->stageAt = now;
         Log("[dlc] energize: RE-TRIGGERED by plate ctx=%p eo=%p (was in stage %d), refreshed cycle start", ctx, obj, st->stage);
@@ -26609,7 +26691,10 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         }
     }
 
-    uint32_t elapsed = now - st->stageAt;
+    // Clamped at 0: a stageAt from the far side of a frame step would otherwise read as a
+    // 49-day elapsed and fire every stage at once.
+    const int32_t  span    = MsSince(now, st->stageAt);
+    const uint32_t elapsed = (span > 0) ? static_cast<uint32_t>(span) : 0u;
 
     if (g_energizeHold) {
         if (st->stage == 1) {
@@ -26654,12 +26739,21 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         // Wall NEVER disappears while the player is grinding/running on its vertical face
         // or within 800ms of jumping off it.
         // Standing on top does NOT count (normal.Z >= 0.5f), so the wall will disappear under the player.
-        if (st->lastContact != 0 && (now - st->lastContact < 800)) {
+        if (st->lastContact != 0 && MsSince(now, st->lastContact) < 800) {
             // Player is currently grinding on the wall or jumping between it: hold solid
+            if (g_energizeWallLog < 200) {
+                ++g_energizeWallLog;
+                Log("[dlc] energize: HOLD eo=%p at %ums (target %ums) -- contact %dms ago",
+                    obj, elapsed, endC, MsSince(now, st->lastContact));
+            }
             return;
         }
 
-        Log("[dlc] energize: STAGE C (DISAPPEAR) for eo=%p at %ums (target %ums) - cycle complete", obj, elapsed, endC);
+        Log("[dlc] energize: STAGE C (DISAPPEAR) for eo=%p at %ums (target %ums) - cycle complete "
+            "[lastContact=%u, %dms ago | hook calls=%u recorded=%u topReject=%u noMatch=%u]",
+            obj, elapsed, endC, st->lastContact,
+            st->lastContact ? MsSince(now, st->lastContact) : -1,
+            g_wcCalls, g_wcRecorded, g_wcTopReject, g_wcNoMatch);
         EnergizeWall(obj, 0, ctx, "stage C");
         FireStage(obj, params, 2, "stageC");
         void* wall = DerefRefSlot(*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(obj) + EO_WALL));
@@ -27075,6 +27169,17 @@ static void WatchPlateState(void* comp, void* params, uint32_t idx) {
 // and select the ones whose params type (params+4) is 6 == MagicType_Energizer.
 static void EnergizeTick() {
     if (!g_energizeEnabled) return;
+    // Proof in the log that the clock really does stop: the state machine needs no pause test of
+    // its own, because a frozen GameTimeMs() already freezes every elapsed it computes.
+    {
+        static int s_wasPaused = -1;
+        const bool paused = GamePaused();
+        if (static_cast<int>(paused) != s_wasPaused) {
+            s_wasPaused = paused;
+            Log("[dlc] energize: game %s (game clock %u ms, wall %lu ms)",
+                paused ? "PAUSED -- wall timers held" : "running", GameTimeMs(), GetTickCount());
+        }
+    }
     __try {
         void* pm = reinterpret_cast<GetPowersMgrFn2>(ADDR_GET_POWERS_MGR)(0);
         if (!pm) return;
