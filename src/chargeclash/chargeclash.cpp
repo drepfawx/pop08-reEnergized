@@ -247,6 +247,15 @@ static void Log(const char* fmt, ...) {
 //      requires it on record B). DuelEvent 71 itself is
 //      not sent; whether anything else on console reacts to it has not been checked.
 //
+// [D11] NO INSTANT ENEMY CLASH.  cfg `cc_no_instant_enemy_clash`, default OFF (console behaviour).
+//      Console's enemy may start a charge from anywhere beyond row.MinDist (X360 sub_82739E20), and the
+//      charge's start (sub_827FCE98) clashes at once below TriggerClashDistance. With the authored data
+//      (Warrior MinDist 6.00, TriggerClashDistance 6.25) a charge begun from 6.0-6.25 clashes on its
+//      first frame. With the key set, the enemy's branch uses max(MinDist, its own pack's
+//      TriggerClashDistance) as the floor instead, so every enemy charge starts outside clash range and
+//      sprints first. Failing the floor is treated exactly like failing MinDist (stays armed, timer
+//      logic unchanged). The player's charge does not go through this branch and is untouched.
+//
 // Nothing else.
 
 // =============================================================================================
@@ -300,6 +309,7 @@ static bool Instigator(uint32_t rec) {
 struct AiChargeState { uint32_t goal; uint8_t armed; uint32_t start; uint32_t deadline; uint32_t rolls; };
 static AiChargeState g_aiCharge[8];
 static bool g_enemyCharge = false;       // cfg cc_enemy_charge, read once at init
+static bool g_noInstantEnemyClash = false;  // [D11] cfg cc_no_instant_enemy_clash
 
 // Console: *(record + 0x34C). PC: record + 0x248 (see engine.h).
 static uint32_t RecPack(uint32_t rec) {
@@ -2588,9 +2598,14 @@ extern "C" void __stdcall AiChargeBranch(uint32_t goal) {
         RdF32(row + GDSA_DELAY, &delay);
         const bool haveD2 = PairDistSq(&d2);
 
+        const uint32_t rec = (mgr && ent) ? GetRecord(mgr, ent, 0) : 0;
+        float floorDist = minDist;
+        if (g_noInstantEnemyClash && rec) {                 // [D11]
+            const float trig = TriggerClashDist(RecPack(rec));
+            if (trig > floorDist) floorDist = trig;
+        }
         bool mayCharge = false;
-        if (st->armed && haveD2 && d2 > minDist * minDist) {
-            const uint32_t rec = (mgr && ent) ? GetRecord(mgr, ent, 0) : 0;
+        if (st->armed && haveD2 && d2 > floorDist * floorDist) {
             g_gateWhy[0] = 0;
             mayCharge = rec && Slot109MayCharge(mgr, rec, ent);   // controller slot 109
         }
@@ -2634,8 +2649,9 @@ extern "C" void __stdcall AiChargeBranch(uint32_t goal) {
         }
         if (g_moveObj || pending || pendingType || running) return;
 
-        Log("[cc] [D7] goal %08x (enemy %08x): armed, dist %.2f > MinDist %.2f, slot 109 yes, path "
-            "clear -> slot 110 -> StartMove(16) -- sub_82739E20", goal, ent, sqrtf(d2), minDist);
+        Log("[cc] [D7] goal %08x (enemy %08x): armed, dist %.2f > %s %.2f, slot 109 yes, path "
+            "clear -> slot 110 -> StartMove(16) -- sub_82739E20", goal, ent, sqrtf(d2),
+            floorDist > minDist ? "[D11] TriggerClashDistance" : "MinDist", floorDist);
         StartChargeMove(ent);                               // X360 slot 110, sub_826EC6B0
         st->start = st->deadline = now;                     // console resets the timer...
         st->armed = 0;                                      // ...and disarms, whatever StartMove did
@@ -2801,6 +2817,8 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallCase59Clearance();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();
     g_enemyCharge = host->CfgHas && host->CfgHas("cc_enemy_charge");
+    g_noInstantEnemyClash = host->CfgHas && host->CfgHas("cc_no_instant_enemy_clash");
+    if (g_noInstantEnemyClash) Log("[cc] [D11] cc_no_instant_enemy_clash: enemy charges start outside TriggerClashDistance");
     if (g_enemyCharge) InstallAiChargeHooks();
     else Log("[cc] [D7] enemy charge off (cfg cc_enemy_charge not set)");
     return true;
