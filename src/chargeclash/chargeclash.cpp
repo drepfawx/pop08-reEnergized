@@ -76,6 +76,25 @@ static void Log(const char* fmt, ...) {
 //      sub_7F4B00 and sub_7FABA0 both accept). The machine below is ticked from slot 6, which the
 //      fight manager evaluates inside its own update every frame the move is RUNNING -- the same
 //      frame phase its HSM would run in -- instead of by attaching an engine HSM.
+//      WHEN THE MACHINE EXITS (2026-09-22). An engine HSM would also be TORN DOWN at a precise moment,
+//      and the emulation has to reproduce it. sub_7F4B00 hangs the move's HSM under the fight manager's
+//      RUNNING state (+0xCF8, root at +0xD30). sub_82EC80 wires that state's way out as the transition
+//      at +0xDA8: guard loc_7C89C0 = move slot 6 ("done"), action sub_7E8500 = DuelEvent 70 to every
+//      duellist. The parent state +0xD40's exit, loc_7FAC40, is what calls slot 7 and destroys the move
+//      (sub_7FABA0) -- later. So on console, the frame slot 6 first answers true:
+//          1. the move's HSM exits:  sprint exit sub_827E8AA8, then ROOT exit sub_827E89B0, which pops
+//             the collision layer the root enter pushed (sub_821A2DA0 on CharacterComponent+116);
+//          2. sub_7E8500: DuelEvent 70 -> the duels resume (request 2) into ComplexAttack(4) /
+//             ComplexAttackDefense(5), whose enters (PC sub_812E00 / sub_8134D0) SET layer 20,
+//             CharacterNoCharacterCollision (sub_844160; X360 sub_82187660);
+//          3. slot 7, destroy.
+//      This file used to run 1 inside 3, so its pop landed after 2 and put both duellists back on
+//      layer 5 (Character) for the whole complex attack. The attack starts with both roots on one
+//      point (sub_8028C0), so collision pushed the capsules apart to whichever side, and when the
+//      Warrior landed behind the Prince his stagger walked him into the Prince's back and held him
+//      there at 1.68 -- the pass-through (log: SETLAYER 20->20 from 0x812E57/0x813540, then 20->5 from
+//      our pop, then "move ended (slot 7)"). The teardown now runs when slot 6 returns true, as the
+//      engine HSM's would; slot 7 still runs it for a move that ends any other way.
 //      DELETE IT WHEN: the machine is rebuilt on PC's HSM classes (the duel builder sub_82F240 shows
 //      the API) and the slot 109/110 logic is hooked into the duel.
 //
@@ -169,6 +188,49 @@ static void Log(const char* fmt, ...) {
 //        * One guard console does not need. This port can host a single move object, so the branch
 //          will not start a charge while the fight manager is still running or holding one.
 //
+// [D8] DUELEVENT 59 CLEARANCE -- console's value, restored in PC's own handler.  Always on;
+//      cfg `cc_keep_pc_case59` restores PC's.
+//      When a duel enters sub-state 4 (the complex attack -- X360 sub_8272CB10, which also stamps
+//      reason 1 when ComplexAttackType is 6, the clash) it sends DuelEvent 59 to the player, whose
+//      brain resolves his spacing against his own positioning slots (the eight wall probes
+//      sub_821D00 casts around him) and snaps him there.
+//          X360 sub_8277C3F0 case 0x3B:  slot136(ctrl, &p, 1.25*radius(B), sub_826EB7E8(FM))
+//          PC   sub_733CF0  case 59:     vt[0x1FC](ctrl, &p, sub_7DEF80(FM) + 1.25*radius(B), 0)
+//      sub_826EB7E8 and sub_7DEF80 are the same lookup -- a per-ComplexAttackType extra spacing
+//      from the fight manager's table. Console hands it to its solver (sub_826EDED8) as a separate
+//      argument that only affects probe 0, and with the flag clear the probe loop starts at 2, so on
+//      console the extra is NEVER applied here: the clearance is max(1.25*radius, own radius). PC's
+//      solver (sub_7E08F0) has no separate argument and PC folds the extra into the clearance of
+//      every probe. The clash type's extra is large, so any wall beside or behind the Prince shoved
+//      him several units along that wall's normal -- the "shot towards him" and the pass-through
+//      on enemy-initiated clashes (log: 5.37 units along pure world Y, caller 0x733F45).
+//      The fix replaces the `call sub_7DEF80` at 0x733EFF with `fldz`, so PC computes
+//      0 + 1.25*radius -- console's clearance -- and everything else in both functions is untouched.
+//      This is PC retail code, so it applies to every complex attack, which is also what console does.
+//
+// [D9] COMPLEX-ATTACK ENTER: RESTART THE NEW ACTION AT t=0 BEFORE THE SNAP -- restored.  Always on;
+//      cfg `cc_keep_pc_ca_enter` restores PC's.
+//      The complex-attack enter snaps the follower onto the leader, facing him:
+//          X360 sub_82720520:  play(CA.EngageAction)            sub_827188E8
+//                              SetLayerTime(player, 0, 0.0)     sub_822BB5E8(player, 0, 1, 1, 0.0)
+//                              SetPosition / SetOrientation     sub_8229AEC8 / sub_822954E0
+//          PC   sub_8028C0:    play(CA.EngageAction)            sub_7FCE90
+//                              -- missing --
+//                              SetPosition / SetOrientation     sub_591590 / sub_A382F0
+//      sub_822BB5E8 (PC twin sub_A57C40, same body: flush the queued play via sub_A57170, then for every
+//      track on the layer playing the new clip, sub_9E3470 / sub_9F0010(time) / sub_9E34C0 -- the clip's
+//      vtable +72 on both) instantiates the Engage action NOW and pins it to time 0, so the snap lands on
+//      the clip's first frame. PC teleports the follower while the queued clip has not started yet.
+//      Suspected (to be confirmed by the trace): the first animation update after the snap then
+//      extracts root motion across the blend out of the charge, carrying the follower (the Warrior on
+//      every enemy charge) back toward where it stood -- the log's 4.8-6 unit walk-back and, when that
+//      lands off the valid area, sub_8223D0's restore to the pre-snap spot (SETPOS 0x822471 <- 0x8262E7).
+//      The player comes from the same place on both: record+72, vtable slot 25, then sub_A11BE0
+//      (X360 sub_82261588) -- the path sub_802A40 already uses. The fix redirects the `call sub_7FCE90`
+//      at 0x802965 to a stub that makes that call unchanged and then calls sub_A57C40(player, 0.0f,
+//      0, 1, 1); the rest of sub_8028C0 is untouched. PC retail code, so every complex attack gets it,
+//      as on console.
+//
 // Nothing else.
 
 // =============================================================================================
@@ -197,6 +259,7 @@ struct State {
     uint32_t mashes;
     int32_t  mashNodeLast;
     uint8_t  lockedAtt, lockedDef;
+    uint8_t  hsmExited;      // the machine's exits ran on the done transition ([D1])
 };
 static State s = {};
 static bool  g_pressTaken = false;       // [D2]
@@ -913,64 +976,352 @@ static void RemovePlayProbe() {
 // how fast. This samples the pair distance and BOTH positions for 2 s after the clash, which also
 // answers the older "PRINCE 3.469, ENEMY 0.000" question: whether the defender closes at all.
 // Its own copies of the entities, because `s` is cleared the moment the move ends.
+//
+// 2026-09-22: extended into a teleport detector for "after the QTE both are sent back to where the
+// Warrior started the charge". The snap happens after the old 2 s window closed, so this now samples
+// EVERY tick for 10 s but only logs the first 12 samples, action changes, a 1 s heartbeat, and any
+// tick-to-tick jump over 0.75 units -- reporting where each actor landed relative to its position at
+// the clash and at the charge's bind. Read-only.
 struct ClashTrace {
     uint32_t attEnt, defEnt, attRec, defRec;
-    uint64_t until, next;
+    uint64_t until, next, beat, t0;
     int      n;
     float    startDist;
+    float    lastA[3], lastD[3];
+    bool     haveLast;
+    uint32_t lastActA, lastActD;
+    float    clashA[3], clashD[3];
 };
 static ClashTrace g_ct = {};
+static float g_bindPosAtt[3], g_bindPosDef[3];    // set when the charge binds (StartChargeMove)
 
 static void ClashTraceArm(float dist) {
+    memset(&g_ct, 0, sizeof(g_ct));
     g_ct.attEnt = s.attackerEnt; g_ct.defEnt = s.defenderEnt;
     g_ct.attRec = s.attackerRec; g_ct.defRec = s.defenderRec;
-    g_ct.until = GetTickCount64() + 2000;
-    g_ct.next = 0; g_ct.n = 0; g_ct.startDist = dist;
+    g_ct.t0 = GetTickCount64();
+    g_ct.until = g_ct.t0 + 10000;
+    g_ct.startDist = dist;
+    float t[4];
+    if (EntityPos(g_ct.attEnt, t)) memcpy(g_ct.clashA, t, 12);
+    if (EntityPos(g_ct.defEnt, t)) memcpy(g_ct.clashD, t, 12);
 }
 
+static float Dist3(const float* a, const float* b) {
+    const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return sqrtf(x * x + y * y + z * z);
+}
+
+// DIAGNOSTIC (2026-09-22), read-only: each duellist's collision layer and duel sub-state.
+// The complex attack starts with both roots on one point. Console lets them overlap because its
+// ComplexAttack enter (X360 sub_8272CB10 / PC sub_812E00) switches the owner's filter to layer 20,
+// CharacterNoCharacterCollision (sub_82187660 / sub_844160 on sub_A11C30(...)+116, low 6 bits); its
+// exit (sub_7E9DE0) puts 5 back. The traces settle at a fixed 1.68 gap -- two capsules resting on each
+// other -- so this logs the live layer (5 Character, 20 no-char, 21 MainCharacter...) of both, read from
+// the CharacterComponent (the component sub_A11C30 resolves, descriptor 0xE92900).
+static bool CollLayer(uint32_t ent, uint32_t* layer, uint32_t* word) {
+    *layer = 0xFF; *word = 0;
+    uint32_t cc = 0;
+    __try { cc = GetCharComp(ent); } __except (EXCEPTION_EXECUTE_HANDLER) { cc = 0; }   // sub_A11C30's target
+    if (!cc || !RdU32(cc + 116, word)) return false;
+    *layer = *word & 0x3F;
+    return true;
+}
+
+static void CorrDump(const char* when);
 static void ClashTraceTick() {
     if (!g_ct.until) return;
     const uint64_t now = GetTickCount64();
-    if (now > g_ct.until || g_ct.n >= 24) {
-        if (g_ct.n) Log("[cc] TRACE: done (%d samples, clash distance was %.2f)", g_ct.n, g_ct.startDist);
+    if (now > g_ct.until) {
+        Log("[cc] TRACE: done (%d samples over 10 s, clash distance was %.2f)", g_ct.n, g_ct.startDist);
         g_ct.until = 0;
         return;
     }
-    // The defender is already placed by the first sample at +31 ms, i.e. INSIDE the old 80 ms
-    // throttle, so the move itself was never on the record. Sample every tick until the pair has
-    // settled, then fall back to the coarse rate for the follow-through.
-    if (now < g_ct.next) return;
-    g_ct.next = (g_ct.n < 12) ? 0 : now + 80;
     ++g_ct.n;
-
     float pa[4] = {0,0,0,0}, pd[4] = {0,0,0,0};
     const bool oka = EntityPos(g_ct.attEnt, pa), okd = EntityPos(g_ct.defEnt, pd);
-    float dist = -1.0f;
-    if (oka && okd) {
-        const float dx = pa[0] - pd[0], dy = pa[1] - pd[1], dz = pa[2] - pd[2];
-        dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!oka || !okd) return;
+    const uint32_t actA = CurActionId(g_ct.attRec), actD = CurActionId(g_ct.defRec);
+    const float jumpA = g_ct.haveLast ? Dist3(pa, g_ct.lastA) : 0.0f;
+    const float jumpD = g_ct.haveLast ? Dist3(pd, g_ct.lastD) : 0.0f;
+    const bool jumped  = jumpA > 0.75f || jumpD > 0.75f;
+    const bool actChg  = g_ct.haveLast && (actA != g_ct.lastActA || actD != g_ct.lastActD);
+    const bool beat    = now >= g_ct.beat;
+    if (g_ct.n <= 12 || jumped || actChg || beat) {
+        if (beat) g_ct.beat = now + 1000;
+        float prog = 0.0f;
+        __try { prog = ActionProgressRec(g_ct.attRec); } __except (EXCEPTION_EXECUTE_HANDLER) { prog = -1.0f; }
+        Log("[cc] TRACE %3d t=+%5llums %s att=(%.2f %.2f %.2f) def=(%.2f %.2f %.2f) dist=%.2f | "
+            "actions att=%08x def=%08x attProgress=%.2f",
+            g_ct.n, now - g_ct.t0, jumped ? "*** JUMP ***" : (actChg ? "action->  " : "          "),
+            pa[0], pa[1], pa[2], pd[0], pd[1], pd[2], Dist3(pa, pd), actA, actD, prog);
+        if (jumped)
+            Log("[cc] TRACE       jump att %.2f def %.2f | landed: att %.2f from clash pos, %.2f from bind "
+                "pos; def %.2f from clash pos, %.2f from bind pos | move %s",
+                jumpA, jumpD, Dist3(pa, g_ct.clashA), Dist3(pa, g_bindPosAtt),
+                Dist3(pd, g_ct.clashD), Dist3(pd, g_bindPosDef), g_moveObj ? "still alive" : "gone");
     }
-    float d2 = -1.0f;
-    const bool okp = PairDistSq(&d2);
-    bool free = false;
-    __try { free = ComponentFreeRec(g_ct.attRec); } __except (EXCEPTION_EXECUTE_HANDLER) { free = false; }
-    float prog = 0.0f;
-    __try { prog = ActionProgressRec(g_ct.attRec); } __except (EXCEPTION_EXECUTE_HANDLER) { prog = -1.0f; }
-    float oa[3], od[3];
-    EntityOwnPos(g_ct.attEnt, oa); EntityOwnPos(g_ct.defEnt, od);
-    Log("[cc] TRACE %2d t=+%4llums  dist=%.2f (fightMgr %.2f)  att=(%.2f %.2f %.2f) def=(%.2f %.2f %.2f)  "
-        "attFree=%d attProgress=%.2f | hold att=%08x def=%08x | OWN att=(%.2f %.2f) def=(%.2f %.2f)",
-        g_ct.n, now - (g_ct.until - 2000), dist, okp ? sqrtf(d2) : -1.0f, pa[0], pa[1], pa[2],
-        pd[0], pd[1], pd[2], (int)free, prog, EntityHold(g_ct.attEnt), EntityHold(g_ct.defEnt),
-        oa[0], oa[1], od[0], od[1]);
-    Log("[cc] TRACE %2d   actions: attacker=%08x defender=%08x", g_ct.n,
-        CurActionId(g_ct.attRec), CurActionId(g_ct.defRec));
+    if (g_ct.n == 1 || g_ct.n == 3) CorrDump(g_ct.n == 1 ? "@1" : "@3");
+    if (g_ct.n == 1 || g_ct.n == 2 || g_ct.n == 3 || g_ct.n == 6 || g_ct.n == 12) {
+        uint32_t la = 0xFF, sa = 0xFF, ld = 0xFF, sd = 0xFF;
+        __try { CollLayer(g_ct.attEnt, &la, &sa); CollLayer(g_ct.defEnt, &ld, &sd); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { Log("[cc] LAYER probe faulted"); }
+        Log("[cc] LAYER @%d attacker layer=%u (filter %08x) | defender layer=%u (filter %08x)",
+            g_ct.n, la, sa, ld, sd);
+    }
+    memcpy(g_ct.lastA, pa, 12); memcpy(g_ct.lastD, pd, 12);
+    g_ct.lastActA = actA; g_ct.lastActD = actD;
+    g_ct.haveLast = true;
+}
+
+// =============================================================================================
+// DIAGNOSTIC (2026-09-22), read-only: who puts both duellists on one point at the clash.
+// Every clash since the start of this port co-locates the pair within one frame (gap 0.05-0.09),
+// the defender travelling along pure world Y. This logs every call of the entity position setter
+// sub_591590 (__thiscall(ent, const float* pos)) that targets either duellist in the 600 ms after
+// Clash() starts, with the caller and the caller's caller. Runs the original untouched.
+// =============================================================================================
+static const uintptr_t ADDR_SETPOS = 0x00591590;
+static uintptr_t g_setPosResume = ADDR_SETPOS + 6;
+static uint32_t  g_spAtt = 0, g_spDef = 0;
+static uint64_t  g_spUntil = 0, g_spT0 = 0;
+static int       g_spLogged = 0;
+
+extern "C" void __stdcall SetPosProbe(uint32_t ent, const float* pos, uint32_t ret, uint32_t ebp) {
+    if (!g_spUntil || !ent || (ent != g_spAtt && ent != g_spDef)) return;
+    const uint64_t now = GetTickCount64();
+    if (now > g_spUntil || g_spLogged >= 60) return;
+    ++g_spLogged;
+    float want[3] = {0,0,0}, cur[4] = {0,0,0,0};
+    __try { memcpy(want, pos, 12); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    EntityPos(ent, cur);
+    uint32_t ret2 = 0;
+    if (ebp && !IsBadReadPtr(reinterpret_cast<void*>(ebp + 4), 4)) RdU32(ebp + 4, &ret2);
+    const float dx = want[0] - cur[0], dy = want[1] - cur[1], dz = want[2] - cur[2];
+    Log("[cc] SETPOS t=+%3llums %s %08x: (%.2f %.2f %.2f) -> (%.2f %.2f %.2f)  moved %.2f  caller=%08x <- %08x",
+        now - g_spT0, ent == g_spAtt ? "attacker" : "defender", ent, cur[0], cur[1], cur[2],
+        want[0], want[1], want[2], sqrtf(dx * dx + dy * dy + dz * dz), ret, ret2);
+}
+
+__declspec(naked) static void SetPosStub() {
+    __asm {
+        pushad
+        pushfd
+        mov  eax, [esp+12]      // saved EBP -- still the caller's frame pointer
+        push eax
+        mov  eax, [esp+40]      // return address   (36 + the push above)
+        push eax
+        mov  eax, [esp+48]      // arg0, the position pointer
+        push eax
+        mov  eax, [esp+40]      // saved ECX -> the entity (28 + 12)
+        push eax
+        call SetPosProbe
+        popfd
+        popad
+        push ebp                // displaced: 55
+        mov  ebp, esp           // displaced: 8B EC
+        and  esp, 0FFFFFFF0h    // displaced: 83 E4 F0
+        jmp  dword ptr [g_setPosResume]
+    }
+}
+
+static void InstallSetPosProbe() {
+    static const uint8_t kHead[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_SETPOS);
+    if (memcmp(f, kHead, 6) != 0) { Log("[cc] SETPOS probe: unexpected bytes at %08x -- not installed", ADDR_SETPOS); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(f, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&SetPosStub) - (ADDR_SETPOS + 5));
+    f[5] = 0x90;
+    VirtualProtect(f, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] SETPOS probe installed on sub_591590 (read-only, 600 ms after each clash)");
+}
+
+// DIAGNOSTIC (2026-09-22), read-only: the position-correction setup sub_7EA1C0(this, actionId).
+// The target the pair is blended onto (this+512) is `reference entity matrix * descriptor offset`,
+// with the descriptor taken off the DuelAction (this+644) and the reference chosen by its type
+// (1 opponent, 2 fightMgr+64, 3 fightMgr+1280). This logs the descriptor for either duellist in the
+// clash window, and ClashTraceTick dumps the resulting target a frame later.
+static const uintptr_t ADDR_CORR_SETUP = 0x007EA1C0;
+static uintptr_t g_corrResume = ADDR_CORR_SETUP + 6;
+static uint32_t  g_corrObj[4];
+static int       g_corrN = 0;
+
+static uint32_t RefSlotObj(uint32_t slotAddr) {
+    uint32_t slot = 0, obj = 0, fl = 0;
+    if (!RdU32(slotAddr, &slot) || !slot) return 0;
+    if (!RdU32(slot + 8, &fl) || !(fl & 0x10000000u)) return 0;
+    RdU32(slot, &obj);
+    return obj;
+}
+
+extern "C" void __stdcall CorrSetupProbe(uint32_t self, uint32_t actionId, uint32_t ret) {
+    if (!g_spUntil || GetTickCount64() > g_spUntil) return;
+    uint32_t ent = 0;
+    if (!RdU32(self + 108, &ent) || (ent != g_spAtt && ent != g_spDef)) return;
+    uint32_t desc = 0, bone = 0;
+    RdU32(self + 644, &desc); RdU32(self + 568, &bone);
+    float off[4] = {0,0,0,0}; uint32_t mode = 0, type = 0, win = 0; float w0 = -1, w1 = -1;
+    if (desc) {
+        for (int i = 0; i < 4; ++i) RdF32(desc + 16 + 4 * i, &off[i]);
+        RdU32(desc + 32, &mode); RdU32(desc + 36, &type); RdU32(desc + 40, &win);
+        if (win) { RdF32(win + 4, &w0); RdF32(win + 8, &w1); }
+    }
+    const uint32_t mgr = FightManager();
+    uint32_t ref = 0, fm52 = 0; uint8_t f666 = 0, f1882 = 0;
+    if (mgr) { RdU32(mgr + 52, &fm52); RdU8(mgr + 666, &f666); RdU8(mgr + 1882, &f1882); }
+    if (type == 1) ref = OpponentOf(mgr, ent);
+    else if (type == 2 && fm52 != 1 && f666) ref = RefSlotObj(mgr + 64);
+    else if (type == 3 && fm52 != 1 && f1882) ref = RefSlotObj(mgr + 1280);
+    Log("[cc] CORR setup %s %08x: action %08x desc %08x mode(OffSetType) %u refType %u -> ref %08x (%s) "
+        "offset (%.2f %.2f %.2f, %.1f deg) window [%.2f %.2f] bone %08x caller %08x",
+        ent == g_spAtt ? "attacker" : "defender", ent, actionId, desc, mode, type, ref,
+        ref == g_spAtt ? "the attacker" : ref == g_spDef ? "the defender" : ref ? "OTHER" : "none",
+        off[0], off[1], off[2], off[3], w0, w1, bone, ret);
+    bool known = false;
+    for (int i = 0; i < g_corrN; ++i) if (g_corrObj[i] == self) known = true;
+    if (!known && g_corrN < 4) g_corrObj[g_corrN++] = self;
+}
+
+__declspec(naked) static void CorrSetupStub() {
+    __asm {
+        pushad
+        pushfd
+        mov  eax, [esp+36]      // return address
+        push eax
+        mov  eax, [esp+44]      // arg0: action id (40 + 4)
+        push eax
+        mov  eax, [esp+36]      // saved ECX: this (28 + 8)
+        push eax
+        call CorrSetupProbe
+        popfd
+        popad
+        push ebp                // displaced: 55
+        mov  ebp, esp           // displaced: 8B EC
+        and  esp, 0FFFFFFF0h    // displaced: 83 E4 F0
+        jmp  dword ptr [g_corrResume]
+    }
+}
+
+static void CorrDump(const char* when) {
+    for (int i = 0; i < g_corrN; ++i) {
+        const uint32_t o = g_corrObj[i];
+        uint32_t ent = 0, act = 0, type = 0, ref = 0; uint8_t f[4] = {0,0,0,0};
+        float off[4] = {0,0,0,0}, tgt[4] = {0,0,0,0}, st[4] = {0,0,0,0}, rp[4] = {0,0,0,0}, rf[4] = {0,0,0,0};
+        float w0 = 0, w1 = 0;
+        RdU32(o + 108, &ent); RdU32(o + 468, &act); RdU32(o + 472, &type); RdU32(o + 640, &ref);
+        for (int k = 0; k < 4; ++k) {
+            RdU8(o + 464 + k, &f[k]);
+            RdF32(o + 480 + 4 * k, &off[k]); RdF32(o + 512 + 4 * k, &tgt[k]); RdF32(o + 496 + 4 * k, &st[k]);
+            RdF32(o + 576 + 48 + 4 * k, &rp[k]); RdF32(o + 576 + 16 + 4 * k, &rf[k]);
+        }
+        RdF32(o + 560, &w0); RdF32(o + 564, &w1);
+        Log("[cc] CORR %s obj %08x %s: action %08x type %u ref %08x | start (%.2f %.2f) offset (%.2f %.2f %.2f) "
+            "refPos (%.2f %.2f) refFwd (%.2f %.2f) -> TARGET (%.2f %.2f %.2f) | window [%.2f %.2f] flags %u%u%u%u",
+            when, o, ent == g_spAtt ? "attacker" : ent == g_spDef ? "defender" : "other", act, type, ref,
+            st[0], st[1], off[0], off[1], off[2], rp[0], rp[1], rf[0], rf[1], tgt[0], tgt[1], tgt[2],
+            w0, w1, f[0], f[1], f[2], f[3]);
+    }
+}
+
+static void InstallCorrSetupProbe() {
+    static const uint8_t kHead[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_CORR_SETUP);
+    if (memcmp(f, kHead, 6) != 0) { Log("[cc] CORR probe: unexpected bytes at %08x -- not installed", ADDR_CORR_SETUP); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(f, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&CorrSetupStub) - (ADDR_CORR_SETUP + 5));
+    f[5] = 0x90;
+    VirtualProtect(f, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] CORR probe installed on sub_7EA1C0 (read-only, clash window)");
+}
+
+// DIAGNOSTIC (2026-09-22), read-only: who changes a duellist's collision layer around the clash.
+// Both duellists sit on layer 20 (CharacterNoCharacterCollision) up to the clash and on 5 (Character)
+// from the first trace sample on, so the pair collides through the whole complex attack. Every layer
+// write goes through sub_844160 (__thiscall(filterWord, layer); X360 sub_82187660); this logs the ones
+// aimed at either duellist's CharacterComponent+116 from the bind until 1.5 s after the clash.
+static const uintptr_t ADDR_SET_LAYER = 0x00844160;       // 8B 54 24 04 57 8B F9 -> 7 displaced
+static uintptr_t g_setLayerResume = ADDR_SET_LAYER + 7;
+static uint32_t  g_lwFilt[2] = {0, 0};
+static uint64_t  g_lwUntil = 0, g_lwT0 = 0;
+
+static void LayerWatchArm(uint32_t attEnt, uint32_t defEnt) {
+    uint32_t cc = 0;
+    g_lwFilt[0] = g_lwFilt[1] = 0;
+    __try { cc = GetCharComp(attEnt); } __except (EXCEPTION_EXECUTE_HANDLER) { cc = 0; }
+    if (cc) g_lwFilt[0] = cc + 116;
+    __try { cc = GetCharComp(defEnt); } __except (EXCEPTION_EXECUTE_HANDLER) { cc = 0; }
+    if (cc) g_lwFilt[1] = cc + 116;
+    g_lwT0 = GetTickCount64();
+    g_lwUntil = g_lwT0 + 30000;       // narrowed to clash + 1.5 s by Clash()
+}
+
+extern "C" void __stdcall SetLayerProbe(uint32_t filt, uint32_t layer, uint32_t ret, uint32_t ebp) {
+    if (!g_lwUntil || !filt || (filt != g_lwFilt[0] && filt != g_lwFilt[1])) return;
+    const uint64_t now = GetTickCount64();
+    if (now > g_lwUntil) { g_lwUntil = 0; return; }
+    uint32_t w = 0, ret2 = 0;
+    RdU32(filt, &w);
+    if (ebp && !IsBadReadPtr(reinterpret_cast<void*>(ebp + 4), 4)) RdU32(ebp + 4, &ret2);
+    Log("[cc] SETLAYER t=+%llums %s: %u -> %u  caller=%08x <- %08x",
+        now - g_lwT0, filt == g_lwFilt[0] ? "attacker" : "defender", w & 0x3F, layer, ret, ret2);
+}
+
+__declspec(naked) static void SetLayerStub() {
+    __asm {
+        pushad
+        pushfd
+        mov  eax, [esp+12]      // saved EBP
+        push eax
+        mov  eax, [esp+40]      // return address (36 + 4)
+        push eax
+        mov  eax, [esp+48]      // arg0 = layer (40 + 8)
+        push eax
+        mov  eax, [esp+40]      // saved ECX = filter word (28 + 12)
+        push eax
+        call SetLayerProbe
+        popfd
+        popad
+        mov  edx, [esp+4]       // displaced: 8B 54 24 04
+        push edi                // displaced: 57
+        mov  edi, ecx           // displaced: 8B F9
+        jmp  dword ptr [g_setLayerResume]
+    }
+}
+
+static void InstallSetLayerProbe() {
+    static const uint8_t kHead[7] = { 0x8B, 0x54, 0x24, 0x04, 0x57, 0x8B, 0xF9 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_SET_LAYER);
+    if (memcmp(f, kHead, 7) != 0) { Log("[cc] SETLAYER probe: unexpected bytes at %08x -- not installed", ADDR_SET_LAYER); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(f, 7, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&SetLayerStub) - (ADDR_SET_LAYER + 5));
+    f[5] = 0x90; f[6] = 0x90;
+    VirtualProtect(f, 7, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] SETLAYER probe installed on sub_844160 (read-only, bind -> clash + 1.5 s)");
 }
 
 static void Clash() {
     g_playWindowUntil = GetTickCount64() + 1500;   // catch the native clash play too
+    g_spAtt = s.attackerEnt; g_spDef = s.defenderEnt;       // SETPOS probe window
+    g_spT0 = GetTickCount64(); g_spUntil = g_spT0 + 600; g_spLogged = 0;
+    if (g_lwUntil) g_lwUntil = GetTickCount64() + 1500;   // SETLAYER window: until clash + 1.5 s
+    g_corrN = 0;
     g_playLogged = 0;
     PreClashDump();     // BEFORE anything below can move either actor
+    {   uint32_t la = 0xFF, fa = 0, ld = 0xFF, fd = 0;
+        CollLayer(s.attackerEnt, &la, &fa); CollLayer(s.defenderEnt, &ld, &fd);
+        Log("[cc] LAYER pre-clash attacker layer=%u (filter %08x) | defender layer=%u (filter %08x)", la, fa, ld, fd); }
     for (int i = 0; i < 2; ++i) {
         const uint32_t rec = i ? s.defenderRec : s.attackerRec;
         const uint32_t ent = RecEntity(rec);
@@ -1450,14 +1801,28 @@ static bool __fastcall MoveSlot6_Done(uint32_t self, uint32_t) {
             if (!g_pressTaken) TakePress();                          // [D2]
         }
     }
-    return HookIsDone();                                             // sub_827E3CA0
+    const bool done = HookIsDone();                                  // sub_827E3CA0
+    // [D1] slot 6 is the guard of the fight manager's done transition (+0xDA8, loc_7C89C0): the frame it
+    // answers true, the move's HSM exits BEFORE the transition's action (sub_7E8500, DuelEvent 70) lets
+    // the duels into the complex attack.
+    if (done && self == g_moveObj && !s.hsmExited) {
+        if (s.phase == PH_SPRINT) SprintExit();                      // sub_827E8AA8
+        RootExit();                                                  // sub_827E89B0
+        s.hsmExited = 1;
+        s.phase = PH_IDLE;                                           // nothing left to tick
+        Log("[cc] move %08x done: HSM exits run on the done transition, before sub_7E8500's DuelEvent 70",
+            self);
+    }
+    return done;
 }
 static void __fastcall MoveSlot7_End(uint32_t self, uint32_t) {
     const Phase ph = s.phase;
     const uint32_t mashes = s.mashes;
     HookEnd();                                                       // sub_827E3D58
-    if (ph == PH_SPRINT) SprintExit();                               // the machine's teardown
-    RootExit();
+    if (!s.hsmExited) {                                              // ended without a done transition
+        if (ph == PH_SPRINT) SprintExit();                           // the machine's teardown
+        RootExit();
+    }
     Log("[cc] move %08x ended (slot 7, after DuelEvent 70 from sub_7E8500): phase %d, %u mash(es)%s",
         self, (int)ph, mashes, g_forceDone ? " [D5 forced]" : "");
     memset(&s, 0, sizeof(s));
@@ -1668,6 +2033,10 @@ static bool StartChargeMove(uint32_t instigatorEnt) {
         g_chargeInstigatorEnt = 0;                          // [D3] the charge never started
         return false;
     }
+    { float t[4];                                         // for the teleport detector
+      if (EntityPos(s.attackerEnt, t)) memcpy(g_bindPosAtt, t, 12);
+      if (EntityPos(s.defenderEnt, t)) memcpy(g_bindPosDef, t, 12); }
+    LayerWatchArm(s.attackerEnt, s.defenderEnt);            // SETLAYER probe window opens at the bind
     BuildMoveVtable();
     const uint32_t obj = EngineAllocMove(16);
     if (!obj) {
@@ -2011,6 +2380,75 @@ static void InstallAiChargeHooks() {
         "(X360 sub_82739E20 / sub_8272ECF0)", ADDR_AI_APPROACH_JA);
 }
 
+// [D8] DuelEvent 59: console's clearance (see the Deviations block).
+static void InstallCase59Clearance() {
+    static const uintptr_t AT = 0x00733EFF;                 // sub_733CF0 case 59: call sub_7DEF80
+    uint8_t* p = reinterpret_cast<uint8_t*>(AT);
+    const int32_t rel = static_cast<int32_t>(0x007DEF80 - (AT + 5));
+    if (p[0] != 0xE8 || *reinterpret_cast<int32_t*>(p + 1) != rel) {
+        Log("[cc] [D8] case 59 call at %08x is not `call sub_7DEF80` -- not patched", AT);
+        return;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    p[0] = 0xD9; p[1] = 0xEE;                               // fldz
+    p[2] = 0x90; p[3] = 0x90; p[4] = 0x90;
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D8] DuelEvent 59 clearance = 1.25*radius, as X360 sub_8277C3F0 case 0x3B "
+        "(sub_733CF0 `call sub_7DEF80` -> fldz)");
+}
+
+// [D9] Complex-attack enter: SetLayerTime(0) between the play and the snap (see the Deviations block).
+static const uintptr_t ADDR_CA_ENTER_PLAY = 0x00802965;    // sub_8028C0: call sub_7FCE90
+static const uintptr_t ADDR_PLAY_ACTION   = 0x007FCE90;    // __thiscall(rec, action, 0, 0), retn 0Ch
+static const uintptr_t ADDR_ACTION_PLAYER = 0x00A11BE0;    // __thiscall(holder) -> player (X360 sub_82261588)
+static const uintptr_t ADDR_SET_LAYER_T   = 0x00A57C40;    // __thiscall(player, float t, layer, a4, a5), retn 10h
+
+extern "C" void __stdcall CaEnterSetLayerTime(uint32_t rec) {
+    __try {
+        uint32_t holder = 0, vt = 0, fn = 0;
+        if (!RdU32(rec + 72, &holder) || !holder || !RdU32(holder, &vt) || !RdU32(vt + 100, &fn) || !fn) return;
+        const uint32_t obj = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(fn)(holder);  // slot 25
+        if (!obj) return;
+        const uint32_t player = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(ADDR_ACTION_PLAYER)(obj);
+        if (!player) return;
+        reinterpret_cast<void (__thiscall*)(uint32_t, float, int, int, int)>(ADDR_SET_LAYER_T)(
+            player, 0.0f, 0, 1, 1);                    // X360: sub_822BB5E8(player, 0, 1, 1, 0.0)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// Entry: ecx = record, [esp] = return, [esp+4..12] = the three play arguments.
+__declspec(naked) static void CaEnterPlayStub() {
+    __asm {
+        push ecx                    // keep the record
+        push dword ptr [esp+16]     // a2
+        push dword ptr [esp+16]     // a1
+        push dword ptr [esp+16]     // a0
+        mov  eax, ADDR_PLAY_ACTION
+        call eax                    // sub_7FCE90, ecx still the record; pops 12
+        call CaEnterSetLayerTime    // the saved record is its stdcall argument; pops 4
+        ret  12
+    }
+}
+
+static void InstallCaEnterSetLayerTime() {
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_CA_ENTER_PLAY);
+    const int32_t rel = static_cast<int32_t>(ADDR_PLAY_ACTION - (ADDR_CA_ENTER_PLAY + 5));
+    if (p[0] != 0xE8 || *reinterpret_cast<int32_t*>(p + 1) != rel) {
+        Log("[cc] [D9] %08x is not `call sub_7FCE90` -- not patched", ADDR_CA_ENTER_PLAY);
+        return;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    *reinterpret_cast<int32_t*>(p + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&CaEnterPlayStub) - (ADDR_CA_ENTER_PLAY + 5));
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D9] complex-attack enter restarts the new action at t=0 before the snap, as X360 "
+        "sub_82720520 (sub_8028C0 play -> + sub_A57C40(player, 0.0, 0, 1, 1))");
+}
+
 extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* host) {
     if (!host || host->abiVersion != CHARGECLASH_ABI_VERSION ||
         host->size < sizeof(ChargeClashHost)) {
@@ -2023,6 +2461,11 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
         "X360 port, build 2026-09-13f", host->abiVersion);
     InstallDuelResumeHook();
     InstallPlayProbe();
+    InstallSetPosProbe();
+    InstallCorrSetupProbe();
+    InstallSetLayerProbe();
+    if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallCase59Clearance();
+    if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();
     g_enemyCharge = host->CfgHas && host->CfgHas("cc_enemy_charge");
     if (g_enemyCharge) InstallAiChargeHooks();
     else Log("[cc] [D7] enemy charge off (cfg cc_enemy_charge not set)");

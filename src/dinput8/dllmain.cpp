@@ -24317,7 +24317,40 @@ __declspec(naked) void SubCB0B00Hook() {
     }
 }
 
+// PC retail double free in the DirectSound stream-voice builder sub_C965C0 (PC-only backend, no
+// console twin). sub_CB0A70 stores the new sound buffer (ebp, v13) in channel+0x18. When a later step
+// fails (sub_CB37C0 / sub_CB1890 / the buffer Lock), the failure path at 0xC968E5 destroys and frees
+// that buffer itself, then hands the channel to sub_C95410 -> sub_CB0B00, which destroys channel+0x18
+// -- the same buffer -- a second time. Every one of the "[dlc] AUDIO GUARD" lines (all offset 6, i.e.
+// +0x18) was this; when the freed block had already been reused, the guard's vtable check passed and
+// the second dtor ran on live data (2026-09-22: endless `call edx` at 0xA6FFF6, stack overflow).
+// Fix at the source: after the path frees the buffer, clear channel+0x18 so sub_CB0B00 skips it.
+// Displaced: 8B 7C 24 44 (mov edi,[esp+44h] = the channel, v30)  83 C4 18 (add esp,18h).
+static uintptr_t g_resumeC96907 = 0x00C96907;
+
+__declspec(naked) void SubC965C0FailHook() {
+    __asm {
+        mov  edi, [esp+44h]
+        add  esp, 18h
+        test edi, edi
+        jz   done
+        mov  dword ptr [edi+18h], 0
+    done:
+        jmp  [g_resumeC96907]
+    }
+}
+
+static void PatchC965C0DoubleFree() {
+    static const uint8_t kExpect[7] = { 0x8B, 0x7C, 0x24, 0x44, 0x83, 0xC4, 0x18 };
+    if (memcmp(reinterpret_cast<void*>(0x00C96900), kExpect, 7) != 0) {
+        Log("[dlc] sub_C965C0 failure path: unexpected bytes at 00C96900 -- double-free fix not installed");
+        return;
+    }
+    PatchJmp(0x00C96900, &SubC965C0FailHook, 7, "sub_C965C0 failure path (clear channel+0x18 after freeing the buffer)");
+}
+
 static void PatchBootProbes() {
+    PatchC965C0DoubleFree();
     PatchJmp(ADDR_SUB_407150, &Sub407150Hook,      5, "sub_407150 (world load)");
     PatchJmp(0x00CB1330, &SubCB1330Hook, 6, "sub_CB1330 (DirectSound fill)");
     PatchJmp(0x00CB0B00, &SubCB0B00Hook, 7, "sub_CB0B00 (audio channel destructor)");
