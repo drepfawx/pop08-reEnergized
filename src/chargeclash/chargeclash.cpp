@@ -137,8 +137,18 @@ static void Log(const char* fmt, ...) {
 //      * state[8] set but a controller still not ready after 15 s does the same;
 //      * a move the fight manager never accepts is withdrawn from the pending slot after 5 s.
 //
-// [D6] TWO BIND GATES PC HAS NO FIELD FOR.  sub_827E86B8 also requires record+0x348 on both records
-//      and the byte at fightMgr+2978. They are skipped.
+// [D6] ONE BIND GATE PC HAS NO FIELD FOR.  sub_827E86B8 requires, in order (0x827E8750..0x827E878C):
+//          recX+0x348 != 0 and recY+0x348 != 0      (the duel pack, IsA DuelPack -- X360 sub_826D96E0)
+//          fightMgr+0xBA2 != 0
+//          recA+0x34C != 0 and recB+0x34C != 0      (the SAME pack, but only if it IsA DuelPackAddon --
+//                                                    sub_826D9728; set together in sub_826DB9A0)
+//      PC keeps one pack pointer (record+0x248) and no +0x34C, so the two +0x34C tests are made as a
+//      type test on it: the pack must be a DuelPackAddon (its class descriptor's name, vt slot 5 ->
+//      +32), not the base-game DuelPack (vtable 0x00D6D204). A fight whose Prince carries a plain
+//      DuelPack therefore has no charge from either side, as on console -- that is the first Mourning
+//      King fight, where the Prince's pack has neither QuickStepTime nor a ComplexAttackResponse, and
+//      where MK used to charge and then hang the QTE (2026-09-22). fightMgr+0xBA2 (set through
+//      X360 sub_8275AE60) has not been located on PC and is still skipped.
 //
 // [D7] THE ENEMY ASKS FOR THE CHARGE.  cfg `cc_enemy_charge`, default OFF.
 //      Console's enemy decides to charge inside X360 sub_82739E20, the approach link of the goal's
@@ -256,6 +266,18 @@ static void Log(const char* fmt, ...) {
 //      sprints first. Failing the floor is treated exactly like failing MinDist (stays armed, timer
 //      logic unchanged). The player's charge does not go through this branch and is untouched.
 //
+// [D12] THE MODE SETTER'S NULL CHECK -- console's, restored.  Always on.
+//      The complex-attack mode setter (PC sub_7EA8A0 = vtable slot 108, X360 sub_827071C8) takes its
+//      player branch as
+//          X360:  if (!isPlayerChannel || (v9 = *(a1 + 724)) == 0)  -> the non-player branch
+//          PC:    if (!sub_58E6E0(...))                              -> loc_7EAA03
+//      where a1+724 (PC [esi+2D4h]) is duel+828, the ComplexAttackResponse. PC dropped the second half,
+//      and its mode-4 case then reads [ComplexAttackResponse+0FCh] (0x7EA952). A clash whose
+//      defender has no response for the attack (the Mourning King's, 2026-09-22) set mode 4 on the
+//      Prince's duel with duel+828 null and crashed there (c0000005 at PrinceOfPersia_Launcher+0x3EA952).
+//      The fix puts console's test back: at 0x7EA933, a null duel+828 goes to loc_7EAA03, console's
+//      non-player branch, and everything else runs as before.
+//
 // Nothing else.
 
 // =============================================================================================
@@ -317,6 +339,24 @@ static uint32_t RecPack(uint32_t rec) {
     if (rec) RdU32(rec + REC_PACK, &p);
     return p;
 }
+// [D6] X360 sub_826D9728 / sub_826CBE48: IsA DuelPackAddon. PC's DuelPackAddon class is registered by
+// the host, so the test is by name on the object's class descriptor (vt slot 5 -> descriptor, name at
+// +32), with the base-game DuelPack vtable as a fast negative.
+static const uint32_t VT_DUELPACK_BASE = 0x00D6D204;
+static uint32_t PackVt(uint32_t pack) { uint32_t vt = 0; if (pack) RdU32(pack, &vt); return vt; }
+static bool IsDuelPackAddon(uint32_t pack) {
+    const uint32_t vt = PackVt(pack);
+    if (!vt || vt == VT_DUELPACK_BASE) return false;
+    uint32_t fn = 0;
+    if (!RdU32(vt + 20, &fn) || !fn) return false;
+    __try {
+        const uint32_t desc = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(fn)(pack);
+        uint32_t name = 0;
+        if (!desc || !RdU32(desc + 32, &name) || !name || IsBadReadPtr(reinterpret_cast<void*>(name), 14)) return true;
+        return strcmp(reinterpret_cast<const char*>(name), "DuelPackAddon") == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 // Console: the entity behind a1+24, unpacked fresh at every use.
 static uint32_t TargetEnt() { return RecEntity(s.recB); }
 
@@ -1765,9 +1805,12 @@ static bool BindAndValidate(uint32_t instigatorEnt) {
     if (!posB) return GateFail("recB+0x25A (X360 +863)", recB, posB);
     if (!HasController(recA)) return GateFail("recA controller", recA, 0);
     if (!HasController(recB)) return GateFail("recB controller", recB, 0);
-    // [D6] record+0x348 (both) and fightMgr+2978: no PC field.
+    // [D6] +0x348 on both = a pack at all; +0x34C on both = that pack IsA DuelPackAddon. fightMgr+0xBA2
+    // is still skipped.
     const uint32_t packA = RecPack(recA), packB = RecPack(recB);
-    if (!packA || !packB) return GateFail("DuelPackAddon (record+0x248)", packA, packB);
+    if (!packA || !packB) return GateFail("DuelPack (record+0x248, X360 +0x348)", packA, packB);
+    if (!IsDuelPackAddon(packA)) return GateFail("recA+0x34C: Prince's pack is not a DuelPackAddon", packA, PackVt(packA));
+    if (!IsDuelPackAddon(packB)) return GateFail("recB+0x34C: pack is not a DuelPackAddon", packB, PackVt(packB));
 
     const bool aIsPlayer = Instigator(recA);                // [D3] controller vt[+444] = slot 111
     State t = {};
@@ -2248,7 +2291,28 @@ static bool Slot109MayCharge(uint32_t mgr, uint32_t rec, uint32_t ent) {
     if (!isPlayerChannel) return true;                               // console returns 1 here
 
     const uint32_t dir = CtrlCall(rec, CTRL_DIRECTION);
-    if (dir != 0) return GateNo("slot109: direction %u (console needs 0)", dir);
+    if (dir != 0) {
+        // DIAGNOSTIC (2026-09-22): what sub_7E0370 (X360 sub_826DE730) judged. It compares the stick
+        // the brain last handed the controller (vt slot 103 sub_7C9650 -> ctrl+296 vector, +328
+        // magnitude) with the entity's basis (ctrl+4 -> matrix rows 1 and 2); 1 = more than 135 deg
+        // from facing. "No charge after New Game from a loaded save" returns 1 on every press.
+        uint32_t ctrl = 0, cent = 0; float v[4] = {0,0,0,0}, mag = 0, f[3] = {0,0,0};
+        RdU32(rec + REC_CONTROLLER, &ctrl);
+        if (ctrl) {
+            for (int i = 0; i < 4; ++i) RdF32(ctrl + 296 + 4 * i, &v[i]);
+            RdF32(ctrl + 328, &mag); RdU32(ctrl + 4, &cent);
+        }
+        float m[16] = {0};
+        if (cent) {
+            uint32_t mp = 0; RdU32(cent + 80, &mp);
+            for (int i = 0; i < 12; ++i) RdF32(cent + 16 + 4 * i, &m[i]);     // unaffected by +80 here
+            f[0] = m[4]; f[1] = m[5]; f[2] = m[6];
+            Log("[cc] slot109 direction detail: ctrl=%08x stick=(%.2f %.2f %.2f) mag=%.2f | ent=%08x "
+                "(ctrl+4, player ent %08x) +80=%08x fwd=(%.2f %.2f %.2f) side=(%.2f %.2f %.2f)", ctrl,
+                v[0], v[1], v[2], mag, cent, ent, mp, f[0], f[1], f[2], m[8], m[9], m[10]);
+        }
+        return GateNo("slot109: direction %u (console needs 0)", dir);
+    }
 
     float threshold = 0.0f;
     uint32_t arr = 0;
@@ -2795,6 +2859,38 @@ static void InstallCaEnterSetLayerTime() {
         "sub_82720520 (sub_8028C0 play -> + sub_A57C40(player, 0.0, 0, 1, 1))");
 }
 
+// [D12] sub_7EA8A0: console's `|| duel+828 == 0` (see the Deviations block).
+static const uintptr_t ADDR_MODESET_BR   = 0x007EA933;      // 8B C7 83 E8 01  mov eax,edi / sub eax,1
+static const uintptr_t ADDR_MODESET_NP   = 0x007EAA03;      // the non-player branch
+static const uintptr_t ADDR_MODESET_BACK = 0x007EA938;      // jz loc_7EA9DF (flags from the sub)
+static uintptr_t g_modeSetNP = ADDR_MODESET_NP, g_modeSetBack = ADDR_MODESET_BACK;
+
+__declspec(naked) static void ModeSetNullStub() {
+    __asm {
+        cmp  dword ptr [esi+2D4h], 0     // duel+828, the ComplexAttackResponse (esi = duel+104)
+        jne  have
+        jmp  dword ptr [g_modeSetNP]
+    have:
+        mov  eax, edi                    // displaced: 8B C7
+        sub  eax, 1                      // displaced: 83 E8 01
+        jmp  dword ptr [g_modeSetBack]
+    }
+}
+
+static void InstallModeSetNullCheck() {
+    static const uint8_t kHead[5] = { 0x8B, 0xC7, 0x83, 0xE8, 0x01 };
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_MODESET_BR);
+    if (memcmp(p, kHead, 5) != 0) { Log("[cc] [D12] unexpected bytes at %08x -- not patched", ADDR_MODESET_BR); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    p[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(p + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ModeSetNullStub) - (ADDR_MODESET_BR + 5));
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D12] sub_7EA8A0: null ComplexAttackResponse takes the non-player branch, as X360 sub_827071C8");
+}
+
 extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* host) {
     if (!host || host->abiVersion != CHARGECLASH_ABI_VERSION ||
         host->size < sizeof(ChargeClashHost)) {
@@ -2815,6 +2911,7 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     InstallResultGuardHook();
     InstallCamBroadcastProbe();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallCase59Clearance();
+    InstallModeSetNullCheck();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();
     g_enemyCharge = host->CfgHas && host->CfgHas("cc_enemy_charge");
     g_noInstantEnemyClash = host->CfgHas && host->CfgHas("cc_no_instant_enemy_clash");
