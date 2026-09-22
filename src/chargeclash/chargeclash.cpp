@@ -231,6 +231,22 @@ static void Log(const char* fmt, ...) {
 //      0, 1, 1); the rest of sub_8028C0 is untouched. PC retail code, so every complex attack gets it,
 //      as on console.
 //
+// [D10] THE POST-CLASH STUN'S GUARD.  Always on.
+//      Console enters node 25 from the complex attack's result state through transition +0x1B28,
+//      guarded by sub_826D2750: `if (!duel[+120]) pass; else pass only when sub_822BBEE0 /
+//      sub_822BBC80 / sub_822BBD58 all say the action player is idle`. PC has no node 25 and no such
+//      transition, so the entry is driven from outside: sub_802C70 (the result enter) is hooked for
+//      console's clash result (type 6) and arms on duel+724 == 2 (the owner lost -- see THE POST-CLASH
+//      STUN for why that outcome is inferred rather than read), and the result state's polled exit
+//      guard sub_7CF840 ("result action finished") is wrapped to take node 25 at that moment and to
+//      hold the duel in the result state while the stun runs. Console's +0x1B28 is EVENT-driven; the
+//      event it waits for was not decoded, so the moment of the cut-over is the end of the failure
+//      animation rather than whatever that event marks. The `duel[+120]` short-circuit is not ported --
+//      its PC field is unidentified -- so the stun always waits for the result action (on console a duellist
+//      without that data would take node 25 at once; the clash duellists all have it, since the bind
+//      requires it on record B). DuelEvent 71 itself is
+//      not sent; whether anything else on console reacts to it has not been checked.
+//
 // Nothing else.
 
 // =============================================================================================
@@ -618,8 +634,57 @@ static void RootExit() {
 // =============================================================================================
 // THE POST-CLASH STUN -- X360 DuelSubState 25, ComplexCharge_Stunned.
 //
-// Console runs this as a DUEL sub-state, not as part of the charge move: the move ends at the
-// clash and the duel HSM enters node 25 on the loser. PC's duel sub-state enum stops at 24 and the
+// Console runs this as a DUEL sub-state, not as part of the charge move.
+//
+// WHO AND WHEN (2026-09-22, read off the X360 duel builder sub_82748170). Node 25 (duel+0xEF8, enter
+// sub_8272BD60, update sub_82720180) is reached by exactly one transition: +0x1B28, registered on the
+// COMPLEX ATTACK's RESULT state (+0x1A18, enter sub_82720950 = PC +0x18E8 / sub_802C70), guarded by
+// sub_826D2750 -- "the result action has finished" (sub_822BBEE0 / BC80 / BD58 on the action player).
+// The result state's siblings are identical on PC (+0x1950 -> CA root, +0x1988 -> +0x1D10); +0x1B28
+// is DLC-only. And the result enter adds, over PC's sub_802C70:
+//     if (CA->ComplexAttackType == 6 && target == self)  send DuelEvent 71 to self
+// where target is self only when duel+724 == 1. X360's DuelEventType enum names 71 WonClash (and 72
+// RequestClash), so mode 1 is the OWNER's win -- he gets WonClash and plays SuccessActionID -- and
+// mode 2 is his loss (FailureActionID; the only other mode-2 reaction, DuelEvent 51
+// EnterWeakStateComplex, is gated on EnterWeakStateOnFailure, which the clash attacks leave 0).
+// The transition itself carries a number (0x1A) whose meaning in the HSM library was not decoded,
+// so the outcome that takes it is INFERRED: the stun is the owner's (always the Warrior/Hunter,
+// record B, whoever charged) after he LOSES -- only the enemy packs author DefenderStunned, the
+// winner is told WonClash instead, and the loser has no other consequence. It starts when his
+// result action ends. (2026-09-22: a first cut armed it on mode 1 and stunned him after he WON.)
+// This file used to start it inside Clash() on the charge's defender: on a player charge the complex
+// attack then overrode the stun animation and ran its timer down, so he was free the moment the
+// result played; on an enemy charge it tried the Prince (no DefenderStunned in his pack) and the
+// Warrior was never stunned at all.
+// The port: CaResultProbe on sub_802C70 applies console's condition and arms the stun for that duel.
+// How the result state is LEFT (both builders, read side by side): two event-driven exits (list +8;
+// PC +0x1950 / +0x1988, X360 +0x1AB8 / +0x1AF0, guard sub_7CF7B0 / sub_826D26A0), console's extra
+// event-driven +0x1B28 to node 25, and two POLLED exits (list +0x10) evaluated every update:
+//     PC +0x19C0 guard sub_7CF820 / X360 +0x1B60 guard sub_826D2828 -- stubbed to `return 0` on BOTH
+//     PC +0x19F8 guard sub_7CF840 / X360 +0x1B98 guard sub_8251E920 -- "the current action reached
+//                t = 1.0" (sub_A57720(player, 0, 1.0))  -> the duel's next state (Wait)
+// A live watch (2026-09-22) showed the loser's duel go 4 -> 7 -> 2 through the polled one about a
+// second after the result began, with sub_7CF7B0 never consulted. So the stun is taken on THAT exit:
+// ResultExitHook wraps sub_7CF840, and the first time it would pass for the armed duel -- the failure
+// animation has finished -- the stun starts (StunEnter) and the exit answers "not yet"; it keeps
+// answering "not yet" while the stun runs and until the recovery has played to its end, so the duel
+// stays parked in the result state (console's sits in node 25) and cannot go to Wait and attack.
+// Which HSM event console's +0x1B28 fires on, and so exactly when inside the failure animation it
+// cuts over, was not decoded -- [D10].
+// LEAVING NODE 25 (X360 sub_82748170 at 0x827496A0..0x82749760). Two exits:
+//     +0xF78  event 7 -> +0x1EB0, guard sub_826CB640 = `return 2` (always allowed; 2 = allow)
+//     +0xFB0  polled  -> +0x7F8,  guard sub_82520678 = the action component is free
+// +0x1EB0's enter, sub_827065F0, reads the opponent's pending attack (record+852) and picks a defence
+// table -- the "opponent attacks me" state, PC +0x1D10, the same target as the result state's own
+// event-7 exit (+0x1988). So on console the stun is broken by the Prince's attack at any moment. The
+// duel parked here sits in the RESULT state instead, whose event-7 exit is guarded by sub_7CF7B0
+// (allow only while the action player reports certain states), which during the stun said no: the
+// Prince could not hit him. While the stun runs that guard now answers 2, as node 25's does, and
+// StunTick cancels the stun the moment the duel leaves sub-state 4 (the hit took it), so the stun
+// animation is not re-issued over the hit reaction.
+// (2026-09-22: the first cut started it from our own tick when the component went free -- by then the
+// duel had left the result state and the AI's next attack was playing, which the stun cut into; the
+// second wrapped sub_7CF7B0, an exit this flow never takes.) PC's duel sub-state enum stops at 24 and the
 // holders are compiled-in, so the state cannot be added -- but every effect it has can be driven
 // from here, and it has to be driven from OUTSIDE the move, because the move is already over (the
 // attacker must be free to act again while the defender is still stunned).
@@ -696,8 +761,223 @@ static void StunEnter(uint32_t rec, uint32_t ent) {
         g_stun.active ? "looping until the deadline" : "recovery only");
 }
 
+// [D10] The complex attack's result enter (PC sub_802C70, X360 sub_82720950) -- console's clash branch.
+static const uintptr_t ADDR_CA_RESULT = 0x00802C70;        // 83 EC 1C 56 8B F1 -> 6 displaced
+static uintptr_t g_caResultResume = ADDR_CA_RESULT + 6;
+struct StunArm { uint32_t duel, rec, ent; uint64_t since; bool armed; };
+static uint32_t g_stunDuel = 0;                             // the duel parked in its result state
+static StunArm g_stunArm = {};
+
+extern "C" void __stdcall CaResultProbe(uint32_t duel) {
+    uint32_t ca = 0, type = 0, mode = 0, ent = 0;
+    if (!RdU32(duel + 824, &ca) || !ca || !RdU32(ca + 112, &type) || type != 6) return;   // ComplexAttackType
+    RdU32(duel + 724, &mode);
+    RdU32(duel + 108, &ent);
+    if (mode == 1) {                                    // he won: DuelEvent 71 WonClash to self, no stun
+        Log("[cc] CA result (clash): duel %08x mode 1 -- owner WON (DuelEvent 71 WonClash), no stun "
+            "(sub_82720950)", duel);
+        return;
+    }
+    if (mode != 2 || !ent) {
+        Log("[cc] CA result (clash): duel %08x mode %u -- not a result, no stun", duel, mode);
+        return;
+    }
+    const uint32_t mgr = FightManager();
+    uint32_t rec = 0;
+    __try { rec = mgr ? GetRecord(mgr, ent, 0) : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { rec = 0; }
+    if (!rec) { Log("[cc] CA result (clash): no record for %08x -- stun not armed", ent); return; }
+    g_stunArm.duel = duel; g_stunArm.rec = rec; g_stunArm.ent = ent;
+    g_stunArm.since = GetTickCount64(); g_stunArm.armed = true;
+    Log("[cc] CA result (clash): duel %08x mode 2 -- owner LOST; stun armed for %08x, taken on the result "
+        "state's exit guard (transition +0x1B28 / sub_826D2750 <-> sub_7CF7B0)", duel, ent);
+}
+
+__declspec(naked) static void CaResultStub() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call CaResultProbe
+        popfd
+        popad
+        sub  esp, 1Ch           // displaced: 83 EC 1C
+        push esi                // displaced: 56
+        mov  esi, ecx           // displaced: 8B F1
+        jmp  dword ptr [g_caResultResume]
+    }
+}
+
+static void InstallCaResultHook() {
+    static const uint8_t kHead[6] = { 0x83, 0xEC, 0x1C, 0x56, 0x8B, 0xF1 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_CA_RESULT);
+    if (memcmp(f, kHead, 6) != 0) { Log("[cc] [D10] unexpected bytes at %08x -- clash stun not wired", ADDR_CA_RESULT); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(f, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&CaResultStub) - (ADDR_CA_RESULT + 5));
+    f[5] = 0x90;
+    VirtualProtect(f, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D10] sub_802C70 hooked: clash result -> stun (X360 sub_82720950 + transition +0x1B28)");
+}
+
+// Node 25's event-7 exit (see LEAVING NODE 25): while the stun runs, the result state's event exits
+// are allowed, as sub_826CB640 allows node 25's. sub_7CF7B0 = __thiscall(duel, a2, a3), retn 8.
+static const uintptr_t ADDR_RESULT_GUARD = 0x007CF7B0;
+static uint8_t* g_guardTramp = nullptr;                     // 56 8B F1 8B 4E 48 + jmp 0x7CF7B6
+static uint32_t g_stunDuelFwd = 0;                          // mirror of g_stunDuel (declared below)
+static bool     g_stunActiveFwd = false;
+
+extern "C" int __stdcall ResultGuardDecide(uint32_t duel, uint32_t a2, uint32_t a3, int orig) {
+    if (g_stunDuelFwd && duel == g_stunDuelFwd && g_stunActiveFwd) {
+        Log("[cc] STUN: event exit asked during the stun (sub_7CF7B0 a2=%08x a3=%08x, engine said %d) -> 2, "
+            "as node 25's sub_826CB640", a2, a3, orig);
+        return 2;
+    }
+    return orig;
+}
+
+__declspec(naked) static void ResultGuardStub() {
+    __asm {
+        push ecx                    // the duel
+        push dword ptr [esp+12]     // a3
+        push dword ptr [esp+12]     // a2
+        mov  eax, g_guardTramp
+        call eax                    // the original, ecx still the duel; pops 8
+        pop  ecx
+        push eax                    // its answer
+        push dword ptr [esp+12]     // a3   (orig, ret, a2, a3 at +0/+4/+8/+12)
+        push dword ptr [esp+12]     // a2   (the push above moved it to +12)
+        push ecx                    // the duel
+        call ResultGuardDecide      // pops 16
+        ret  8
+    }
+}
+
+static void InstallResultGuardHook() {
+    static const uint8_t kHead[6] = { 0x56, 0x8B, 0xF1, 0x8B, 0x4E, 0x48 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_RESULT_GUARD);
+    if (memcmp(f, kHead, 6) != 0) { Log("[cc] [D10] unexpected bytes at %08x -- stun interrupt not wired", ADDR_RESULT_GUARD); return; }
+    g_guardTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!g_guardTramp) return;
+    memcpy(g_guardTramp, kHead, 6);
+    g_guardTramp[6] = 0xE9;
+    *reinterpret_cast<int32_t*>(g_guardTramp + 7) =
+        static_cast<int32_t>((ADDR_RESULT_GUARD + 6) - (reinterpret_cast<uintptr_t>(g_guardTramp) + 11));
+    DWORD old = 0;
+    if (!VirtualProtect(f, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ResultGuardStub) - (ADDR_RESULT_GUARD + 5));
+    f[5] = 0x90;
+    VirtualProtect(f, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D10] sub_7CF7B0 hooked: the result state's event exits stay open during the stun (node 25 +0xF78)");
+}
+
+// The transition +0x1B28, taken on the result state's polled exit (see THE POST-CLASH STUN).
+static const uintptr_t ADDR_RESULT_EXIT = 0x007CF840;      // __thiscall(duel) -> bool, retn
+static uint8_t* g_exitTramp = nullptr;                      // 8B 49 48 8B 01 + jmp 0x7CF845
+static bool     g_recoverySeen = false;                     // recovery action seen before its end
+static int      g_exitLastLogged = -1;
+
+extern "C" int __stdcall ResultExitDecide(uint32_t duel, int orig) {
+    if (g_stunArm.armed && duel == g_stunArm.duel && orig != g_exitLastLogged) {   // DIAGNOSTIC
+        g_exitLastLogged = orig;
+        Log("[cc] STUN watch: sub_7CF840(duel %08x) = %d", duel, orig);
+    }
+    if (g_stunDuel && duel == g_stunDuel) {
+        if (g_stun.active) return 0;                        // node 25 holds the duel
+        if (!orig) { g_recoverySeen = true; return 0; }     // recovery playing
+        if (!g_recoverySeen) return 0;                      // the stun loop's end, not the recovery's
+        g_stunDuel = 0;
+        Log("[cc] STUN: recovery finished -- the result state's exit is the engine's again");
+        return orig;
+    }
+    if (g_stunArm.armed && duel == g_stunArm.duel && orig) {
+        g_stunArm.armed = false;
+        StunEnter(g_stunArm.rec, g_stunArm.ent);
+        if (g_stun.stunnedId || g_stun.toWaitId) {
+            g_stunDuel = duel;
+            g_stunDuelFwd = duel; g_stunActiveFwd = g_stun.active;
+            g_recoverySeen = false;
+            Log("[cc] STUN: failure animation finished -> node 25 instead of the result state's exit "
+                "(sub_7CF840 held)");
+            return 0;
+        }
+    }
+    return orig;
+}
+
+__declspec(naked) static void ResultExitStub() {
+    __asm {
+        push ecx                    // the duel
+        mov  eax, g_exitTramp
+        call eax                    // the original (it reloads ecx itself); returns al
+        movzx eax, al
+        pop  ecx
+        push eax                    // its answer
+        push ecx                    // the duel
+        call ResultExitDecide       // pops 8
+        ret
+    }
+}
+
+static void InstallResultExitHook() {
+    static const uint8_t kHead[5] = { 0x8B, 0x49, 0x48, 0x8B, 0x01 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_RESULT_EXIT);
+    if (memcmp(f, kHead, 5) != 0) { Log("[cc] [D10] unexpected bytes at %08x -- stun exit not wired", ADDR_RESULT_EXIT); return; }
+    g_exitTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!g_exitTramp) return;
+    memcpy(g_exitTramp, kHead, 5);
+    g_exitTramp[5] = 0xE9;
+    *reinterpret_cast<int32_t*>(g_exitTramp + 6) =
+        static_cast<int32_t>((ADDR_RESULT_EXIT + 5) - (reinterpret_cast<uintptr_t>(g_exitTramp) + 10));
+    DWORD old = 0;
+    if (!VirtualProtect(f, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ResultExitStub) - (ADDR_RESULT_EXIT + 5));
+    VirtualProtect(f, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D10] sub_7CF840 hooked: the CA result state's polled exit takes node 25 for the clash loser");
+}
+
+// Safety only: an armed stun whose result state never reached its exit.
+static uint32_t g_watchSub = 0xFFFFFFFF;
+static void StunArmedTick() {
+    if (!g_stunArm.armed) { g_watchSub = 0xFFFFFFFF; g_exitLastLogged = -1; return; }
+    {   // DIAGNOSTIC: how the armed duel leaves its result state
+        uint32_t sub = 0, prev = 0;
+        RdU32(g_stunArm.duel + 140, &sub); RdU32(g_stunArm.duel + 144, &prev);
+        if (sub != g_watchSub) {
+            Log("[cc] STUN watch: duel %08x sub-state %u (prev %u) at +%llums, owner action %08x free=%d",
+                g_stunArm.duel, sub, prev, GetTickCount64() - g_stunArm.since, CurActionId(g_stunArm.rec),
+                (int)ComponentFreeRec(g_stunArm.rec));
+            g_watchSub = sub;
+        }
+    }
+    if (GetTickCount64() - g_stunArm.since > 10000) {           // ours: never wait forever
+        Log("[cc] STUN: armed 10 s and the result state never reached its exit -- dropped");
+        g_stunArm.armed = false;
+    }
+}
+
 // sub_82720180. Ticked from ChargeClashTick, which keeps running after the move is gone.
 static void StunTick() {
+    // LEAVING NODE 25: the Prince's attack took the duel out of the result state (event 7) -- the stun
+    // is over, and must not be re-issued over the hit reaction.
+    if (g_stunDuel) {
+        uint32_t sub = 0;
+        if (RdU32(g_stunDuel + 140, &sub) && sub != 4) {
+            Log("[cc] STUN: duel %08x left the result state (sub-state %u) -- stun interrupted (node 25 +0xF78)",
+                g_stunDuel, sub);
+            g_stun.active = false;
+            g_stunDuel = 0;
+        }
+    }
+    g_stunDuelFwd = g_stunDuel; g_stunActiveFwd = g_stun.active;
     if (!g_stun.active) return;
     const uint64_t now = GetTickCount64();
 
@@ -1311,6 +1591,56 @@ static void InstallSetLayerProbe() {
     Log("[cc] SETLAYER probe installed on sub_844160 (read-only, bind -> clash + 1.5 s)");
 }
 
+// DIAGNOSTIC (2026-09-22), read-only: every on/off of the fight camera list (fightMgr+32, the list
+// the sprint broadcasts 1 on -- X360 sub_82471510, PC sub_4F27A0) with its caller, for the "camera
+// stuck on the clash camera" report. Console turns it off from the AI goal's camera flag (+0x774,
+// sub_82719F20 / PC sub_806520 and the event cases of sub_82742D28 / PC sub_8290A0), from ReturnToWait
+// (sub_827EDDB0), and from the mode setter (sub_827071C8 / PC sub_7EA8A0: player duel, mode 1 -> 0,
+// mode 2 -> 1).
+static const uintptr_t ADDR_BROADCAST1 = 0x004F27A0;      // 56 8B 71 04 80 7E 10 00 -> 8 displaced
+static uintptr_t g_bcResume = ADDR_BROADCAST1 + 8;         // lands on the jz, flags from the cmp
+
+extern "C" void __stdcall CamBroadcastProbe(uint32_t list, uint32_t value, uint32_t ret) {
+    const uint32_t mgr = FightManager();
+    if (!mgr || list != mgr + FM_CAMERA) return;
+    Log("[cc] CAMERA fightMgr+32 <- %u  caller=%08x", value, ret);
+}
+
+__declspec(naked) static void CamBroadcastStub() {
+    __asm {
+        pushad
+        pushfd
+        mov  eax, [esp+36]      // return address
+        push eax
+        mov  eax, [esp+44]      // arg0 = value (40 + 4)
+        push eax
+        mov  eax, [esp+36]      // saved ECX = the listener list (28 + 8)
+        push eax
+        call CamBroadcastProbe
+        popfd
+        popad
+        push esi                            // displaced: 56
+        mov  esi, [ecx+4]                   // displaced: 8B 71 04
+        cmp  byte ptr [esi+10h], 0          // displaced: 80 7E 10 00
+        jmp  dword ptr [g_bcResume]
+    }
+}
+
+static void InstallCamBroadcastProbe() {
+    static const uint8_t kHead[8] = { 0x56, 0x8B, 0x71, 0x04, 0x80, 0x7E, 0x10, 0x00 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_BROADCAST1);
+    if (memcmp(f, kHead, 8) != 0) { Log("[cc] CAMERA probe: unexpected bytes at %08x -- not installed", ADDR_BROADCAST1); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(f, 8, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&CamBroadcastStub) - (ADDR_BROADCAST1 + 5));
+    f[5] = f[6] = f[7] = 0x90;
+    VirtualProtect(f, 8, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] CAMERA probe installed on sub_4F27A0 (read-only, fightMgr+32 only)");
+}
+
 static void Clash() {
     g_playWindowUntil = GetTickCount64() + 1500;   // catch the native clash play too
     g_spAtt = s.attackerEnt; g_spDef = s.defenderEnt;       // SETPOS probe window
@@ -1376,8 +1706,8 @@ static void Clash() {
         "clash flags set -- sub_827F5DA0", kind, obj, sel, (int)okA, (int)okD);
     DumpAttackData(obj);
 
-    // The duel would now enter sub-state 25 on the loser. PC has no such state, so drive it here.
-    StunEnter(s.defenderRec, s.defenderEnt ? s.defenderEnt : RecEntity(s.defenderRec));
+    // Node 25 is NOT entered here: console reaches it from the complex attack's result state
+    // (see THE POST-CLASH STUN) -- CaResultProbe arms it, StunArmedTick starts it.
     { float d2 = -1.0f; PairDistSq(&d2); ClashTraceArm(d2 >= 0.0f ? sqrtf(d2) : -1.0f); }
     {   // same frame, after everything Clash() does: did the calls themselves move anyone?
         float a[4] = {0,0,0,0}, d[4] = {0,0,0,0};
@@ -2464,6 +2794,10 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     InstallSetPosProbe();
     InstallCorrSetupProbe();
     InstallSetLayerProbe();
+    InstallCaResultHook();
+    InstallResultExitHook();
+    InstallResultGuardHook();
+    InstallCamBroadcastProbe();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallCase59Clearance();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();
     g_enemyCharge = host->CfgHas && host->CfgHas("cc_enemy_charge");
@@ -2479,6 +2813,7 @@ extern "C" __declspec(dllexport) void ChargeClashTick(void) {
     // The stun outlives the move: the charge ends at the clash and the defender stays stunned for
     // StunnedDurationSec afterwards, so this cannot live in Step() (which only runs while the fight
     // manager holds our move as RUNNING).
+    StunArmedTick();
     StunTick();
     ClashTraceTick();
 
