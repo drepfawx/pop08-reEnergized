@@ -149,9 +149,7 @@ static UnportedSlot g_unported[] = {
     { 0x4252BF9Cu, 12, "sub_82693698", "GameplaySettingsMgr(dword_82E09508)+916 = this", 0 },
     { 0x4252BF9Cu, 13, "sub_826936A8", "GameplaySettingsMgr(dword_82E09508)+916 = 0", 0 },
     { 0x68587BF5u, 12, "sub_821AFE98", "append Variables into Graph+84 (dinput8 tick imitates)", 0 },
-    { 0x68587BF5u, 13, "sub_821CE7E0", "remove Variables from Graph+84", 0 },
-    { 0x68587BF5u, 14, "sub_821B0000", "register graph (sub_82444730) + re-add missing Variables", 0 },
-    { 0x68587BF5u, 15, "sub_821969B0", "unregister graph (sub_8244BDD8)", 0 },
+    { 0x68587BF5u, 14, "sub_821B0000", "register graph (sub_82444730) + re-add missing Variables (dinput8 tick imitates)", 0 },
     { 0x4CF9455Eu, 12, "sub_821BF7C0", "request the current language's LocalizationPackage on demand", 0 },
     { 0x4CF9455Eu, 13, "sub_821B0210", "release the LocalizationPackage", 0 },
     { 0x5939F4B8u, 14, "sub_8268D9F8", "DLC gameplay on: mgr+316=0x60AE004E, +356=4, enable 1..5", 0 },
@@ -177,9 +175,13 @@ static void ReportSlot(void* self, int slot) {
 // in dinput8 (it owns the pack capture and the PC behaviour-data layout), so these hand the event over.
 // Slots 14/15 are nullsub on console; they are forwarded too because PC rebuilds the actor templates on
 // an in-place world restart (New Game) -- see dinput8's DUEL PACK LIFECYCLE.
+// DLCGraphAddon (X360 vtable 0x8200EB78) is forwarded the same way: dinput8 merges its Book's rules
+// into the graph and appends its Variables, so it also has to take them out -- slot 15 sub_821969B0
+// unregisters the book (sub_8244BDD8), slot 13 sub_821CE7E0 removes the Variables from Graph+84.
 static void BehaviorEvent(void* self, int slot) {
     const ClassRow* r = RowOfObject(self);
-    if (!r || r->hash != 0xBC5F0E3Fu || !g_host || !g_host->BehaviorAddonEvent) return;
+    if (!r || (r->hash != 0xBC5F0E3Fu && r->hash != 0x68587BF5u) || !g_host || !g_host->BehaviorAddonEvent)
+        return;
     g_host->BehaviorAddonEvent(self, slot);
 }
 extern "C" void __fastcall AddonSlot12(void* self, void*, void* worldRef) { (void)worldRef; ReportSlot(self, 12); BehaviorEvent(self, 12); }

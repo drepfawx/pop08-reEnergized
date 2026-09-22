@@ -2151,6 +2151,13 @@ static uint8_t  g_dlcGraphApplied[32];
 static uint8_t  g_dlcGraphMerged[32];
 static uint8_t  g_dlcGraphMergeTries[32];
 static int      g_dlcGraphAddonN = 0;
+// What we put INTO retail objects, so it can be taken out again (see GRAPH ADDON UNDO).
+struct GraphUndo { uint32_t addon; uint32_t container; uint32_t value; uint8_t kind; };   // kind 0 rule, 1 variable
+static GraphUndo g_graphUndo[2048];
+static int       g_graphUndoN = 0;
+static void GraphUndoRecord(uint32_t addon, uint32_t container, uint32_t value, uint8_t kind) {
+    if (g_graphUndoN < 2048) g_graphUndo[g_graphUndoN++] = { addon, container, value, kind };
+}
 
 extern "C" void __fastcall DlcGraphAddonDeserialize(void* obj, void* /*edx*/, void* stream) {
     bool trace = (g_dgraCount < 3);
@@ -7960,6 +7967,8 @@ static const uint32_t  WORLD_UID_POP0         = 0xBDF9C023u;
 static const uint32_t  WORLD_UID_DLC          = 0x60AE0000u;
 static const uint32_t  LOAD_SAVE_STATE_KEY    = 9;
 static const uint32_t  IN_GAME_STATE_KEY      = 4;
+static const uint32_t  LEAVE_SESSION_STATE_KEY = 5;           // X360 key 5 (sub_826432B0), PC sub_6C5B30
+static const uint32_t  TITLE_STATE_KEY        = 2;
 // (MAIN_MENU_STATE_KEY = 7 is defined with the DLC state code above)
 
 static void SaveLoadSetContext(int on);
@@ -8265,6 +8274,7 @@ struct PendingWorldTransition {
     DWORD    lastLog;
     int      phase;        // 0 = unloading the previous world, 1 = loading the new one
     uint32_t unloadFrame;  // executor frame the unload was posted on
+    bool     leaving;      // X360 key 0x17: leaving the Epilogue for the menus (no loading screen)
 };
 static PendingWorldTransition g_pwt = {};
 
@@ -8293,22 +8303,149 @@ static DWORD g_loadingWatchUntil = 0; // LoadingWatchTick logs until this tick c
 // load, no current world, black screen (2026-09-14 22:03).
 static uint32_t g_loadSaveWorld = 0;
 
+// =================================================================================================
+// LEAVING THE EPILOGUE -- X360 pregame key 0x17 (records 0x8204B710 + 0x10*23)
+// Quitting a game session on console goes through the in-game update sub_82643278 (PC sub_6C5B10):
+//     if (mgr+472)  -> mgr+477 ? key 0x17 : key 5          (PC: mgr+464 -> key 5, no +477 test)
+// mgr+477 marks a session started from the Bonus Content package (set on the way through key 0x15).
+// Key 5 and key 0x17 end the same way -- the session is reset (enter: sub_8218A808 + sub_826603D8,
+// PC sub_6D9B90: sub_8462E0 + sub_840400(1) ...), then key 2 (mgr+468) or key 7 (menu) -- but 0x17
+// first puts the base game's world back:
+//     enter  sub_82660D28 : clear 468/469/473/471/554, reset the session (unconditionally), 555 = 0
+//     update sub_82668040 : once the reset is done (554) and the world's tasks are idle
+//                           (sub_82367808 = PC sub_8B9640) -> sub_82667B18: unmount the package,
+//                           sub_826678B0(mgr, 0xBDF9C023 POP0WORLD, -1) = change world; 555 = 1.
+//                           Then, with the current world == POP0WORLD and the loader idle, key 2
+//                           (mgr+468/478) or key 7 -- exactly key 5's exits.
+//     exit   sub_8264D2F8 : clear 477/478, the same page cleanup as key 5's exit (PC sub_6CC610).
+// PC has no key 0x17 (it never switched worlds at runtime), so an Epilogue quit went through key 5,
+// the reset re-activated every DLC addon (DLCWorldComponent slot 14 -> 15) and DLCWorld stayed
+// current behind the main menu -- DLC plates, traps and addons live under the base game's menus, and
+// the DLC world only unloaded (slot 13) when some later transition switched it.
+// The port: entering key 5 while DLCWorld is current is our mgr+477. Key 5's own exit to key 7 / 2 is
+// then held in TransitionGate like a new game's, the world is switched to POP0WORLD (same unload +
+// boot-sequence load as every other switch), and the exit resumes once POP0WORLD is current. Key 5's
+// update (sub_6C5B30) gets the same entry probe as the main menu / Load Game so it waits meanwhile.
+// DEVIATIONS: console posts the change as soon as the reset is done and waits in key 0x17; here it is
+// posted when key 5 asks to leave (mgr+465, set once the reset is done) -- the same moment within a
+// frame or two. The package unmount (CM+888) has no PC counterpart. No loading screen is shown, as on
+// console. cfg DLC_NO_QUIT_UNLOAD keeps the old behaviour (DLCWorld stays current).
+// THE BASE MISSION ROOT AFTER A RUNTIME SWITCH BACK TO POP0WORLD (2026-09-22).
+// At boot WinMain loads the world (sub_407150) and only THEN runs the mission bootstrap sub_4070A0 ->
+// sub_406EE0(opts, dword_F0E86C + 40): resolve the /mission option ("pop0_root" = 6b866308), request
+// its bundle, and SetRootMission (sub_A88F30) on MissionManager+40 -- which stops the current tree
+// (vt[23]) and Starts the root (vt[22]) against a loaded world. After the Epilogue, the root comes back
+// through DLCMissionAddon's slot 13 (X360 sub_82189DB0) -- but slot 13 runs inside the DLC world's
+// unload, before POP0WORLD is even requested (log: previous world unloaded 72201, SetRootMission
+// 6b866308 72214, POP0WORLD load posted 73110). The whole base mission tree was Started with no
+// world, and nothing Started it again: base-game mission progression was dead (the act 2 door).
+// PC's mission manager is process-global, so on PC this cannot be left to the world load. Once a
+// runtime switch has made POP0WORLD current, sub_406EE0's root step is run again:
+//     h = sub_513BC0(refMgr, bootRoot, 0); if (resolved) sub_A88F30(F0E86C+40, &h); release h.
+// DEVIATION: the root uid is the one the boot bootstrap set (recorded by the SetRootMission hook),
+// not a fresh parse of the command line; sub_406EE0's bundle request is skipped because the root
+// stays resident (the same object comes back), and its dword_F3335C->vt[10] call is not repeated.
+// cfg DLC_NO_ROOT_RESTART.
+extern uint32_t g_bootRootUid;
+static bool g_noRootRestart = false;
+
+static void RestartBootMissionRoot(const char* why) {
+    if (g_noRootRestart) return;
+    if (!g_bootRootUid) { Log("[mission] %s: no boot mission root recorded -- nothing restarted", why); return; }
+    typedef uint32_t* (__thiscall *HandleByUidFn)(void* refMgr, uint32_t uid, int flag);
+    typedef void      (__thiscall *ReleaseFn)(void* refMgr, uint32_t* handle);
+    typedef void      (__thiscall *SetRootFn)(void* holder, uint32_t** pHandle);
+    __try {
+        const uint32_t mm = *reinterpret_cast<uint32_t*>(0x00F0E86C);      // MissionManager
+        if (!mm) { Log("[mission] %s: no MissionManager", why); return; }
+        uint32_t* h = reinterpret_cast<HandleByUidFn>(0x00513BC0)(reinterpret_cast<void*>(ADDR_REF_MGR),
+                                                                   g_bootRootUid, 0);
+        if (h && (h[2] & 0x10000000u) && h[0]) {
+            Log("[mission] %s: POP0WORLD is current -- restarting the boot mission root %08x "
+                "(sub_406EE0's SetRootMission, with the world loaded)", why, g_bootRootUid);
+            reinterpret_cast<SetRootFn>(0x00A88F30)(reinterpret_cast<void*>(mm + 40), &h);
+        } else {
+            Log("[mission] %s: boot mission root %08x is not resident -- not restarted", why, g_bootRootUid);
+        }
+        if (h && (InterlockedDecrement(reinterpret_cast<LONG*>(h + 2)) & 0xE0FFFFFF) == 0)
+            reinterpret_cast<ReleaseFn>(ADDR_RELEASE_REF_5104A0)(reinterpret_cast<void*>(ADDR_REF_MGR), h);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[mission] %s: restarting the mission root FAULTED (%08X)", why, GetExceptionCode());
+    }
+}
+
+static bool g_leaveEpilogue = false;    // our mgr+477: the session being left is the Epilogue's
+static bool g_noQuitUnload  = false;    // DLC_NO_QUIT_UNLOAD
+
+static bool LeaveEpilogueGate(void* sm, uint32_t key) {
+    const uint32_t want = WORLD_UID_POP0;
+    if (g_pwt.active && g_pwt.leaving && g_pwt.key == key) {
+        if (!WorldReady(want)) return false;             // still switching
+        Log("[world] key 0x17: POP0WORLD current after %u ms -- leaving for key %u",
+            GetTickCount() - g_pwt.since, key);
+        g_pwt.active = false; g_pwt.leaving = false;
+        g_leaveEpilogue = false;
+        RestartBootMissionRoot("key 0x17");
+        return true;
+    }
+    const uint32_t cur = CurrentWorldUid();
+    if (cur == want && WorldReady(want)) { g_leaveEpilogue = false; return true; }
+    g_modelsRequested = false;
+    g_pwt.sm       = sm;
+    g_pwt.mgr      = g_pregameMgr;
+    g_pwt.key      = key;
+    g_pwt.world    = want;
+    g_pwt.epilogue = false;
+    g_pwt.leaving  = true;
+    g_pwt.active   = true;
+    g_pwt.since    = GetTickCount();
+    g_pwt.lastLog  = g_pwt.since;
+    g_pwtRepaired  = false;
+    Log("[world] key 0x17 (X360 sub_82668040): the Epilogue session was quit -- holding key %u and "
+        "switching %08x -> POP0WORLD (sub_826678B0(mgr, 0xBDF9C023, -1))", key, cur);
+    __try { UnmarkDlcWorldElement(); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    ReleaseDlcRuleBooks();
+    ReleaseDlcModels();
+    if (g_switchLoadFirst || cur == 0) {
+        g_pwt.phase = 1;
+        RaiseBootRefMode();
+        PostWorldChange(want);
+    } else {
+        g_pwt.phase = 0;
+        g_pwt.unloadFrame = ExecFrame();
+        PostWorldUnload();
+    }
+    return false;
+}
+
+extern DWORD g_mstateDumpAt;   // MISSION STATE SNAPSHOT (defined with MissionWatchTick)
+
 extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
     if (!sm || sm != g_pregameSm) return true;          // only the pregame machine
     if (key == NEW_GAME_STATE_KEY || key == LOAD_SAVE_STATE_KEY ||
         key == static_cast<uint32_t>(MAIN_MENU_STATE_KEY))
         g_sessionInGame = false;                         // loading or back in the menus
     if (key == IN_GAME_STATE_KEY) {                      // a game session has started
+        g_mstateDumpAt = GetTickCount() + 5000;           // MISSION STATE SNAPSHOT (diagnostic)
         g_sessionInGame = true;
         g_epilogueLaunch = false;
         g_loadSaveWorld = 0;
         SaveLoadSetContext(-1);
         return true;
     }
+    if (key == LEAVE_SESSION_STATE_KEY) {                // X360 sub_82643278: +477 ? key 0x17 : key 5
+        g_leaveEpilogue = !g_noWorldSwitch && !g_noQuitUnload && CurrentWorldUid() == WORLD_UID_DLC;
+        if (g_leaveEpilogue)
+            Log("[world] leaving the session with DLCWorld current -- key 5 takes key 0x17's world switch");
+        return true;
+    }
     if (key == static_cast<uint32_t>(MAIN_MENU_STATE_KEY)) {
         g_epilogueLaunch = false; g_loadSaveWorld = 0;
         InterlockedExchange(&g_alertChoice, 0);           // a fresh menu has no answer pending
     }
+    if (g_leaveEpilogue &&
+        (key == static_cast<uint32_t>(MAIN_MENU_STATE_KEY) || key == TITLE_STATE_KEY))
+        return LeaveEpilogueGate(sm, key);
     if (key != NEW_GAME_STATE_KEY && key != LOAD_SAVE_STATE_KEY) return true;
     if (g_noWorldSwitch) return true;
 
@@ -8328,10 +8465,11 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
     }
 
     uint32_t cur = CurrentWorldUid();
-    if (g_pwt.active && g_pwt.key == key && g_pwt.world == want) {
+    if (g_pwt.active && !g_pwt.leaving && g_pwt.key == key && g_pwt.world == want) {
         if (!WorldReady(want)) return false;             // still switching
         Log("[world] transition %u released: world %08x is current", key, want);
         g_pwt.active = false;
+        if (want == WORLD_UID_POP0) RestartBootMissionRoot("switch to POP0WORLD");
         g_loadingWatchUntil = GetTickCount() + 180000;
         return true;
     }
@@ -8362,6 +8500,7 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
     g_pwt.key      = key;
     g_pwt.world    = want;
     g_pwt.epilogue = g_epilogueLaunch;
+    g_pwt.leaving  = false;
     g_pwt.active   = true;
     g_pwt.since    = GetTickCount();
     g_pwt.lastLog  = g_pwt.since;
@@ -8477,7 +8616,7 @@ static bool PendingWorldTick(void* state) {
     // the executor frame and the menu manager's CURRENT handler (mgr+0x1B8) next to the loading
     // handler we adopted -- if they diverge, something re-points it; if they match, the handler is
     // current and simply is not drawing, which is a different problem entirely.
-    if (g_pwt.mgr && now - g_pwtScreenLog >= 100) {
+    if (g_pwt.mgr && !g_pwt.leaving && now - g_pwtScreenLog >= 100) {
         g_pwtScreenLog = now;
         uint32_t cur = 0;
         __try { cur = *reinterpret_cast<uint32_t*>(g_pwt.mgr + 0x1B8); }
@@ -9909,6 +10048,60 @@ static void PatchLoadGameProbe() {
         static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Sub6CC910Entry) - (ADDR_SUB_6CC910 + 5));
     VirtualProtect(at, 5, old, &old);
     Log("[world] 6CC910: Load Game entry hook installed -> %p", &Sub6CC910Entry);
+}
+
+// ---- sub_6C5B30 (key 5 update, X360 sub_826432B0) ENTRY hook --------------------------------------
+// Carries key 0x17's wait (see LEAVING THE EPILOGUE): while key 5's exit is held for the switch back
+// to POP0WORLD its update is skipped, and PendingWorldTick resumes the exit once the world is current.
+static const uintptr_t ADDR_SUB_6C5B30 = 0x006C5B30;
+static uintptr_t g_ret6C5B36 = 0x006C5B36;
+volatile LONG g_skipLeaveUpdate = 0;
+
+extern "C" void __cdecl LeaveSessionStateProbe(void* state) {
+    __try {
+        g_pregameSm  = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(state) + 4);
+        g_pregameMgr = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(state) + 0x0C);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (PendingWorldTick(state)) InterlockedExchange(&g_skipLeaveUpdate, 1);
+}
+
+__declspec(naked) void Sub6C5B30Entry() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call LeaveSessionStateProbe
+        add esp, 4
+        popfd
+        popad
+        cmp dword ptr [g_skipLeaveUpdate], 0
+        jnz skip_body
+        push esi                        // 56
+        mov  esi, ecx                   // 8B F1
+        mov  eax, [esi+0Ch]             // 8B 46 0C
+        jmp  [g_ret6C5B36]
+    skip_body:
+        mov dword ptr [g_skipLeaveUpdate], 0
+        ret
+    }
+}
+
+static void PatchLeaveSessionProbe() {
+    uint8_t* at = reinterpret_cast<uint8_t*>(ADDR_SUB_6C5B30);
+    static const uint8_t expect[6] = { 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x0C };
+    if (memcmp(at, expect, 6) != 0) {
+        Log("[world] 6C5B30: prologue mismatch -- NOT patching (Epilogue quit keeps DLCWorld current)");
+        return;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(at, 6, PAGE_EXECUTE_READWRITE, &old)) { Log("[world] 6C5B30: VP failed"); return; }
+    at[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(at + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Sub6C5B30Entry) - (ADDR_SUB_6C5B30 + 5));
+    at[5] = 0x90;
+    VirtualProtect(at, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[world] 6C5B30: key 5 entry hook installed -> %p (X360 key 0x17 world switch)", &Sub6C5B30Entry);
 }
 
 // ---- load-save finish guard (sub_6E98F0, key 9 update) ------------------------------------------
@@ -21362,7 +21555,12 @@ static bool DlcGraphMergeBook(uint32_t addon, uint32_t graph) {
             if (ChargeReadU32(cArr + 4 * j, &x) && x == e) { dup = true; break; }
         }
         if (dup) continue;
-        __try { if (DlcGraphArrayAppend(dstBook + GRB_RULESHANDLE, e)) ++merged; }
+        __try {
+            if (DlcGraphArrayAppend(dstBook + GRB_RULESHANDLE, e)) {
+                ++merged;
+                GraphUndoRecord(addon, dstBook + GRB_RULESHANDLE, e, 0);
+            }
+        }
         __except (EXCEPTION_EXECUTE_HANDLER) {
             Log("[dlc]   book merge FAULTED on rule %u", k); break;
         }
@@ -21691,9 +21889,114 @@ static void DlcRequestGraphBooksOnDemand() {
     }
 }
 
+// =================================================================================================
+// GRAPH ADDON UNDO -- DLCGraphAddon slots 13 / 15 (X360 sub_821CE7E0 / sub_821969B0)
+// The graphs a DLCGraphAddon points at are the BASE GAME's (Prince/voices/achievement graphs): they
+// are resident in both worlds and survive the DLC world. Console never changes them for good --
+//     slot 14 sub_821B0000: register the DLC Book with the graph (sub_82444730) + add missing Variables
+//     slot 15 sub_821969B0: unregister it (sub_8244BDD8)
+//     slot 13 sub_821CE7E0: remove every Variable of the addon from Graph+84 (sub_829E80B8)
+// Our port merges the Book's rule handles into the graph's own RulesLibraryBook (DlcGraphMergeBook)
+// and appended Variables, and never took either out: after the Epilogue the base game ran with the
+// DLC rules in its graphs (log 2026-09-22: "book merge: 0 of 10 rule(s) added ... count 60 -> 60" in
+// POP0WORLD -- they were already there -- and 431 DLC rule executions in a base-game save).
+// Now every value we add is recorded, and:
+//     15 deactivate -> the merged rules come out  (console: the book is unregistered)
+//     13 unapply    -> the Variables come out, and any rules still in (console: sub_821CE7E0)
+//     14 activate   -> re-armed; the tick merges again (console: registers + re-adds)
+// DEVIATION: still a merge into RulesLibraryBook rather than sub_82444730's book registration.
+//
+// EXIT BEFORE REMOVAL (2026-09-22). Unregistering is not just "take the book out". X360 sub_8244BDD8
+// (PC twin inline in the same shape) first runs
+//     if (book+29) sub_823E0CB0(book);   // PC sub_964110: rule vt[21] = exit, then clear its timers
+//     book->vt[13]();                     // PC sub_9AC520 on a book: Reset, recursively
+// A GraphRuleBook's vt[21] (PC sub_96C200) calls sub_964110 on every child whose +0x1D ("conditions
+// passed last time") is set, and a rule's exit runs its executions' OnExit. That is what gives back
+// what EnableGraphRuleExecution2 took: DLC rules switch BASE-GAME rules off (RuntimeEnabled 1 -> 0,
+// "remember" = restore on exit). Cutting the merged rules out without their exit left those base rules
+// off for the rest of the process -- log 2026-09-22: four EGRE2 executions turned 112aba50 / 1170f950 /
+// 112abaa0 / 1138e330 off in an Epilogue save, no OnExit ever ran, and back in the base game the
+// act 2 door no longer opened. The merged rules are the DLC book's children, so the same exit + reset
+// is run on each of them before it is removed.
+static const uintptr_t ADDR_RULE_EXIT = 0x00964110;         // __thiscall(rule), retn  (X360 sub_823E0CB0)
+static bool CodeInImage(uint32_t fn);                       // defined with the quit guards
+
+static void RuleExitAndReset(uint32_t handle, int* exited) {
+    uint32_t robj = 0, vt = 0, reset = 0;
+    if (!ChargeReadU32(handle, &robj) || !robj || IsBadReadPtr(reinterpret_cast<void*>(robj), 32)) return;
+    if (!ChargeReadU32(robj, &vt) || !ChargeReadU32(vt + 13 * 4, &reset) || !CodeInImage(reset)) return;
+    __try {
+        if (*reinterpret_cast<uint8_t*>(robj + 0x1D)) {        // X360 `if (a2[29])`
+            reinterpret_cast<void (__thiscall*)(uint32_t)>(ADDR_RULE_EXIT)(robj);
+            ++*exited;
+        }
+        reinterpret_cast<void (__thiscall*)(uint32_t)>(reset)(robj);   // vt[13]
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[dlc] GraphAddon: exit/reset of merged rule %08x FAULTED (%08X)", robj, GetExceptionCode());
+    }
+}
+
+static void GraphUndoRemove(uint32_t addon, int kindMask, const char* why) {
+    int removed = 0, gone = 0, exited = 0;
+    for (int i = 0; i < g_graphUndoN; ) {
+        const GraphUndo u = g_graphUndo[i];
+        if ((addon && u.addon != addon) || !(kindMask & (1 << u.kind))) { ++i; continue; }
+        if (u.kind == 0) RuleExitAndReset(u.value, &exited);
+        bool ok = false;
+        __try {
+            uint32_t arr = 0, packed = 0;
+            if (ChargeReadU32(u.container, &arr) && ChargeReadU32(u.container + 4, &packed) && arr) {
+                uint32_t n = packed & 0x3FFF;
+                if (n <= 4096 && !IsBadWritePtr(reinterpret_cast<void*>(arr), n * 4)) {
+                    uint32_t* a = reinterpret_cast<uint32_t*>(arr);
+                    for (uint32_t j = 0; j < n; ++j) {
+                        if (a[j] != u.value) continue;
+                        memmove(a + j, a + j + 1, (n - j - 1) * 4);   // keep the order, as sub_829E80B8
+                        a[n - 1] = 0;
+                        *reinterpret_cast<uint32_t*>(u.container + 4) = (packed & ~0x3FFFu) | (n - 1);
+                        ok = true;
+                        break;
+                    }
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+        if (ok) ++removed; else ++gone;
+        g_graphUndo[i] = g_graphUndo[--g_graphUndoN];
+    }
+    if (removed || gone)
+        Log("[dlc] GraphAddon %08x %s: %d %s taken out of the retail graph(s), %d live rule(s) exited "
+            "first (sub_964110)%s", addon, why, removed,
+            kindMask == 1 ? "merged rule(s)" : "value(s)", exited,
+            gone ? " (some were no longer there)" : "");
+}
+
+static void DlcGraphAddonEvent(int i, int slot) {
+    const uint32_t addon = reinterpret_cast<uint32_t>(g_dlcGraphAddons[i]);
+    switch (slot) {
+    case 15:                                            // sub_821969B0: unregister the book
+        GraphUndoRemove(addon, 1, "deactivate (slot 15, sub_821969B0)");
+        g_dlcGraphMerged[i] = 0; g_dlcGraphMergeTries[i] = 0;
+        break;
+    case 13:                                            // sub_821CE7E0: remove the Variables
+        GraphUndoRemove(addon, 3, "unapply (slot 13, sub_821CE7E0)");
+        g_dlcGraphApplied[i] = 0; g_dlcGraphMerged[i] = 0; g_dlcGraphMergeTries[i] = 0;
+        break;
+    case 12: case 14:                                   // sub_821AFE98 / sub_821B0000: the tick applies
+        g_dlcGraphApplied[i] = 0; g_dlcGraphMerged[i] = 0; g_dlcGraphMergeTries[i] = 0;
+        break;
+    }
+}
+
+// The DLC's graph and duel work only belongs to DLCWorld. The addon objects outlive it (their graphs
+// and packs are shared resources), so without this the ticks re-applied them into a base-game session.
+static bool DlcWorldIsLive() {
+    return CurrentWorldUid() == WORLD_UID_DLC && WorldReady(WORLD_UID_DLC);
+}
+
 static uint64_t g_dgaNextDiag = 0;
 
 static void DlcGraphAddonApplyTick() {
+    if (!DlcWorldIsLive()) return;
     bool diag = false;
     if (GetTickCount64() >= g_dgaNextDiag) { g_dgaNextDiag = GetTickCount64() + 5000; diag = true; }
     if (diag && g_dlcGraphAddonN == 0)
@@ -21745,7 +22048,22 @@ static void DlcGraphAddonApplyTick() {
         for (uint32_t k = 0; k < n && k < 4096; ++k) {
             uint32_t elem = 0;
             if (!vars || !ChargeReadU32(vars + 4 * k, &elem) || !elem) continue;
-            __try { if (DlcGraphArrayAppend(graph + GRAPH_VARIABLES, elem)) ++added; }
+            // X360 sub_821B0000 appends only the Variables Graph+84 does not already list.
+            bool have = false;
+            uint32_t gArr = 0, gPacked = 0;
+            ChargeReadU32(graph + GRAPH_VARIABLES, &gArr);
+            ChargeReadU32(graph + GRAPH_VARIABLES + 4, &gPacked);
+            for (uint32_t j = 0; j < (gPacked & 0x3FFF) && j < 4096; ++j) {
+                uint32_t x = 0;
+                if (ChargeReadU32(gArr + 4 * j, &x) && x == elem) { have = true; break; }
+            }
+            if (have) continue;
+            __try {
+                if (DlcGraphArrayAppend(graph + GRAPH_VARIABLES, elem)) {
+                    ++added;
+                    GraphUndoRecord(addon, graph + GRAPH_VARIABLES, elem, 1);
+                }
+            }
             __except (EXCEPTION_EXECUTE_HANDLER) {
                 Log("[dlc] GraphAddon: FAULTED appending variable %u", k); break;
             }
@@ -21902,6 +22220,8 @@ static int DuelCountApply(uint32_t uid) {
 // DLCBehaviorAddon lifecycle from dlcworldcomponent.dll (see DUEL PACK LIFECYCLE).
 static void __cdecl DwcBehaviorAddonEvent(void* addonObj, int slot) {
     uint8_t* addon = static_cast<uint8_t*>(addonObj);
+    for (int i = 0; i < g_dlcGraphAddonN; ++i)          // DLCGraphAddon: see GRAPH ADDON UNDO
+        if (g_dlcGraphAddons[i] == addonObj) { DlcGraphAddonEvent(i, slot); return; }
     int a = -1;
     for (int i = 0; i < g_bhvAddonN; ++i) if (g_bhvAddons[i] == addon) { a = i; break; }
     Log("[duel] DLCBehaviorAddon %p (#%d) slot %d (%s)", addon, a, slot,
@@ -21982,6 +22302,9 @@ static void DlcSessionWorldReset() {
                                         0x68587BF5u, "DLCGraphAddon");
     // The merge DESTINATIONS (graph books, duel packs) really are rebuilt, so every "already did
     // this" marker still has to go -- that is what makes the work run again against the new world.
+    if (g_graphUndoN)
+        Log("[world] %d graph merge record(s) outlived slot 13 -- dropped (not written through)", g_graphUndoN);
+    g_graphUndoN = 0;
     memset(g_dlcGraphApplied, 0, sizeof(g_dlcGraphApplied));
     memset(g_dlcGraphMerged, 0, sizeof(g_dlcGraphMerged));
     memset(g_dlcGraphMergeTries, 0, sizeof(g_dlcGraphMergeTries));
@@ -22045,6 +22368,7 @@ static void DuelRequestPack(int a, uint32_t uid) {
 
 static void DuelApplyTick() {
     if (g_noMkDuel || g_bhvAddonN == 0) return;
+    if (!DlcWorldIsLive()) return;              // see DlcWorldIsLive: never into a base-game session
     int* miss = g_duelMiss;
     void* reg = *reinterpret_cast<void**>(0x00F0E864);
     if (!reg) return;
@@ -23983,7 +24307,67 @@ static void DlcExtraOasisInfoTick() {
     }
 }
 
+// ---- MISSION STATE SNAPSHOT (read-only diagnostic, 2026-09-22) --------------------------------------
+// Base-game mission progression dies after an Epilogue session even though the root (pop0_root) is
+// restored and restarted with the world loaded. To see WHAT differs, 5 s after every game session
+// starts the whole tree under MissionManager+40's root is written to mission_state_N.txt: per item its
+// depth, uid, vtable and the raw dwords +0x50..+0xCC (flags byte 92, WasEverCompleted 93,
+// WasEverPlayed 94, state +152, pending +192 ...). A clean base load and a post-Epilogue base load are
+// then diffed item by item. Memory reads only. MissionItemList (vt 0x00D99E18) is recursed through
+// its Items (+156 array / +160 packed).
+DWORD g_mstateDumpAt = 0;
+
+static void MStateWalk(FILE* f, uint32_t h, int depth, int* n) {
+    if (*n >= 6000 || depth > 24) return;
+    uint32_t obj = 0, fl = 0, uid = 0, vt = 0;
+    if (!ChargeReadU32(h, &obj) || !ChargeReadU32(h + 8, &fl) || !ChargeReadU32(h + 12, &uid)) return;
+    ++*n;
+    if (!obj || IsBadReadPtr(reinterpret_cast<void*>(obj), 0xD0)) {
+        fprintf(f, "%*s%08x obj=%08x flags=%08x UNRESOLVED\n", depth * 2, "", uid, obj, fl);
+        return;
+    }
+    ChargeReadU32(obj, &vt);
+    fprintf(f, "%*s%08x vt=%08x %s |", depth * 2, "", uid, vt, RtClassName(obj));
+    for (uint32_t o = 0x00; o < 0xD0; o += 4)
+        fprintf(f, " %08x", *reinterpret_cast<uint32_t*>(obj + o));
+    fprintf(f, "\n");
+    if (vt != 0x00D99E18) return;
+    uint32_t arr = *reinterpret_cast<uint32_t*>(obj + 156);
+    uint32_t cnt = *reinterpret_cast<uint32_t*>(obj + 160) & 0x3FFF;
+    if (!arr || cnt > 512 || IsBadReadPtr(reinterpret_cast<void*>(arr), cnt * 4)) return;
+    for (uint32_t i = 0; i < cnt; ++i) MStateWalk(f, reinterpret_cast<uint32_t*>(arr)[i], depth + 1, n);
+}
+
+static void MissionStateSnapshotTick() {
+    static DWORD s_second = 0;                    // a second snapshot 25 s after the first
+    if (s_second && GetTickCount() >= s_second) { s_second = 0; }
+    else if (!g_mstateDumpAt || GetTickCount() < g_mstateDumpAt) return;
+    else { g_mstateDumpAt = 0; s_second = GetTickCount() + 25000; }
+    static int seq = 0;
+    char name[64];
+    sprintf_s(name, "mission_state_%d.txt", ++seq);
+    FILE* f = fopen(name, "w");
+    if (!f) return;
+    int n = 0;
+    __try {
+        const uint32_t mm = *reinterpret_cast<uint32_t*>(0x00F0E86C);
+        const uint32_t root = mm ? *reinterpret_cast<uint32_t*>(mm + 72) : 0;   // holder(+40)+32
+        fprintf(f, "world=%08x MissionManager=%08x root handle=%08x\n", CurrentWorldUid(), mm, root);
+        if (mm && !IsBadReadPtr(reinterpret_cast<void*>(mm), 0x100)) {
+            fprintf(f, "MM |");
+            for (uint32_t o = 0; o < 0x100; o += 4) fprintf(f, " %08x", *reinterpret_cast<uint32_t*>(mm + o));
+            fprintf(f, "\n");
+        }
+        if (root) MStateWalk(f, root, 0, &n);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        fprintf(f, "WALK FAULTED %08X\n", GetExceptionCode());
+    }
+    fclose(f);
+    Log("[mstate] mission tree snapshot -> %s (%d item(s), world %08x)", name, n, CurrentWorldUid());
+}
+
 static void MissionWatchTick() {
+    MissionStateSnapshotTick();
     (void)&WorldFxReport;   // disabled: diagnostic only, called RtClassName on a vtable pointer
     LoadingWatchTick();
     LodDlcQueueTick();
@@ -24058,11 +24442,17 @@ __declspec(naked) void MISceneStartHook() {
 static const uintptr_t ADDR_SET_ROOT_MISSION = 0x00A88F30;
 static uintptr_t g_resumeSetRoot = ADDR_SET_ROOT_MISSION + 5;
 
+uint32_t g_bootRootUid = 0;   // the root WinMain's mission bootstrap set (/mission:pop0_root)
+
 extern "C" void __cdecl LogSetRootMission(void* self, void** pHandle) {
     void* obj = nullptr; bool res = false;
     uint32_t uid = pHandle && !IsBadReadPtr(pHandle, 4) ? HandleInfo(*pHandle, &obj, &res) : 0;
     Log("[mission] SetRootMission mgr=%p  uid=%08x  %s  obj=%p", self, uid,
         res ? "RESOLVED" : "UNRESOLVED", obj);
+    if (!g_bootRootUid && res && uid && uid != 0xD3258002u) {
+        g_bootRootUid = uid;
+        Log("[mission] boot mission root recorded: %08x (sub_4070A0 -> sub_406EE0, /mission option)", uid);
+    }
     // We are inside sub_406EE0, a few instructions after it successfully issued its OWN
     // sub_516810 for the mission root -- so dword_E46938/E4693C still hold a live streaming
     // context here. This is the one window where the load-on-demand requests can be made.
@@ -29185,8 +29575,13 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         if (g_switchNoBootRefMode) Log("[world] DLC_SWITCH_NO_BOOT_REFMODE set: runtime world loads in mode 0");
         g_switchLoadFirst = disabled("DLC_SWITCH_LOAD_FIRST");
         if (g_switchLoadFirst) Log("[world] DLC_SWITCH_LOAD_FIRST set: new world loads before the old one unloads (v3)");
+        g_noRootRestart = disabled("DLC_NO_ROOT_RESTART");
+        if (g_noRootRestart) Log("[mission] DLC_NO_ROOT_RESTART set: the base mission root is not restarted after a switch");
+        g_noQuitUnload = disabled("DLC_NO_QUIT_UNLOAD");
+        if (g_noQuitUnload) Log("[world] DLC_NO_QUIT_UNLOAD set: quitting the Epilogue keeps DLCWorld current");
         PatchMenuStateProbe();
         PatchLoadGameProbe();
+        if (!g_noQuitUnload) PatchLeaveSessionProbe();
         PatchLoadSaveFinishGuard();
         if (g_epilogueAlert) PatchAlertConsoleInputs();
 

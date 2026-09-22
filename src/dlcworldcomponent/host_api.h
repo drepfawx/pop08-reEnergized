@@ -29,8 +29,9 @@ struct DwcHost {
     bool     (*CfgHas)(const char* key);
     // The 64-slot vtable row dinput8 installed for a DLC class (by class typehash), or null.
     void**   (*ClassVtable)(uint32_t classHash);
-    // ABI 2: a DLCBehaviorAddon lifecycle slot fired (12 apply, 13 unapply, 14 activate, 15 deactivate).
-    // dinput8 owns the per-target duel-pack apply and pairs it with these, as X360's slot 12/13 do.
+    // ABI 2: a DLCBehaviorAddon or DLCGraphAddon lifecycle slot fired (12 apply, 13 unapply,
+    // 14 activate, 15 deactivate). dinput8 owns the duel-pack apply and the graph merge and pairs them
+    // with these, as X360's slots do; it tells the two classes apart by its own addon lists.
     void     (*BehaviorAddonEvent)(void* addon, int slot);
 };
 
