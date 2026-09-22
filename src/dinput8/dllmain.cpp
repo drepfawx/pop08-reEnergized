@@ -3196,6 +3196,30 @@ extern "C" void __fastcall DuelPackAddonDeserialize(void* obj, void* /*edx*/, vo
         }
     }
 
+    {   // ALIGNMENT PROOF, for every pack (the byte-count below only works for one-block resources).
+        // The last things this function reads are the ShapeShift tail float and the two struggle
+        // lists; the charge tuning floats and the Attacks count sit in the middle. If any earlier
+        // field were consumed at the wrong width, these would come out as garbage, so matching the
+        // authored values proves the whole resource was walked exactly. Expected, from the data:
+        //   Prince        0.25 5 6.25 3 0.7 1.5 2   tail 0.1  struggle (2,2)  attacks 4
+        //   Lover         0.25 5 6.25 3 0.5 1.5 2   tail 0.1  struggle (0,0)  attacks 0
+        //   Hunter        0.25 0.5 6.25 3 0.5 1.5 2 tail 0.1  struggle (0,0)  attacks 1
+        //   BigDefense    0.25 1 6.25 2 0.5 1.5 2   tail 0.1  struggle (0,0)  attacks 1
+        //   MourningKing  0.25 0.5 6.25 3 0.5 1.5 2 tail 0.1  struggle (2,2)  attacks 1
+        //   MonsterX      0.25 1 6.25 3 0.5 1.5 2   tail 0.1  struggle (0,0)  attacks 1
+        float t[7] = {0,0,0,0,0,0,0}, tail = -1.0f;
+        uint32_t sn0 = 0, sn1 = 0, na = 0;
+        __try {
+            for (int i = 0; i < 7; ++i) t[i] = *reinterpret_cast<float*>(o + 2572 + 4 * i);
+            tail = *reinterpret_cast<float*>(o + 2736);
+            sn0  = *reinterpret_cast<uint32_t*>(o + 2744) & 0x3FFF;
+            sn1  = *reinterpret_cast<uint32_t*>(o + 2764) & 0x3FFF;
+            na   = *reinterpret_cast<uint32_t*>(o + 2604) & 0x3FFF;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { }
+        Log("[duel] pack #%d verify: tuning %.2f %.2f %.2f %.2f %.2f %.2f %.2f | tail %.2f | "
+            "struggle (%u,%u) | attacks %u | ok=%d",
+            g_duelPackN - 1, t[0], t[1], t[2], t[3], t[4], t[5], t[6], tail, sn0, sn1, na, ok ? 1 : 0);
+    }
     if (trace) Log("[dlc] DuelPackAddon: done, %d bytes consumed, cursor=%p ok=%d",
                    static_cast<int>(reinterpret_cast<uint8_t*>(CursorOf(stream)) -
                                     reinterpret_cast<uint8_t*>(start)), CursorOf(stream), ok ? 1 : 0);
@@ -18953,10 +18977,21 @@ static bool __cdecl CcCfgHas(const char* key) {
 
 static bool __cdecl CcTakeAttackPress(void) { return ChargeTakeAttackPress(); }
 
+// The GoDuelDataAddon an entity fights with -- console's *(GoDuelData + 96). PC's GoDuelData lacks
+// that field, so this is the same entity -> addon resolution the per-difficulty weak states use (see
+// "DLC PER-DIFFICULTY WEAK STATES"). chargeclash reads the enemy charge tuning out of its rows.
+static uint8_t* WeakStateAddonFor(void* entity);
+static uint32_t __cdecl CcGetDuelDataAddon(uint32_t entity) {
+    uint8_t* a = nullptr;
+    __try { a = WeakStateAddonFor(reinterpret_cast<void*>(entity)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { a = nullptr; }
+    return reinterpret_cast<uint32_t>(a);
+}
+
 static ChargeClashHost g_ccHost = {
     sizeof(ChargeClashHost), CHARGECLASH_ABI_VERSION,
     &CcLogV, &CcGetDuellists, &CcTakeJumpPress, &CcCfgHas,
-    &CcGetDlcActionBlock, &CcTakeAttackPress
+    &CcGetDlcActionBlock, &CcTakeAttackPress, &CcGetDuelDataAddon
 };
 
 static void ChargeClashHostTick() {

@@ -84,10 +84,29 @@ static void Log(const char* fmt, ...) {
 //      the host samples the pad and hands us edges. An edge nobody consumed this tick is discarded.
 //
 // [D3] THE INSTIGATOR PREDICATE.  Forced by the missing slot group.
-//      Console asks `record->controller->vtable[+444]()`, which is slot 111 = `return this[+0x459]`,
-//      the flag slot 110 sets on the duel that asked for the charge. PC's duel has neither the slot nor
-//      the field. The charge is only ever asked for by the local player here, so we answer "is this
-//      record's entity the local player's".
+//      Console asks `record->controller->vtable[+444]()`, which is slot 111 = `return this[+0x459]`
+//      (X360 sub_8272A3C0, verified: `lbz r3, 0x459(r3); blr`), the flag slot 110 (sub_826EC6B0,
+//      `stb r11, 0x459(r3); StartMove(fightMgr, 16)`) sets on the duel that asked for the charge.
+//      PC's duel has neither the slot nor the field, so the flag lives here instead: the ENTITY whose
+//      duel asked for the charge, recorded where slot 110 writes +0x459 and compared where slot 111 is
+//      read. Console reads slot 111 in sub_827E86B8 (the bind), sub_827EDCB8 and sub_827FD370 -- the
+//      three sites this file calls Instigator() from, all on record A, matching the `lwz rN, 0x1BC(..)`
+//      reads in those functions.
+//
+//      2026-09-21: this used to answer "is this record's entity the LOCAL PLAYER's", which was true
+//      only because the charge was never asked for by anyone else. Console's flag is set by whichever
+//      duel invoked slot 110, player or AI, so the predicate is now the instigator rather than the
+//      player. For the player-initiated charge the value is identical -- the entity recorded is the
+//      player's -- so that path is unchanged; the difference only appears when an AI duel instigates,
+//      which is [D7].
+//
+//      One detail differs deliberately. A full-range scan finds exactly two accesses to +0x459 in the
+//      whole duel code -- the `stb` in slot 110 and the `lbz` in slot 111 -- so console NEVER clears
+//      the flag: it is per-controller, set once, and a stale value on one duel cannot be read as
+//      another duel's. Ours is a single global entity, so a stale value would outlive its duel. It is
+//      overwritten by the next StartChargeMove before anything reads it, and the three read sites all
+//      run only inside the charge state machine, so this is belt-and-braces rather than a fix: we
+//      clear it when the bind refuses and the charge therefore never started.
 //
 // [D4] THE DLC ACTION BLOCK.  Forced by a field PC's engine build does not have.
 //      When the bank misses, the action is resolved in the addon's own ActionBlock and played through
@@ -101,6 +120,54 @@ static void Log(const char* fmt, ...) {
 //
 // [D6] TWO BIND GATES PC HAS NO FIELD FOR.  sub_827E86B8 also requires record+0x348 on both records
 //      and the byte at fightMgr+2978. They are skipped.
+//
+// [D7] THE ENEMY ASKS FOR THE CHARGE.  cfg `cc_enemy_charge`, default OFF.
+//      Console's enemy decides to charge inside X360 sub_82739E20, the approach link of the goal's
+//      per-tick behaviour chain sub_8273E540. PC's chain is sub_82A0C0 and its approach link is
+//      sub_81E7C0 -- the same function with exactly one piece cut out. Where console runs the charge
+//      branch, PC just returns 0:
+//          if (!ctrl->vt[188]() && (timer@+1264 running || !sub_7C89E0(FM) || FM[1900] > engage^2))
+//              return 0;                                  // 0x81E8B3 `ja loc_81EAAE`
+//      Only the third arm (out of engage range) is where console does charge work -- in the first
+//      two it re-checks the timer / sub_826CDEE0 and leaves. So that one `ja` is retargeted at a stub
+//      that runs console's branch with esi = the goal and then continues to loc_81EAAE, the same
+//      `return 0` console reaches. It therefore runs exactly when, and only when, console runs it.
+//
+//      Console's branch, per goal (a1 = goal, row = GoalDifficultySettings[difficulty]):
+//          addon = *(GoDuelData + 96); if (!addon) return;
+//          if (!armed[+1911] || FM[pairDist^2] <= row.MinDist^2 || !ctrl->slot109()) {
+//              if (timer idle)                    timer = now .. now + row.Delay s
+//              else if (now >= deadline && ent)   send event 72, reason 5
+//              return;
+//          }
+//          if (target position degenerate || !sub_826EAB00(path, 14))
+//              { ctrl->slot110(); timer idle; armed = 0; }
+//      and event 72 (sub_82742D28 case 70) is the roll:
+//          p = {reason 0: 1.0, 1: row+16, 3: row+24, 5: row+32, 6: row+36, else 0.0}
+//          r = LCG(*dword_F3336C + 4) & 0x0FFFFFFF, * 2^-28          (the game's shared RNG)
+//          if (r <= p) { timer = now .. now + row.Delay s; armed = 1; }
+//      A failed roll does not restart the timer, so after the delay it re-rolls every AI tick: a
+//      per-tick probability. The row is GoalDifficultySettingsAddon (52 bytes, ctor sub_82714250),
+//      reached as addon + 4 + 52*difficulty (the same indexing the weak-state port proved), which
+//      makes MinDist Val1 (+8), Delay Val2 (+12), the reason-1/3/5/6 probabilities Val3/Val5/Val7/Val8.
+//      Difficulty is PC fightMgr+0x880 (the rating, 0..4), which is why a charge gets likelier as the
+//      fight goes against the player. X360 sub_8272ECF0 clears the arm and the timer when the goal
+//      starts; its PC twin is sub_8143E0 (same `+60 = 0`, `+944 = -1`, `+1904` writes).
+//
+//      What differs from console, and why:
+//        * WHERE the state lives. Console keeps the arm byte at goal+1911 and the timer at +1912..1935.
+//          PC's goal uses those bytes for something else (its ctor sub_837240 stores a vtable pointer
+//          at +1912), so the arm flag and timer are kept here, keyed by goal.
+//        * HOW event 72 arrives. Console sends it through the entity (sub_8218BD40) and the goal's
+//          dispatcher routes it to case 70; the branch calls the handler directly with the goal.
+//        * WHICH reasons fire. Only reason 5 (the re-arm timer) is sent. Reason 0 (StartWithClash,
+//          X360 sub_82746980) is already handled by the host's own StartWithClash path; reasons 3 and
+//          6 come from sub_8273F5B0 and sub_8270A648, neither of which PC has.
+//        * The clock. Console's timer runs on qword_82E33D18 with a freeze field for pauses; this one
+//          runs on PC's game clock qword_F33320 (30000/s, and it stops while paused), which gives the
+//          same behaviour without a registered timer.
+//        * One guard console does not need. This port can host a single move object, so the branch
+//          will not start a charge while the fight manager is still running or holding one.
 //
 // Nothing else.
 
@@ -140,12 +207,20 @@ static uint32_t g_moveObj      = 0;
 static uint64_t g_movePendingT = 0;
 static bool     g_moveRunning  = false;
 
-static uint32_t g_localPlayerEnt = 0;    // [D3] refreshed from the host each time we bind
+// [D3] The entity whose duel asked for the charge -- our stand-in for controller[+0x459], written
+// where X360 slot 110 (sub_826EC6B0) writes that byte and read where slot 111 (sub_8272A3C0) is read.
+static uint32_t g_chargeInstigatorEnt = 0;
 
-static bool IsLocalPlayer(uint32_t rec) {
-    if (!rec || !g_localPlayerEnt) return false;
-    return RecEntity(rec) == g_localPlayerEnt;
+// X360 slot 111, sub_8272A3C0: `return controller[+0x459]`. See [D3].
+static bool Instigator(uint32_t rec) {
+    if (!rec || !g_chargeInstigatorEnt) return false;
+    return RecEntity(rec) == g_chargeInstigatorEnt;
 }
+
+// [D7] Console's goal+1911 (armed) and goal+1912 timer {start, deadline}, kept here per goal.
+struct AiChargeState { uint32_t goal; uint8_t armed; uint32_t start; uint32_t deadline; uint32_t rolls; };
+static AiChargeState g_aiCharge[8];
+static bool g_enemyCharge = false;       // cfg cc_enemy_charge, read once at init
 
 // Console: *(record + 0x34C). PC: record + 0x248 (see engine.h).
 static uint32_t RecPack(uint32_t rec) {
@@ -274,6 +349,91 @@ static bool EntityPos(uint32_t ent, float* p) {
         p[2] = *reinterpret_cast<float*>(base + 56);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     return true;
+}
+
+// DIAGNOSTIC (read-only). EntityPos above FOLLOWS the hold pointer at ent+80: when it is non-null
+// the position comes from the holder's transform, not the entity's own. If the enemy is attached or
+// held by the attacker at the clash, EntityPos would report the ATTACKER'S position for him -- which
+// is exactly what the post-clash "gap 0.05" looks like -- and the fight manager's own distance
+// would agree, because it would follow the same hold. These read the entity's OWN row (ent+16+48)
+// and the hold pointer itself, so the two explanations can be told apart: a real warp moves the
+// own-row too; an attachment leaves it where it was.
+static uint32_t EntityHold(uint32_t ent) {
+    uint32_t h = 0;
+    __try { if (ent) RdU32(ent + 80, &h); } __except (EXCEPTION_EXECUTE_HANDLER) { h = 0xDEAD0000u; }
+    return h;
+}
+static bool EntityOwnPos(uint32_t ent, float* p) {
+    p[0] = p[1] = p[2] = 0.0f;
+    if (!ent || IsBadReadPtr(reinterpret_cast<void*>(ent + 16 + 48), 12)) return false;
+    __try {
+        p[0] = *reinterpret_cast<float*>(ent + 16 + 48);
+        p[1] = *reinterpret_cast<float*>(ent + 16 + 52);
+        p[2] = *reinterpret_cast<float*>(ent + 16 + 56);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return true;
+}
+
+// The whole split is on a WORLD axis: -y clips everywhere, +y never does. Nothing in a duel should
+// care which way the arena faces, so either a role assignment is flipping with direction, or the
+// basis that sub_822070 lays its slots out from is degenerate for one facing.
+//
+// sub_822070 takes its reference from `*(_OWORD *)(v5 + 16)` -- the transform base plus 16, i.e.
+// ROW 1 of the entity's matrix -- and rotates it about (0,0,1) by i * -45 degrees. So it is the
+// actor's own basis that decides where the slots land, and printing all three rows says at once
+// whether that basis is sane on the failing approach.
+static void DumpBasis(uint32_t ent, const char* who) {
+    if (!ent || IsBadReadPtr(reinterpret_cast<void*>(ent + 16 + 48), 12)) return;
+    float r[3][3];
+    __try {
+        for (int row = 0; row < 3; ++row)
+            for (int c = 0; c < 3; ++c)
+                r[row][c] = *reinterpret_cast<float*>(ent + 16 + 16 * row + 4 * c);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    Log("[cc] BASIS %s ent=%08x row0=(%.3f %.3f %.3f) row1=(%.3f %.3f %.3f) row2=(%.3f %.3f %.3f)",
+        who, ent, r[0][0], r[0][1], r[0][2], r[1][0], r[1][1], r[1][2], r[2][0], r[2][1], r[2][2]);
+}
+
+// Which action is actually playing on a record right now. dinput8 reaches this through the duel
+// (sub_A57490 on the action PLAYER, id at +8); from a record we already have the action component,
+// and sub_A57490 takes the same shape. The clash meet is expected -- both duellists close on each
+// other -- so the open question is narrower than it looked: what carries the PRINCE a further 4.49
+// units AFTER the lock, and which action is it. Progress alone cannot say; the id can.
+static uint32_t CurActionId(uint32_t rec) {
+    const uint32_t comp = RecActionComp(rec);
+    if (!comp) return 0;
+    __try {
+        const uint32_t recd =
+            reinterpret_cast<uint32_t (__thiscall*)(uint32_t, int, int)>(0x00A57490)(comp, 0, 0);
+        if (!recd || IsBadReadPtr(reinterpret_cast<void*>(recd + 8), 4)) return 0;
+        return *reinterpret_cast<uint32_t*>(recd + 8);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// The positioning block at record + REC_POSITIONING: +8 radius, +12 a gate flag, then 8 slots at
+// +16, one per 45 degrees. PC sub_822070 (the twin of X360 sub_8273BFB0) indexes them
+// `(a3 << 6) + this + 16`, so the PC stride is 64 BYTES, not X360's 96 -- which is why the first
+// dump printed ASCII for `kind`: it was reading 96 bytes apart through a 64-byte table. Inside a
+// slot: +0 distance squared, +16 the candidate position, +48 a kind (0 = no slot, 1..4 = how it
+// was derived). sub_821D00 fills them.
+//
+// sub_822070 also EXCLUDES slots by index, and differently depending on whether the entity is the
+// player: `a3 < 2 || a3 >= 7` gates the write, then one branch skips slots 1 and 7 and another
+// skips 3 and 5. Slot index is the angle, so which slots exist depends on the direction the pair
+// are facing -- which is exactly the axis the clipping splits on.
+static void DumpPosBlock(uint32_t rec, const char* who) {
+    if (!rec) return;
+    const uint32_t pb = rec + REC_POSITIONING;
+    float radius = -1.0f; uint32_t flag = 0xFFFFFFFFu; uint8_t valid = 0;
+    RdF32(pb + 8, &radius); RdU32(pb + 12, &flag); RdU8(rec + REC_POS_VALID, &valid);
+    Log("[cc] POS %s rec=%08x: radius=%.3f flag=%08x posValid=%u", who, rec, radius, flag, valid);
+    for (uint32_t i = 0; i < 8; ++i) {
+        const uint32_t sl = pb + 16 + 64 * i;   // PC stride, from sub_822070
+        uint32_t kind = 0; float d2 = -1.0f, x = 0, y = 0, z = 0;
+        RdU32(sl + 48, &kind); RdF32(sl, &d2);
+        RdF32(sl + 16, &x); RdF32(sl + 20, &y); RdF32(sl + 24, &z);
+        Log("[cc] POS   slot%u kind=%u dist2=%.3f pos=(%.2f %.2f %.2f)", i, kind, d2, x, y, z);
+    }
 }
 
 // fightMgr[+0xA9C] on X360 == fightMgr + FM_PAIRDISTSQ on PC (see engine.h).
@@ -502,6 +662,250 @@ static void StunTick() {
 }
 
 // =============================================================================================
+// PRE-CLASH RING (diagnostic, read-only).
+//
+// The post-clash trace showed the pair collapsing from ~6.2 apart (the reading that fired the
+// clash) to 0.05-0.9 within one to four frames, in every clash. That leaves two very different
+// explanations and the post-clash trace cannot tell them apart, because it starts after the fact:
+//   (a) the entities really were ~6 apart and something in the clash carries them together in a
+//       frame -- a snap; or
+//   (b) the fight manager's pair distance (+0xA9C) the trigger reads was stale, and the entities
+//       were already far closer than the 6.2 it reported.
+// This samples both entity positions and the fight manager's own distance on EVERY sprint frame and
+// dumps the last 24 at the clash, so the frame-by-frame closing speed and the entity-vs-fightMgr
+// disagreement are both on the record.
+struct PreSample { uint64_t t; float a[4], d[4]; float mgr; };
+static PreSample g_pre[64];
+static int       g_preN = 0;
+
+static void PreClashSample() {
+    PreSample& p = g_pre[g_preN & 63];
+    p.t = GetTickCount64();
+    for (int i = 0; i < 4; ++i) p.a[i] = p.d[i] = 0.0f;
+    __try { EntityPos(s.attackerEnt, p.a); EntityPos(s.defenderEnt, p.d); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
+    float d2 = -1.0f;
+    p.mgr = PairDistSq(&d2) ? sqrtf(d2) : -1.0f;
+    ++g_preN;
+}
+
+static float PreGap(const float* a, const float* d) {
+    const float dx = a[0] - d[0], dy = a[1] - d[1], dz = a[2] - d[2];
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+static void PreClashDump() {
+    const uint64_t now = GetTickCount64();
+    float a[4] = {0,0,0,0}, d[4] = {0,0,0,0};
+    __try { EntityPos(s.attackerEnt, a); EntityPos(s.defenderEnt, d); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { }
+    float d2 = -1.0f;
+    const bool okp = PairDistSq(&d2);
+    Log("[cc] PRE-CLASH: at the clash check  entity gap %.2f | fightMgr gap %.2f | "
+        "att=(%.2f %.2f) def=(%.2f %.2f)  [%d frame(s) sampled this move]",
+        PreGap(a, d), okp ? sqrtf(d2) : -1.0f, a[0], a[1], d[0], d[1], g_preN);
+    {
+        float oa[3], od[3];
+        EntityOwnPos(s.attackerEnt, oa); EntityOwnPos(s.defenderEnt, od);
+        Log("[cc] PRE-CLASH: holds att=%08x def=%08x | OWN rows att=(%.2f %.2f) def=(%.2f %.2f)",
+            EntityHold(s.attackerEnt), EntityHold(s.defenderEnt), oa[0], oa[1], od[0], od[1]);
+        // Unambiguous role check. The earlier attempt matched traced positions against the gate's
+        // logged self/opp, but those samples are taken at a different moment and the residuals ran
+        // to 2.5 units, so it could not actually tell attacker from defender. This can.
+        Log("[cc] ROLES: attacker=%08x defender=%08x instigator=%08x -> attacker is %s, "
+            "recA is %s", s.attackerEnt, s.defenderEnt, g_chargeInstigatorEnt,
+            (s.attackerEnt == g_chargeInstigatorEnt) ? "the INSTIGATOR" : "the OTHER duellist",
+            (s.attackerRec == s.recA) ? "the attacker" : "the defender");
+        DumpBasis(s.attackerEnt, "attacker");
+        DumpBasis(s.defenderEnt, "defender");
+        DumpPosBlock(s.attackerRec, "attacker");
+        DumpPosBlock(s.defenderRec, "defender");
+    }
+    const int n = g_preN < 24 ? g_preN : 24;
+    for (int i = g_preN - n; i < g_preN; ++i) {
+        const PreSample& p = g_pre[i & 63];
+        Log("[cc] PRE %+5lldms  gap=%.2f (fightMgr %.2f)  att=(%.2f %.2f) def=(%.2f %.2f)",
+            static_cast<long long>(p.t) - static_cast<long long>(now), PreGap(p.a, p.d), p.mgr,
+            p.a[0], p.a[1], p.d[0], p.d[1]);
+    }
+}
+
+// The DuelAttackData handed to the selector at the clash -- never actually inspected until now.
+// Layout from the schema (class 51a14fc8, 96 bytes, parent bb96607d):
+//     +16 ActionID   +24 AttackID   +28/+32 stance types   +36 SlowdownLength  +40 SlowdownFactor
+//     +44 TransitionStanceState_Success   +48 AttackType   +52 DamageType      +56 MagicLightPoints
+//     +60 StaminaDamage  +68 DetectionAngleTolerance
+//     +88 HasBeenExecuted  +89 SkipProjection  +90 IsConclusion  +91 IsTransition
+//     +92 IsStarterAttack  +93 IsComboBreaker  +94 IsProvokingNoAnticipation
+//
+// SkipProjection is the field worth the trip: "projection" is the engine's own word for moving a
+// duellist onto the attack's position, and the pair ending co-located is exactly what skipping it
+// would look like. The shipped packs set it on only four attacks, all DuelBasicAttackData on the
+// Prince, none of them the clash -- but the clash attack is a separate resource reached by uid, so
+// what the DATA says and what the OBJECT holds after our deserializer has run are different
+// questions. The raw dwords come along so the alignment can be checked rather than assumed.
+static void DumpAttackData(uint32_t obj) {
+    if (!obj || IsBadReadPtr(reinterpret_cast<void*>(obj), 96)) {
+        Log("[cc] ATTACKDATA %08x unreadable", obj);
+        return;
+    }
+    uint32_t d[24];
+    __try { for (int i = 0; i < 24; ++i) d[i] = *reinterpret_cast<uint32_t*>(obj + 4 * i); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(d);
+    Log("[cc] ATTACKDATA %08x: ActionID=%08x AttackID=%08x AttackType=%u DamageType=%u "
+        "SlowdownLength=%.3f SlowdownFactor=%.3f DetectionAngle=%.3f",
+        obj, d[4], d[6], d[12], d[13],
+        *reinterpret_cast<const float*>(b + 36), *reinterpret_cast<const float*>(b + 40),
+        *reinterpret_cast<const float*>(b + 68));
+    Log("[cc] ATTACKDATA   HasBeenExecuted=%u SkipProjection=%u IsConclusion=%u IsTransition=%u "
+        "IsStarter=%u IsComboBreaker=%u NoAnticipation=%u",
+        b[88], b[89], b[90], b[91], b[92], b[93], b[94]);
+    for (int r = 0; r < 24; r += 8)
+        Log("[cc] ATTACKDATA   +%02X: %08x %08x %08x %08x %08x %08x %08x %08x", r * 4,
+            d[r], d[r+1], d[r+2], d[r+3], d[r+4], d[r+5], d[r+6], d[r+7]);
+
+    // The object the clash resolves to is a DuelComplexAttackData (f5faa4c3, 120 bytes) deriving
+    // from DuelAttackData, so the base fields above are at the same offsets and these follow:
+    //     +96 EngageActionID  +100 WooActionID  +104 SuccessActionID  +108 FailureActionID
+    //     +112 ComplexAttackType  +116 EnterWeakStateOnFailure
+    // Confirmed independently by sub_802A40, which compares the currently playing action against
+    // [eax+60h] and [eax+64h] -- Engage then Woo. That native update is gated on exactly those two
+    // ids, so if the actions actually playing after our clash are neither, it runs but does
+    // nothing, and whatever locking it performs never happens.
+    if (IsBadReadPtr(reinterpret_cast<void*>(obj + 96), 24)) return;
+    uint32_t c[6] = {0,0,0,0,0,0};
+    __try { for (int i = 0; i < 6; ++i) c[i] = *reinterpret_cast<uint32_t*>(obj + 96 + 4 * i); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    Log("[cc] ATTACKDATA   COMPLEX: Engage=%08x Woo=%08x Success=%08x Failure=%08x "
+        "ComplexAttackType=%u EnterWeakStateOnFailure=%u", c[0], c[1], c[2], c[3], c[4], c[5] & 0xFF);
+}
+
+// =============================================================================================
+// ACTION-PLAY PROBE (diagnostic, read-only).
+//
+// sub_A56790 is where every action play lands, ours and the engine's alike:
+//     sub_A57150 -> sub_A56F50 -> (resolve uid) -> sub_A56790(comp, actionObj, flags, a4, a5, a6)
+// and its one interesting branch is
+//     if ((flags & 0x400) == 0 && *(actionObj + 36))
+//         if (a4) sub_A50650(...)      // a4 links this action to a PARTNER action
+//         else    sub_A4E3D0(..., 0)   // no partner: the companion plays unpaired
+// sub_A4E3D0 resolves a companion action (sub_A4C120) and re-enters sub_A56F50 for it, so a4 is
+// what pairs the attacker's action with the defender's. Every DuelAction in the shipped packs asks
+// for OffSetType 3 = BlendToAndCorrectPosition (enum at 0x00E83510), the blend plainly happens --
+// the enemy closes onto the Prince -- and the correction plainly does not, because they end up at
+// zero separation instead of at contact distance.
+//
+// Reading the argument chain statically stalled: the decompiler drops ecx at EVERY hop here, so the
+// mapping shifts by one each time and cannot be trusted. This settles it by observation instead.
+// The clash attack is played by the native duel, not by us, so the run will show both -- ours and
+// the engine's -- and whether either carries a partner reference.
+//
+// Windowed to the clash so a per-play hook on the hottest function in the animation system costs
+// one compare the rest of the time.
+static const uint32_t ADDR_PLAY_INNER   = 0x00A56790;
+static const uint8_t  kPlayInnerHead[6] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C };
+static uint8_t        g_playSaved[6]    = {};
+static bool           g_playHooked      = false;
+static uint32_t       g_playResumeAt    = ADDR_PLAY_INNER + 6;
+static uint64_t       g_playWindowUntil = 0;
+static int            g_playLogged      = 0;
+
+extern "C" void __cdecl PlayInnerLog(uint32_t comp, uint32_t action, uint32_t flags, uint32_t pair,
+                                     uint32_t a5, uint32_t a6, uint32_t caller) {
+    // Widened deliberately. Every play captured so far was inside a clash window, i.e. all DLC
+    // actions, and every one reported offsetData = 0 -- which I took as "this branch is unused".
+    // That is only safe to conclude if RETAIL actions also read 0. actionObj+36 is the gate on the
+    // whole position-correction branch, so if retail actions carry it and DLC ones do not, the
+    // correction the pack data asks for (BlendToAndCorrectPosition on every DuelAction) is
+    // impossible for DLC actions and the pair can only ever end up co-located. Log the first plays
+    // of the session regardless of any clash, then keep the clash window on top of that.
+    const bool inClash = (GetTickCount64() <= g_playWindowUntil);
+    if (!inClash && g_playLogged >= 60) return;
+    if (inClash && g_playLogged >= 120) return;
+    ++g_playLogged;
+    uint32_t offsetData = 0, partnerObj = 0;
+    __try {
+        if (action && !IsBadReadPtr(reinterpret_cast<void*>(action + 36), 4))
+            offsetData = *reinterpret_cast<uint32_t*>(action + 36);
+        if (pair && !IsBadReadPtr(reinterpret_cast<void*>(pair + 4), 4))
+            partnerObj = *reinterpret_cast<uint32_t*>(pair + 4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    const bool corrects = ((flags & 0x400) == 0) && offsetData != 0;
+    Log("[cc] PLAY comp=%08x action=%08x flags=%08x PAIR=%08x(->%08x) a5=%08x a6=%08x "
+        "offsetData=%08x %s caller=%08x", comp, action, flags, pair, partnerObj, a5, a6,
+        offsetData, corrects ? (pair ? "-> PAIRED (sub_A50650)" : "-> UNPAIRED (sub_A4E3D0)")
+                             : "-> no offset branch", caller);
+}
+
+// At entry esp is the caller's: [+0] return address, [+4] action, [+8] flags, [+12] pair,
+// [+16] a5, [+20] a6, with `comp` in ecx. pushad then pushfd shift that by 36, and pushad stores
+// ECX at +24 of its own block. Each argument push shifts the rest by a further 4, which is why the
+// reads below all land on +60 after the first.
+__declspec(naked) static void PlayInnerStub() {
+    __asm {
+        pushad
+        pushfd
+        mov  eax, [esp+36]          // return address -> caller
+        push eax
+        mov  eax, [esp+60]          // a6
+        push eax
+        mov  eax, [esp+60]          // a5
+        push eax
+        mov  eax, [esp+60]          // pair
+        push eax
+        mov  eax, [esp+60]          // flags
+        push eax
+        mov  eax, [esp+60]          // action
+        push eax
+        mov  eax, [esp+52]          // saved ecx -> comp
+        push eax
+        call PlayInnerLog
+        add  esp, 28
+        popfd
+        popad
+        push esi                    // the six bytes the detour overwrote, re-executed verbatim
+        push edi
+        mov  edi, [esp+0Ch]
+        jmp  dword ptr [g_playResumeAt]
+    }
+}
+
+static void InstallPlayProbe() {
+    const uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_PLAY_INNER);
+    if (IsBadReadPtr(p, 6) || memcmp(p, kPlayInnerHead, 6) != 0) {
+        Log("[cc] sub_A56790 head does not match -- action-play probe NOT installed");
+        return;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(ADDR_PLAY_INNER), 6, PAGE_EXECUTE_READWRITE, &old)) {
+        Log("[cc] VirtualProtect(sub_A56790) failed %lu", GetLastError());
+        return;
+    }
+    memcpy(g_playSaved, p, 6);
+    uint8_t patch[6] = { 0xE9, 0, 0, 0, 0, 0x90 };
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&PlayInnerStub) -
+                                             (ADDR_PLAY_INNER + 5));
+    memcpy(patch + 1, &rel, 4);
+    memcpy(reinterpret_cast<void*>(ADDR_PLAY_INNER), patch, 6);
+    VirtualProtect(reinterpret_cast<void*>(ADDR_PLAY_INNER), 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(ADDR_PLAY_INNER), 6);
+    g_playHooked = true;
+    Log("[cc] sub_A56790 action-play probe installed (log only, windowed to the clash)");
+}
+
+static void RemovePlayProbe() {
+    if (!g_playHooked) return;
+    DWORD old = 0;
+    if (VirtualProtect(reinterpret_cast<void*>(ADDR_PLAY_INNER), 6, PAGE_EXECUTE_READWRITE, &old)) {
+        memcpy(reinterpret_cast<void*>(ADDR_PLAY_INNER), g_playSaved, 6);
+        VirtualProtect(reinterpret_cast<void*>(ADDR_PLAY_INNER), 6, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(ADDR_PLAY_INNER), 6);
+    }
+    g_playHooked = false;
+}
+
+// =============================================================================================
 // CLASH OVERSHOOT TRACE (diagnostic, read-only).
 //
 // The clash gate fires at TriggerClashDistance (6.25) and the move then ends -- nothing in our port
@@ -510,7 +914,7 @@ static void StunTick() {
 // answers the older "PRINCE 3.469, ENEMY 0.000" question: whether the defender closes at all.
 // Its own copies of the entities, because `s` is cleared the moment the move ends.
 struct ClashTrace {
-    uint32_t attEnt, defEnt, attRec;
+    uint32_t attEnt, defEnt, attRec, defRec;
     uint64_t until, next;
     int      n;
     float    startDist;
@@ -518,7 +922,8 @@ struct ClashTrace {
 static ClashTrace g_ct = {};
 
 static void ClashTraceArm(float dist) {
-    g_ct.attEnt = s.attackerEnt; g_ct.defEnt = s.defenderEnt; g_ct.attRec = s.attackerRec;
+    g_ct.attEnt = s.attackerEnt; g_ct.defEnt = s.defenderEnt;
+    g_ct.attRec = s.attackerRec; g_ct.defRec = s.defenderRec;
     g_ct.until = GetTickCount64() + 2000;
     g_ct.next = 0; g_ct.n = 0; g_ct.startDist = dist;
 }
@@ -531,8 +936,11 @@ static void ClashTraceTick() {
         g_ct.until = 0;
         return;
     }
+    // The defender is already placed by the first sample at +31 ms, i.e. INSIDE the old 80 ms
+    // throttle, so the move itself was never on the record. Sample every tick until the pair has
+    // settled, then fall back to the coarse rate for the follow-through.
     if (now < g_ct.next) return;
-    g_ct.next = now + 80;
+    g_ct.next = (g_ct.n < 12) ? 0 : now + 80;
     ++g_ct.n;
 
     float pa[4] = {0,0,0,0}, pd[4] = {0,0,0,0};
@@ -548,12 +956,21 @@ static void ClashTraceTick() {
     __try { free = ComponentFreeRec(g_ct.attRec); } __except (EXCEPTION_EXECUTE_HANDLER) { free = false; }
     float prog = 0.0f;
     __try { prog = ActionProgressRec(g_ct.attRec); } __except (EXCEPTION_EXECUTE_HANDLER) { prog = -1.0f; }
+    float oa[3], od[3];
+    EntityOwnPos(g_ct.attEnt, oa); EntityOwnPos(g_ct.defEnt, od);
     Log("[cc] TRACE %2d t=+%4llums  dist=%.2f (fightMgr %.2f)  att=(%.2f %.2f %.2f) def=(%.2f %.2f %.2f)  "
-        "attFree=%d attProgress=%.2f", g_ct.n, now - (g_ct.until - 2000), dist,
-        okp ? sqrtf(d2) : -1.0f, pa[0], pa[1], pa[2], pd[0], pd[1], pd[2], (int)free, prog);
+        "attFree=%d attProgress=%.2f | hold att=%08x def=%08x | OWN att=(%.2f %.2f) def=(%.2f %.2f)",
+        g_ct.n, now - (g_ct.until - 2000), dist, okp ? sqrtf(d2) : -1.0f, pa[0], pa[1], pa[2],
+        pd[0], pd[1], pd[2], (int)free, prog, EntityHold(g_ct.attEnt), EntityHold(g_ct.defEnt),
+        oa[0], oa[1], od[0], od[1]);
+    Log("[cc] TRACE %2d   actions: attacker=%08x defender=%08x", g_ct.n,
+        CurActionId(g_ct.attRec), CurActionId(g_ct.defRec));
 }
 
 static void Clash() {
+    g_playWindowUntil = GetTickCount64() + 1500;   // catch the native clash play too
+    g_playLogged = 0;
+    PreClashDump();     // BEFORE anything below can move either actor
     for (int i = 0; i < 2; ++i) {
         const uint32_t rec = i ? s.defenderRec : s.attackerRec;
         const uint32_t ent = RecEntity(rec);
@@ -606,10 +1023,21 @@ static void Clash() {
     WrU8(s.defenderRec + REC_CLASH_FLAG, 1);
     Log("[cc] CLASH: kind=%u attack=%08x -> recB selector %08x; controllers vt[0](2) att=%d def=%d; "
         "clash flags set -- sub_827F5DA0", kind, obj, sel, (int)okA, (int)okD);
+    DumpAttackData(obj);
 
     // The duel would now enter sub-state 25 on the loser. PC has no such state, so drive it here.
     StunEnter(s.defenderRec, s.defenderEnt ? s.defenderEnt : RecEntity(s.defenderRec));
     { float d2 = -1.0f; PairDistSq(&d2); ClashTraceArm(d2 >= 0.0f ? sqrtf(d2) : -1.0f); }
+    {   // same frame, after everything Clash() does: did the calls themselves move anyone?
+        float a[4] = {0,0,0,0}, d[4] = {0,0,0,0};
+        __try { EntityPos(s.attackerEnt, a); EntityPos(s.defenderEnt, d); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        float oa[3], od[3];
+        EntityOwnPos(s.attackerEnt, oa); EntityOwnPos(s.defenderEnt, od);
+        Log("[cc] PRE-CLASH: after Clash() returned  entity gap %.2f | holds att=%08x def=%08x | "
+            "OWN att=(%.2f %.2f) def=(%.2f %.2f)", PreGap(a, d), EntityHold(s.attackerEnt),
+            EntityHold(s.defenderEnt), oa[0], oa[1], od[0], od[1]);
+    }
 }
 
 // =============================================================================================
@@ -625,10 +1053,10 @@ static bool GateFail(const char* which, uint32_t a, uint32_t b) {
     return false;
 }
 
-static bool BindAndValidate(uint32_t localPlayerEnt) {
+static bool BindAndValidate(uint32_t instigatorEnt) {
     const uint32_t mgr = FightManager();
     if (!mgr) return GateFail("no fight manager", 0, 0);
-    g_localPlayerEnt = localPlayerEnt;                      // [D3]
+    g_chargeInstigatorEnt = instigatorEnt;                  // [D3] = slot 110's `+0x459 = 1`
 
     const uint32_t entA = DuellistA();       // sub_826CE038 / PC sub_7CCEC0
     const uint32_t entB = DuellistB();       // sub_826CE078 / PC sub_7CCEF0
@@ -650,7 +1078,7 @@ static bool BindAndValidate(uint32_t localPlayerEnt) {
     const uint32_t packA = RecPack(recA), packB = RecPack(recB);
     if (!packA || !packB) return GateFail("DuelPackAddon (record+0x248)", packA, packB);
 
-    const bool aIsPlayer = IsLocalPlayer(recA);             // [D3] controller vt[+444]
+    const bool aIsPlayer = Instigator(recA);                // [D3] controller vt[+444] = slot 111
     State t = {};
     t.recA = recA; t.recB = recB;
     t.attackerRec = aIsPlayer ? recA : recB;
@@ -690,6 +1118,8 @@ static bool BindAndValidate(uint32_t localPlayerEnt) {
 // sub_827FCE98 -- Start(313) enter.
 // =============================================================================================
 static void StartEnter() {
+    g_preN = 0;                 // new move: restart the pre-clash ring
+    PreClashSample();
     GraphLog(s.attackerEnt, CGST_FIGHT, CGST_CC_INSTIGATOR, CGST_CC_START, "attacker", "START");
     GraphLog(s.defenderEnt, CGST_FIGHT, CGST_CC_DEFENDER,   CGST_CC_START, "defender", "START");
 
@@ -739,7 +1169,7 @@ static bool EmptyToStart() {
     if (RdU32(pack + CHARGE_BASE + (weak ? CA_QuickStepTimeW : CA_QuickStepTime), &arr) && arr && dir < 64)
         RdF32(arr + 4 * dir, &threshold);
 
-    if (!IsLocalPlayer(s.recA)) return true;
+    if (!Instigator(s.recA)) return true;                   // [D3] slot 111, as sub_827EDCB8 reads it
     if (ComponentFreeRec(s.attackerRec)) return true;
     return ActionElapsedRec(s.attackerRec) > threshold;
 }
@@ -760,7 +1190,7 @@ static void SprintEnter() {
     else
         Log("[cc] SPRINT(315): defender busy -- wait-charge left to the update (sub_827FD370)");
 
-    if (!IsLocalPlayer(s.recA)) return;
+    if (!Instigator(s.recA)) return;                        // [D3] slot 111, as sub_827FD370 reads it
 
     const float trig  = TriggerClashDist(attPack);
     const float minS  = PackFloat(attPack, CA_MinSprintDist, 0.0f);
@@ -826,6 +1256,7 @@ static void SetMashNode(int32_t v) {
 // sub_827FD638 -- Sprint update.
 // =============================================================================================
 static void SprintUpdate() {
+    PreClashSample();
     const uint32_t attPack = RecPack(s.attackerRec), defPack = RecPack(s.defenderRec);
     const uint32_t tgt = TargetEnt();
 
@@ -838,7 +1269,7 @@ static void SprintUpdate() {
     float d2 = 0.0f;
     if (PairDistSq(&d2) && d2 < trig * trig && !s.done) {
         const uint32_t mgr = FightManager();
-        if (IsLocalPlayer(s.recA) && mgr) {
+        if (Instigator(s.recA) && mgr) {                    // [D3] slot 111, as sub_827FD638 reads it
             __try { Broadcast1(mgr + FM_CAMERA, 1); } __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
         Log("[cc] SPRINT: %.2f < TriggerClashDistance %.2f -- clash (sub_827FD638)", sqrtf(d2), trig);
@@ -846,7 +1277,9 @@ static void SprintUpdate() {
         s.done = 1;
     }
 
-    if (IsLocalPlayer(s.recA)) {
+    // [D3] slot 111 again: console reads the mash button INSIDE this branch (sub_8277A268 on the
+    // global input object), so the whole mash block is the instigator's, not "the player's".
+    if (Instigator(s.recA)) {
         const bool pressed = TakePress();                   // [D2]
         const uint64_t now = GetTickCount64();
         const uint64_t ref = s.freezeRef ? s.freezeRef : now;
@@ -866,7 +1299,7 @@ static void SprintUpdate() {
 static bool SprintToRtW() {
     if (!s.windowLapsed) {
         bool expired = false;
-        if (IsLocalPlayer(s.recA) && s.deadline != s.timerStart) {
+        if (Instigator(s.recA) && s.deadline != s.timerStart) {   // [D3] slot 111 (sub_827E8AB8)
             const uint64_t ref = s.freezeRef ? s.freezeRef : GetTickCount64();
             expired = (ref >= s.deadline);
         }
@@ -1218,7 +1651,7 @@ static bool ConsoleChargeGate(uint32_t playerEnt) {
 }
 
 // Console: controller slot 110 -> StartMove(fightMgr, 16) -> factory -> Init. See [D1].
-static bool StartChargeMove(uint32_t localPlayerEnt) {
+static bool StartChargeMove(uint32_t instigatorEnt) {
     const uint32_t mgr = FightManager();
     if (!mgr) return false;
     uint32_t pending = 0, pendingType = 0, running = 0;
@@ -1230,8 +1663,9 @@ static bool StartChargeMove(uint32_t localPlayerEnt) {
 
     // Console allocates, then runs Init, and destroys the object if Init fails. Running the bind first
     // gives the same outcome without allocating (and freeing) an engine object on every refused press.
-    if (!BindAndValidate(localPlayerEnt)) {
+    if (!BindAndValidate(instigatorEnt)) {
         memset(&s, 0, sizeof(s));
+        g_chargeInstigatorEnt = 0;                          // [D3] the charge never started
         return false;
     }
     BuildMoveVtable();
@@ -1344,6 +1778,7 @@ static void InstallDuelResumeHook() {
 }
 
 static void RemoveDuelResumeHook() {
+    RemovePlayProbe();
     if (!g_resumeHooked) return;
     DWORD old = 0;
     if (VirtualProtect(reinterpret_cast<void*>(ADDR_DUEL_RESUME_ENTER), 5, PAGE_EXECUTE_READWRITE, &old)) {
@@ -1357,6 +1792,225 @@ static void RemoveDuelResumeHook() {
 // =============================================================================================
 // Exports
 // =============================================================================================
+// =============================================================================================
+// [D7] The enemy's charge decision -- X360 sub_82739E20's charge branch, run inside PC sub_81E7C0.
+// =============================================================================================
+static const uintptr_t ADDR_AI_APPROACH_JA  = 0x0081E8B3;   // `ja loc_81EAAE` (0F 87 rel32)
+static const uintptr_t ADDR_AI_APPROACH_RET = 0x0081EAAE;   // sub_81E7C0's `return 0`
+static const uintptr_t ADDR_GOAL_START      = 0x008143E0;   // X360 sub_8272ECF0 (goal start)
+static const uintptr_t ADDR_SHARED_RNG      = 0x00F3336C;   // X360 dword_82E33D70; state at +4
+static const uintptr_t ADDR_GAME_CLOCK      = 0x00F33320;   // qword, 30000/s, stops while paused
+static const uint32_t  GOAL_ENTITY   = 20;                  // goal+20 (sub_81E7C0 / sub_82739E20)
+static const uint32_t  FM_DIFFICULTY = 0x880;               // the rating, 0..4 (sub_7DBE10 `imul 88h`)
+// GoDuelDataAddon: fixed[5] GoalDifficultySettingsAddon at +4, 52 bytes each (X360 ctor sub_82714250).
+static const uint32_t  GDDA_ROWS = 4, GDSA_STRIDE = 52;
+static const uint32_t  GDSA_MINDIST = 8, GDSA_DELAY = 12;                          // Val1, Val2
+static const uint32_t  GDSA_P1 = 16, GDSA_P3 = 24, GDSA_P5 = 32, GDSA_P6 = 36;     // Val3/5/7/8
+static uintptr_t g_aiApproachRet   = ADDR_AI_APPROACH_RET;
+static uintptr_t g_goalStartResume = ADDR_GOAL_START + 6;
+
+static uint32_t GameClock() { uint32_t v = 0; RdU32(ADDR_GAME_CLOCK, &v); return v; }
+
+static AiChargeState* AiState(uint32_t goal, bool create) {
+    AiChargeState* freeSlot = nullptr;
+    for (auto& e : g_aiCharge) {
+        if (e.goal == goal) return &e;
+        if (!e.goal && !freeSlot) freeSlot = &e;
+    }
+    if (!create) return nullptr;
+    if (!freeSlot) freeSlot = &g_aiCharge[0];               // eight live enemy goals never happens
+    memset(freeSlot, 0, sizeof(*freeSlot));
+    freeSlot->goal = goal;
+    freeSlot->start = freeSlot->deadline = GameClock();     // idle, as sub_8272ECF0 leaves it
+    return freeSlot;
+}
+
+// The difficulty row, or 0. Console: *(GoDuelData + 96) + 52 * fightMgr[3000].
+static uint32_t AiChargeRow(uint32_t goal, uint32_t* addonOut) {
+    if (addonOut) *addonOut = 0;
+    uint32_t ent = 0;
+    if (!RdU32(goal + GOAL_ENTITY, &ent) || !ent || !g_host->GetDuelDataAddon) return 0;
+    const uint32_t addon = g_host->GetDuelDataAddon(ent);
+    if (addonOut) *addonOut = addon;
+    if (!addon) return 0;
+    uint32_t diff = 0;
+    const uint32_t mgr = FightManager();
+    if (!mgr || !RdU32(mgr + FM_DIFFICULTY, &diff) || diff > 4) return 0;
+    const uint32_t row = addon + GDDA_ROWS + GDSA_STRIDE * diff;
+    return IsBadReadPtr(reinterpret_cast<void*>(row), GDSA_STRIDE) ? 0 : row;
+}
+
+// X360 sub_82742D28 case 70: event 72, "roll for the charge". `reason` is event+0x1C.
+static void AiChargeEvent72(uint32_t goal, AiChargeState* st, uint32_t reason) {
+    const uint32_t row = AiChargeRow(goal, nullptr);
+    if (!row) return;                                       // console: if (!*(GoDuelData + 96)) break
+    float p = 0.0f;                                         // flt_820008B8
+    switch (reason) {
+        case 0:  p = 1.0f; break;                           // flt_820008C8
+        case 1:  RdF32(row + GDSA_P1, &p); break;
+        case 3:  RdF32(row + GDSA_P3, &p); break;
+        case 5:  RdF32(row + GDSA_P5, &p); break;
+        case 6:  RdF32(row + GDSA_P6, &p); break;
+        default: p = 0.0f; break;                           // reasons 2 and 4 never arm
+    }
+    uint32_t rng = 0, state = 0;
+    if (!RdU32(ADDR_SHARED_RNG, &rng) || !rng || !RdU32(rng + 4, &state)) return;
+    state = state * 0x19660Du + 0x3C6EF35Fu;                // the game's own LCG, inlined as console
+    WrU32(rng + 4, state);
+    const float r = static_cast<float>(state & 0x0FFFFFFFu) * 3.7252903e-09f;   // flt_8200D5F4, 2^-28
+    ++st->rolls;
+    if (r > p) return;                                      // `bgt def_82742DC4`
+    float delay = 0.0f;
+    RdF32(row + GDSA_DELAY, &delay);
+    const uint32_t now = GameClock();
+    st->start    = now;
+    st->deadline = now + static_cast<uint32_t>(static_cast<int64_t>(30000.0f * delay));
+    st->armed    = 1;
+    Log("[cc] [D7] goal %08x: charge ARMED (event 72 reason %u, roll %.3f <= p %.3f after %u roll(s); "
+        "re-arm delay %.2f s) -- sub_82742D28 case 70", goal, reason, r, p, st->rolls, delay);
+    st->rolls = 0;
+}
+
+// X360 sub_82739E20's charge branch. Reached from PC sub_81E7C0 only on the path where console
+// runs it: slot 188 false, the +1264 timer expired, sub_7C89E0(FM) true, and the pair out of the
+// goal's engage range.
+extern "C" void __stdcall AiChargeBranch(uint32_t goal) {
+    if (!g_host || !g_enemyCharge || !goal) return;
+    __try {
+        uint32_t addon = 0;
+        const uint32_t row = AiChargeRow(goal, &addon);
+        if (!addon || !row) return;                         // console: if (!*(GoDuelData + 96)) end
+        AiChargeState* st = AiState(goal, true);
+        uint32_t ent = 0;
+        RdU32(goal + GOAL_ENTITY, &ent);
+        const uint32_t mgr = FightManager();
+        float minDist = 0.0f, delay = 0.0f, d2 = 0.0f;
+        RdF32(row + GDSA_MINDIST, &minDist);
+        RdF32(row + GDSA_DELAY, &delay);
+        const bool haveD2 = PairDistSq(&d2);
+
+        bool mayCharge = false;
+        if (st->armed && haveD2 && d2 > minDist * minDist) {
+            const uint32_t rec = (mgr && ent) ? GetRecord(mgr, ent, 0) : 0;
+            g_gateWhy[0] = 0;
+            mayCharge = rec && Slot109MayCharge(mgr, rec, ent);   // controller slot 109
+        }
+        const uint32_t now = GameClock();
+        if (!mayCharge) {
+            if (st->deadline == st->start) {                // the timer is idle: start it
+                st->start    = now;
+                st->deadline = now + static_cast<uint32_t>(static_cast<int64_t>(30000.0f * delay));
+            } else if (static_cast<int32_t>(now - st->deadline) >= 0 && ent) {
+                AiChargeEvent72(goal, st, 5);               // event 72, reason 5
+            }
+            return;
+        }
+
+        // The path check. Console aims at fightMgr+64 -- duellist A, the same entity PC sub_81E7C0's
+        // own path check uses (sub_7CCEC0) -- and charges when the probe does NOT hit, or when the two
+        // positions coincide.
+        const uint32_t target = DuellistA();
+        if (!target) return;
+        alignas(16) static float selfPos[4], tgtPos[4], dir[4];
+        alignas(16) static uint8_t pathBuf[512];
+        memcpy(selfPos, EntityPosPtr(ent, selfPos), 16);
+        memcpy(tgtPos,  EntityPosPtr(target, tgtPos), 16);
+        for (int i = 0; i < 4; ++i) dir[i] = tgtPos[i] - selfPos[i];
+        bool hit = false;
+        if (!VecNearZero(dir, 0.0005f)) {
+            uint32_t ent116 = 0;
+            RdU32(ent + 116, &ent116);
+            PathBufCtor(pathBuf);
+            hit = PathHit(mgr, ent116, selfPos, dir, VecLength(dir), DuelRadius(target), pathBuf, 14);
+            PathBufDtor(pathBuf);
+        }
+        if (hit) return;                                    // console: nothing, stays armed
+
+        // One move object at a time here (see [D7]).
+        uint32_t pending = 0, pendingType = 0, running = 0;
+        if (mgr) {
+            RdU32(mgr + FM_PENDING_MOVE, &pending);
+            RdU32(mgr + FM_PENDING_TYPE, &pendingType);
+            RdU32(mgr + FM_RUNNING_MOVE, &running);
+        }
+        if (g_moveObj || pending || pendingType || running) return;
+
+        Log("[cc] [D7] goal %08x (enemy %08x): armed, dist %.2f > MinDist %.2f, slot 109 yes, path "
+            "clear -> slot 110 -> StartMove(16) -- sub_82739E20", goal, ent, sqrtf(d2), minDist);
+        StartChargeMove(ent);                               // X360 slot 110, sub_826EC6B0
+        st->start = st->deadline = now;                     // console resets the timer...
+        st->armed = 0;                                      // ...and disarms, whatever StartMove did
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[cc] [D7] AiChargeBranch(goal %08x) FAULTED %08X", goal, GetExceptionCode());
+    }
+}
+
+// X360 sub_8272ECF0 clears goal+1911 and the +1912 timer when the goal starts; PC sub_8143E0.
+extern "C" void __stdcall AiGoalStart(uint32_t goal) {
+    AiChargeState* st = AiState(goal, false);
+    if (st) memset(st, 0, sizeof(*st));
+}
+
+__declspec(naked) static void AiApproachChargeStub() {
+    __asm {
+        pushad
+        pushfd
+        push esi                                // the goal, `this` throughout sub_81E7C0
+        call AiChargeBranch
+        popfd
+        popad
+        jmp  dword ptr [g_aiApproachRet]        // loc_81EAAE, console's `return 0` after the branch
+    }
+}
+
+__declspec(naked) static void AiGoalStartStub() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call AiGoalStart
+        popfd
+        popad
+        push ebp                                // displaced: 55
+        mov  ebp, esp                           // displaced: 8B EC
+        and  esp, 0FFFFFFF0h                    // displaced: 83 E4 F0
+        jmp  dword ptr [g_goalStartResume]
+    }
+}
+
+static void InstallAiChargeHooks() {
+    // 0x81E8B3: 0F 87 <rel32 to 0x81EAAE>
+    uint8_t* ja = reinterpret_cast<uint8_t*>(ADDR_AI_APPROACH_JA);
+    const int32_t wantRel = static_cast<int32_t>(ADDR_AI_APPROACH_RET - (ADDR_AI_APPROACH_JA + 6));
+    if (ja[0] != 0x0F || ja[1] != 0x87 || *reinterpret_cast<int32_t*>(ja + 2) != wantRel) {
+        Log("[cc] [D7] sub_81E7C0 `ja` at %08x is not the expected bytes -- enemy charge NOT installed",
+            ADDR_AI_APPROACH_JA);
+        return;
+    }
+    static const uint8_t kGoalStart[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };
+    uint8_t* gs = reinterpret_cast<uint8_t*>(ADDR_GOAL_START);
+    if (memcmp(gs, kGoalStart, 6) != 0) {
+        Log("[cc] [D7] sub_8143E0 prologue is not the expected bytes -- enemy charge NOT installed");
+        return;
+    }
+    DWORD old = 0;
+    if (VirtualProtect(gs, 6, PAGE_EXECUTE_READWRITE, &old)) {
+        gs[0] = 0xE9;
+        *reinterpret_cast<int32_t*>(gs + 1) =
+            static_cast<int32_t>(reinterpret_cast<uintptr_t>(&AiGoalStartStub) - (ADDR_GOAL_START + 5));
+        gs[5] = 0x90;
+        VirtualProtect(gs, 6, old, &old);
+    }
+    if (VirtualProtect(ja, 6, PAGE_EXECUTE_READWRITE, &old)) {
+        *reinterpret_cast<int32_t*>(ja + 2) = static_cast<int32_t>(
+            reinterpret_cast<uintptr_t>(&AiApproachChargeStub) - (ADDR_AI_APPROACH_JA + 6));
+        VirtualProtect(ja, 6, old, &old);
+    }
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D7] enemy charge installed: sub_81E7C0 `ja` %08x -> charge branch, sub_8143E0 -> reset "
+        "(X360 sub_82739E20 / sub_8272ECF0)", ADDR_AI_APPROACH_JA);
+}
+
 extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* host) {
     if (!host || host->abiVersion != CHARGECLASH_ABI_VERSION ||
         host->size < sizeof(ChargeClashHost)) {
@@ -1368,6 +2022,10 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     Log("[cc] chargeclash.dll init (ABI %u). ComplexCharge registered as fight-manager move 16 -- "
         "X360 port, build 2026-09-13f", host->abiVersion);
     InstallDuelResumeHook();
+    InstallPlayProbe();
+    g_enemyCharge = host->CfgHas && host->CfgHas("cc_enemy_charge");
+    if (g_enemyCharge) InstallAiChargeHooks();
+    else Log("[cc] [D7] enemy charge off (cfg cc_enemy_charge not set)");
     return true;
 }
 
@@ -1407,26 +2065,33 @@ extern "C" __declspec(dllexport) void ChargeClashTick(void) {
     }
 
     // [D1] the entry point.
-    if (!TakePress()) return;
+    const bool pressed = TakePress();
 
     uint32_t prince = 0, enemy = 0;
     if (!g_host->GetDuellists(&prince, &enemy) || !prince) {
-        static uint64_t last = 0;
-        if (GetTickCount64() - last > 2000) {
-            last = GetTickCount64();
-            Log("[cc] jump press seen but the host cannot name the local player yet");
+        if (pressed) {
+            static uint64_t last = 0;
+            if (GetTickCount64() - last > 2000) {
+                last = GetTickCount64();
+                Log("[cc] jump press seen but the host cannot name the local player yet");
+            }
         }
         return;
     }
-    if (!ConsoleChargeGate(prince)) {                      // X360 sub_827C1968 / sub_826DDF20
-        Trace("gate: no -- %s", g_gateWhy);
-        Log("[cc] jump press: no charge -- %s (the game's own jump/vault proceeds)", g_gateWhy);
+
+    if (pressed) {
+        if (!ConsoleChargeGate(prince)) {                  // X360 sub_827C1968 / sub_826DDF20
+            Trace("gate: no -- %s", g_gateWhy);
+            Log("[cc] jump press: no charge -- %s (the game's own jump/vault proceeds)", g_gateWhy);
+            return;
+        }
+        Trace("gate: PASSED -> StartMove(16)");
+        Log("[cc] jump press -> sub_827C1968 gate passed -> slot 110 -> StartMove(16) "
+            "(instigator=%08x, duellists=%08x/%08x)", prince, DuellistA(), DuellistB());
+        StartChargeMove(prince);
         return;
     }
-    Trace("gate: PASSED -> StartMove(16)");
-    Log("[cc] jump press -> sub_827C1968 gate passed -> slot 110 -> StartMove(16) "
-        "(localPlayer=%08x, duellists=%08x/%08x)", prince, DuellistA(), DuellistB());
-    StartChargeMove(prince);
+    // The enemy's charge is not decided here: see [D7], it runs inside the goal's own update.
 }
 
 extern "C" __declspec(dllexport) void ChargeClashShutdown(void) {
