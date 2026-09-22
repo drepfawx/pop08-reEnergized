@@ -156,8 +156,6 @@ static UnportedSlot g_unported[] = {
     { 0x4CF9455Eu, 13, "sub_821B0210", "release the LocalizationPackage", 0 },
     { 0x5939F4B8u, 14, "sub_8268D9F8", "DLC gameplay on: mgr+316=0x60AE004E, +356=4, enable 1..5", 0 },
     { 0x5939F4B8u, 15, "sub_8268DAC0", "DLC gameplay off: mgr+316=0, +356=1, disable 1..5", 0 },
-    { 0xBC5F0E3Fu, 12, "sub_821F2658", "apply to every resolved target (dinput8 DuelApplyTick imitates)", 0 },
-    { 0xBC5F0E3Fu, 13, "sub_821D75E0", "unapply every applied target", 0 },
     { 0xBC5F0E3Fu, 16, "sub_821F2808", "drop applied targets that no longer resolve", 0 },
     { 0x1C186AC7u, 12, "sub_821F2658", "apply to every resolved target", 0 },
     { 0x1C186AC7u, 13, "sub_821D75E0", "unapply every applied target", 0 },
@@ -173,10 +171,21 @@ static void ReportSlot(void* self, int slot) {
     }
     // X360 base DLCAddon nullsub for this class/slot: nothing to do.
 }
-extern "C" void __fastcall AddonSlot12(void* self, void*, void* worldRef) { (void)worldRef; ReportSlot(self, 12); }
-extern "C" void __fastcall AddonSlot13(void* self, void*, void* worldRef) { (void)worldRef; ReportSlot(self, 13); }
-extern "C" void __fastcall AddonSlot14(void* self, void*) { ReportSlot(self, 14); }
-extern "C" void __fastcall AddonSlot15(void* self, void*) { ReportSlot(self, 15); }
+// DLCBehaviorAddon (X360 vtable 0x820519F0): slot 12 sub_821F2658 applies to every resolved target
+// (per target sub_821EB550 -> vt[17] sub_826C0780: save the character's DuelPack in addon+72, assign
+// the addon's), slot 13 sub_821D75E0 unapplies every applied target (vt[18]). The per-target work lives
+// in dinput8 (it owns the pack capture and the PC behaviour-data layout), so these hand the event over.
+// Slots 14/15 are nullsub on console; they are forwarded too because PC rebuilds the actor templates on
+// an in-place world restart (New Game) -- see dinput8's DUEL PACK LIFECYCLE.
+static void BehaviorEvent(void* self, int slot) {
+    const ClassRow* r = RowOfObject(self);
+    if (!r || r->hash != 0xBC5F0E3Fu || !g_host || !g_host->BehaviorAddonEvent) return;
+    g_host->BehaviorAddonEvent(self, slot);
+}
+extern "C" void __fastcall AddonSlot12(void* self, void*, void* worldRef) { (void)worldRef; ReportSlot(self, 12); BehaviorEvent(self, 12); }
+extern "C" void __fastcall AddonSlot13(void* self, void*, void* worldRef) { (void)worldRef; ReportSlot(self, 13); BehaviorEvent(self, 13); }
+extern "C" void __fastcall AddonSlot14(void* self, void*) { ReportSlot(self, 14); BehaviorEvent(self, 14); }
+extern "C" void __fastcall AddonSlot15(void* self, void*) { ReportSlot(self, 15); BehaviorEvent(self, 15); }
 extern "C" void __fastcall AddonSlot16(void* self, void*) { ReportSlot(self, 16); }
 
 // ---- DLCMissionAddon (X360 vtable 0x8200E278) ------------------------------------------------------

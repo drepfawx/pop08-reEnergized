@@ -5319,6 +5319,61 @@ static void* TeardownSlot8() {
                             : reinterpret_cast<void*>(&VtableNoOpStub0);
 }
 
+// DIAGNOSTIC (2026-09-22), read-only: who destroys a DuelPackAddon. After an in-place world restart
+// (New Game / re-entering the DLC world) the addons' packs are gone -- handle `obj=0 flags=0`, uid
+// unregistered -- even with an extra counted reference held, so they are destroyed explicitly, not by
+// the count. These wrap the DuelPackAddon vtable's slot 0 (deleting dtor, retn 4) and slot 8
+// (uninit, ecx only), log the caller and the next exe return addresses on the stack, and run the
+// original unchanged.
+static void* g_dpaOrig0 = nullptr;
+static void* g_dpaOrig8 = nullptr;
+static int   g_dpaKillLogs = 0;
+extern "C" void __stdcall DpaKillProbe(uint32_t obj, int slot, uint32_t* esp) {
+    if (g_dpaKillLogs >= 40) return;
+    ++g_dpaKillLogs;
+    char buf[400]; int len = 0;
+    len += _snprintf_s(buf + len, sizeof(buf) - len, _TRUNCATE,
+                       "[duel] DuelPackAddon %08x slot %d called by %08x | stack:", obj, slot, esp ? esp[0] : 0);
+    int found = 0;
+    for (int i = 1; i < 96 && found < 8 && esp; ++i) {
+        uint32_t v = 0;
+        if (!ChargeReadU32(reinterpret_cast<uint32_t>(esp + i), &v)) break;
+        if (v >= 0x00401000 && v < 0x00D25000) {
+            len += _snprintf_s(buf + len, sizeof(buf) - len, _TRUNCATE, " %08x", v);
+            ++found;
+        }
+    }
+    Log("%s", buf);
+}
+__declspec(naked) static void DpaSlot0Wrap() {
+    __asm {
+        pushad
+        pushfd
+        lea  eax, [esp+36]          // -> return address
+        push eax
+        push 0
+        push ecx
+        call DpaKillProbe
+        popfd
+        popad
+        jmp  dword ptr [g_dpaOrig0]
+    }
+}
+__declspec(naked) static void DpaSlot8Wrap() {
+    __asm {
+        pushad
+        pushfd
+        lea  eax, [esp+36]
+        push eax
+        push 8
+        push ecx
+        call DpaKillProbe
+        popfd
+        popad
+        jmp  dword ptr [g_dpaOrig8]
+    }
+}
+
 static void* BuildClassVtable(int slot, uint32_t ownHash, void* descriptor) {
     if (slot < 0 || slot >= 64) return nullptr;
     if (!g_descThunks) {
@@ -5677,6 +5732,12 @@ static void* BuildClassVtable(int slot, uint32_t ownHash, void* descriptor) {
     } else if (ownHash == 0x44E9940Bu) {                // DuelPackAddon
         g_duelPackAddonVtable   = static_cast<void*>(g_classVtables[slot]);
         g_classVtables[slot][4] = reinterpret_cast<void*>(&DuelPackAddonClone);
+        if (!g_dpaOrig0) {                  // DIAGNOSTIC: who destroys a DuelPackAddon (see DpaKillProbe)
+            g_dpaOrig0 = g_classVtables[slot][0];
+            g_dpaOrig8 = g_classVtables[slot][8];
+            g_classVtables[slot][0] = reinterpret_cast<void*>(&DpaSlot0Wrap);
+            g_classVtables[slot][8] = reinterpret_cast<void*>(&DpaSlot8Wrap);
+        }
         Log("[dlc]   installed DuelPackAddon::Clone in slot 4 (2800-byte clone; DuelPack's "
             "would have allocated 1836 and dropped the addon fields)");
     } else if (ownHash == 0xBC5F0E3Fu) {                // DLCBehaviorAddon
@@ -19164,8 +19225,10 @@ static void** __cdecl DwcClassVtable(uint32_t classHash) {
     return static_cast<void**>(LookupClassVtable(classHash));
 }
 
+static void __cdecl DwcBehaviorAddonEvent(void* addonObj, int slot);   // with DUEL PACK LIFECYCLE
+
 static DwcHost g_dwcHost = {
-    sizeof(DwcHost), DWC_ABI_VERSION, &CcLogV, &CcCfgHas, &DwcClassVtable
+    sizeof(DwcHost), DWC_ABI_VERSION, &CcLogV, &CcCfgHas, &DwcClassVtable, &DwcBehaviorAddonEvent
 };
 
 static void DwcEnsureLoaded() {
@@ -21726,6 +21789,18 @@ static int      g_duelDoneN = 0;
 static int      g_duelMiss[16];            // transient-failure log throttle, per addon
 static bool     g_duelGripeReset = false;  // set by ResetPerWorldState: re-arm the throttles
 static DWORD    g_duelPackReqAt[16] = {0}; // last re-request per addon (DlcSessionWorldReset clears)
+// THE ADDON'S OWN REFERENCE ON ITS PACK (2026-09-22).
+// A DLCBehaviorAddon's NewDuelPack slot is filled by a uid lookup (sub_513BC0), which does not count,
+// so the only counted owner of a DuelPackAddon was the actor we swapped it onto (the apply below
+// addrefs once per target). A New Game restarts the DLCWorld IN PLACE -- DLCWorldComponent slot 14
+// then 15, transition 11 into the same world, no bundle unload, no new world object -- and respawns
+// the Prince: his reference goes, the count reaches zero, the engine destroys the pack, and the
+// addon is left with `obj=00000000` ("not in the uid map yet -- waiting" forever). The Prince then
+// keeps the retail DuelPack: no QuickStepTime, and chargeclash's DuelPackAddon gate refuses every
+// charge, his and the enemy's. A deserialized reference slot holds a count of its own; this is it,
+// taken once per pack handle and given back only on a real world change (DlcSessionWorldReset).
+static uint32_t g_packHeld[16]    = {0};   // pack handle addon a holds a count on
+static uint32_t g_packHeldUid[16] = {0};
 static DWORD    g_lastWorldChange   = 0;   // when the world last changed; re-requests wait for it
 static int      g_unloadProbeCount  = 0;   // deferred-unload probe budget (DlcSessionWorldReset clears)
 
@@ -21734,6 +21809,84 @@ static void DuelMarkDone(uint32_t uid, uint32_t ent) {
     for (int k = 0; k < g_duelDoneN; ++k)
         if (g_duelDoneUid[k] == uid) { g_duelDoneEnt[k] = ent; return; }
     if (g_duelDoneN < 64) { g_duelDoneUid[g_duelDoneN] = uid; g_duelDoneEnt[g_duelDoneN] = ent; ++g_duelDoneN; }
+}
+
+// =================================================================================================
+// DUEL PACK LIFECYCLE -- apply on entry, unapply on exit, as X360's DLCBehaviorAddon slot 12 / 13.
+// X360 sub_826C0780 (vt[17], per target) saves the character's DuelPack reference in addon+72 before
+// assigning the addon's; sub_821D75E0 (slot 13) walks the applied list and vt[18] puts every original
+// back. DuelApplyTick only ever overwrote the slot and never restored it, so the addon's pack stayed in
+// the character's behaviour data when the character was torn down -- and PC rebuilds the actor
+// templates on an in-place world restart (New Game, DLCWorldComponent slot 14 -> 15), so the teardown
+// destroyed OUR pack with the old Prince ("NewDuelPack uid=b6d041ae not in the uid map yet" forever,
+// every charge refused). Now each apply is recorded, and dlcworldcomponent.dll forwards the addon's
+// lifecycle (host BehaviorAddonEvent):
+//     15 deactivate (in-place teardown) / 13 unapply (world unload, quit): restore every applied
+//        target's original pack while the character still exists, give back the reference we took on
+//        ours, and retire that entity so the tick does not re-apply to it before it is destroyed;
+//        13 also releases the addon's own pack reference (g_packHeld).
+//     12 apply (world load) / 14 activate (world start): re-arm; the tick applies as targets resolve.
+// DEVIATION: console applies synchronously at slot 12. PC's actor templates only arrive after the
+// world load (on-demand bundles), so the per-target apply stays tick-driven; slots 14/15 are nullsub
+// on console and are used here only because of that same PC rebuild.
+struct DuelApplied { uint8_t* addon; uint32_t uid; uint32_t ent; uint32_t slot; uint32_t oldRef; uint32_t newRef; };
+static DuelApplied g_duelApplied[64];
+static int         g_duelAppliedN = 0;
+struct DuelRetired { uint32_t uid; uint32_t ent; };
+static DuelRetired g_duelRetired[64];
+static int         g_duelRetiredN = 0;
+
+static void DuelRecordApplied(uint8_t* addon, uint32_t uid, uint32_t ent, uint32_t slot,
+                              uint32_t oldRef, uint32_t newRef) {
+    for (int i = 0; i < g_duelAppliedN; ++i)
+        if (g_duelApplied[i].slot == slot) {
+            // Re-applied over the same slot: keep the FIRST original (the retail pack), not our own.
+            if (g_duelApplied[i].newRef == oldRef) oldRef = g_duelApplied[i].oldRef;
+            g_duelApplied[i].addon = addon; g_duelApplied[i].uid = uid; g_duelApplied[i].ent = ent;
+            g_duelApplied[i].oldRef = oldRef; g_duelApplied[i].newRef = newRef;
+            return;
+        }
+    if (g_duelAppliedN < 64) {
+        DuelApplied& r = g_duelApplied[g_duelAppliedN++];
+        r.addon = addon; r.uid = uid; r.ent = ent; r.slot = slot; r.oldRef = oldRef; r.newRef = newRef;
+    }
+}
+
+// True while `ent` is a character we unapplied and that has not been destroyed yet.
+static bool DuelIsRetired(uint32_t uid, uint32_t ent) {
+    for (int i = 0; i < g_duelRetiredN; ++i)
+        if (g_duelRetired[i].uid == uid) {
+            if (g_duelRetired[i].ent == ent) return true;
+            g_duelRetired[i] = g_duelRetired[--g_duelRetiredN];   // a different entity now: the old one is gone
+            return false;
+        }
+    return false;
+}
+
+static bool DuelRestoreOne(uint32_t slot, uint32_t oldRef, uint32_t newRef) {
+    __try {
+        if (IsBadReadPtr(reinterpret_cast<void*>(slot), 4) || !oldRef ||
+            IsBadReadPtr(reinterpret_cast<void*>(oldRef), 16)) return false;
+        if (*reinterpret_cast<uint32_t*>(slot) != newRef) return false;
+        *reinterpret_cast<uint32_t*>(slot) = oldRef;                                    // their own pack back
+        InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(newRef + 4), -1);       // ours, given back
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+static void DuelUnapply(uint8_t* addon, const char* why) {
+    int restored = 0, left = 0;
+    for (int i = 0; i < g_duelAppliedN; ) {
+        DuelApplied r = g_duelApplied[i];
+        if (addon && r.addon != addon) { ++i; continue; }
+        const bool ok = DuelRestoreOne(r.slot, r.oldRef, r.newRef);
+        if (ok) ++restored; else ++left;
+        Log("[duel] %s: target %08x ent=%08x slot %08x %s", why, r.uid, r.ent, r.slot,
+            ok ? "original pack restored" : "no longer holds our pack -- left alone");
+        if (g_duelRetiredN < 64) { g_duelRetired[g_duelRetiredN].uid = r.uid; g_duelRetired[g_duelRetiredN].ent = r.ent; ++g_duelRetiredN; }
+        g_duelApplied[i] = g_duelApplied[--g_duelAppliedN];
+    }
+    if (restored || left) Log("[duel] %s: %d restored, %d left alone", why, restored, left);
 }
 
 // How often a target's pack was (re)applied this world session.
@@ -21745,6 +21898,36 @@ static int DuelCountApply(uint32_t uid) {
     if (g_duelApplyN < 64) { g_duelApplyUid[g_duelApplyN] = uid; g_duelApplyCnt[g_duelApplyN] = 1; ++g_duelApplyN; }
     return 1;
 }
+
+// DLCBehaviorAddon lifecycle from dlcworldcomponent.dll (see DUEL PACK LIFECYCLE).
+static void __cdecl DwcBehaviorAddonEvent(void* addonObj, int slot) {
+    uint8_t* addon = static_cast<uint8_t*>(addonObj);
+    int a = -1;
+    for (int i = 0; i < g_bhvAddonN; ++i) if (g_bhvAddons[i] == addon) { a = i; break; }
+    Log("[duel] DLCBehaviorAddon %p (#%d) slot %d (%s)", addon, a, slot,
+        slot == 12 ? "apply" : slot == 13 ? "unapply" : slot == 14 ? "activate" : "deactivate");
+    switch (slot) {
+    case 15:                                           // deactivate: in-place world teardown
+        DuelUnapply(addon, "addon deactivate (slot 15)");
+        break;
+    case 13:                                           // unapply: world unload / quit
+        DuelUnapply(addon, "addon unapply (slot 13)");
+        if (a >= 0 && a < 16 && g_packHeld[a]) {       // the addon's own pack reference
+            __try {
+                if (*reinterpret_cast<uint32_t*>(g_packHeld[a] + 12) == g_packHeldUid[a])
+                    InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(g_packHeld[a] + 4), -1);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+            g_packHeld[a] = 0;
+        }
+        break;
+    case 12: case 14:                                  // apply / activate: re-arm, the tick applies
+        g_duelDoneN = 0; g_duelApplyN = 0;
+        memset(g_duelMiss, 0, sizeof(g_duelMiss));
+        g_duelGripeReset = true;
+        break;
+    }
+}
+
 
 // Keep the addon objects that SURVIVED, drop only the ones that really died.
 //
@@ -21782,6 +21965,17 @@ static int CompactAddonList(void** list, int n, uint32_t classHash, const char* 
 
 static void DlcSessionWorldReset() {
     InterlockedExchange(&g_archiveSafe, 0);   // teardown started: no archive lookups from now on
+    for (int a = 0; a < 16; ++a) {            // the addons' own pack references (see g_packHeld)
+        const uint32_t h = g_packHeld[a];
+        g_packHeld[a] = 0;
+        if (!h || IsBadReadPtr(reinterpret_cast<void*>(h), 16)) continue;
+        __try {
+            if (*reinterpret_cast<uint32_t*>(h + 12) != g_packHeldUid[a]) continue;  // recycled handle
+            // Decrement only. Destroying through sub_50E2B0 here, mid-teardown, is not ours to do;
+            // if this was the last count the object is at worst left for the world unload.
+            InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(h + 4), -1);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     g_bhvAddonN = CompactAddonList(reinterpret_cast<void**>(g_bhvAddons), g_bhvAddonN,
                                    0xBC5F0E3Fu, "DLCBehaviorAddon");
     g_dlcGraphAddonN = CompactAddonList(g_dlcGraphAddons, g_dlcGraphAddonN,
@@ -21906,6 +22100,16 @@ static void DuelApplyTick() {
                     a, packSlot, rf[0], rf[3]);
         }
 
+        if (a < 16 && g_packHeld[a] != packSlot) {   // the addon slot's own count (see g_packHeld)
+            __try {
+                InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(packSlot + 4), 1);
+                g_packHeld[a] = packSlot;
+                g_packHeldUid[a] = rf[3];
+                Log("[duel] addon#%d: holding a reference on its pack %08x (obj=%08x uid=%08x) -- survives "
+                    "an in-place world restart", a, packSlot, rf[0], rf[3]);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
         uint32_t* tArr = *reinterpret_cast<uint32_t**>(o + 8);
         uint32_t  tN   = (*reinterpret_cast<uint32_t*>(o + 12)) & 0x3FFF;
         if (!tArr || !tN || tN > 16 || IsBadReadPtr(tArr, tN * 4)) continue;
@@ -21917,6 +22121,7 @@ static void DuelApplyTick() {
             __try { ent = reinterpret_cast<FindByUidFn>(0x00534F20)(reg, uid); }
             __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
             if (!ent) continue;                    // not streamed in yet -- retry next tick
+            if (DuelIsRetired(uid, reinterpret_cast<uint32_t>(ent))) continue;   // unapplied, dying
             // Checked EVERY tick against the slot itself, not against "applied once". Loading a save
             // resets the pack slot but can keep the same entity object -- the per-entity check left the
             // Prince on the retail pack after a load (1d270010, no QuickStepTime: every charge refused,
@@ -22010,6 +22215,7 @@ static void DuelApplyTick() {
                 InterlockedExchangeAdd(
                     reinterpret_cast<volatile LONG*>(newRef + 4), 1);   // addref the new ref
                 *reinterpret_cast<uint32_t*>(slot) = newRef;            // overwrite, no release
+                DuelRecordApplied(o, uid, reinterpret_cast<uint32_t>(ent), slot, oldRef, newRef);
                 if (DuelCountApply(uid) >= 50) {
                     DuelMarkDone(uid, reinterpret_cast<uint32_t>(ent));
                     Log("[duel] target %08x: pack applied 50 times this world session -- something keeps "
@@ -24349,8 +24555,180 @@ static void PatchC965C0DoubleFree() {
     PatchJmp(0x00C96900, &SubC965C0FailHook, 7, "sub_C965C0 failure path (clear channel+0x18 after freeing the buffer)");
 }
 
+// =================================================================================================
+// GoDuelData TEARDOWN GUARD (2026-09-22) -- quit crash.
+// Quitting crashed twice today with EIP in heap (0x70048012, 0x3D113F15). The dump's stack: sub_50E2B0
+// (refcount destroy) -> sub_846B20 -> sub_6556F0 -> sub_655A60 -> sub_654740 -> GoDuelData vt[8]
+// (sub_7DBF50) -> sub_51EE80 = element->vt[8]() on an element whose vtable is gone. GoDuelData vt[8]
+// releases the elements of its five per-difficulty lists (this+0xC8, stride 0x88, DArray at +0x44)
+// and of the list at this+0x64. One element was already freed -- almost certainly an object the
+// converted DLC data shares between two owners, destroyed by the first -- and the heap it pointed at
+// is not in the minidump, so it cannot be named from there. This is sub_7DBF50 instruction for
+// instruction, with one check before each release: the element's vt[8] must lie in a loaded image.
+// An element that fails is skipped and logged (GoDuelData, list, index, its first words) so the owner
+// can be found; everything valid is released exactly as before.
+static bool CodeInImage(uint32_t fn) {
+    if (!fn) return false;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (!VirtualQuery(reinterpret_cast<void*>(fn), &mbi, sizeof(mbi))) return false;
+    return mbi.Type == MEM_IMAGE && (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                                                    PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+}
+
+static void GddReleaseList(uint32_t gdd, uint32_t dar, int list) {
+    uint32_t data = 0, packed = 0;
+    if (!ChargeReadU32(dar, &data) || !ChargeReadU32(dar + 4, &packed) || !data) return;
+    const uint32_t n = packed & 0x3FFF;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t el = 0, vt = 0, fn = 0;
+        if (!ChargeReadU32(data + 4 * i, &el) || !el) continue;
+        if (!ChargeReadU32(el, &vt) || !vt || !ChargeReadU32(vt + 32, &fn) || !CodeInImage(fn)) {
+            uint32_t w1 = 0, w2 = 0, w3 = 0;
+            ChargeReadU32(el + 4, &w1); ChargeReadU32(el + 8, &w2); ChargeReadU32(el + 12, &w3);
+            Log("[quit] GoDuelData %08x list %d [%u/%u]: element %08x vt=%08x vt[8]=%08x is not live code "
+                "-- NOT released (words %08x %08x %08x)", gdd, list, i, n, el, vt, fn, w1, w2, w3);
+            continue;
+        }
+        __try { reinterpret_cast<void (__thiscall*)(uint32_t)>(fn)(el); }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            Log("[quit] GoDuelData %08x list %d [%u]: element %08x vt[8] FAULTED %08X", gdd, list, i, el,
+                GetExceptionCode());
+        }
+    }
+}
+
+// DIAGNOSTIC (2026-09-22), read-only: who shares a GoDuelData per-difficulty element. GoDuelData's
+// clone (sub_806860) copies each of its five 0x88-byte difficulty blocks with sub_7FFD30, which deep-
+// copies the block's list (+0x44) through element->vt[4](0, flags). The quit guard found an element
+// of such a list already freed, i.e. owned twice. This wraps sub_7FFD30 and logs, once per source
+// block, every element: pointer, class (vt[5] -> descriptor +32), vt[4], and what the clone returned.
+// A returned pointer equal to the source (or one seen before) is the shared owner.
+static const char* RtObjClass(uint32_t obj) {
+    uint32_t vt = 0, fn = 0;
+    if (!obj || !ChargeReadU32(obj, &vt) || !vt || !ChargeReadU32(vt + 20, &fn) || !fn) return "?";
+    __try {
+        const uint32_t desc = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(fn)(obj);
+        uint32_t name = 0;
+        if (desc && ChargeReadU32(desc + 32, &name) && name && !IsBadReadPtr(reinterpret_cast<void*>(name), 4))
+            return reinterpret_cast<const char*>(name);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return "?";
+}
+static uint8_t* g_gddBlkTramp = nullptr;                    // 53 55 56 57 8B 7C 24 14 + jmp 0x7FFD38
+static uint32_t g_gddBlkSeen[64];
+static int      g_gddBlkSeenN = 0;
+extern "C" void __stdcall GddBlockCloneProbe(uint32_t src, uint32_t dst) {
+    for (int i = 0; i < g_gddBlkSeenN; ++i) if (g_gddBlkSeen[i] == src) return;
+    if (g_gddBlkSeenN < 64) g_gddBlkSeen[g_gddBlkSeenN++] = src;
+    uint32_t sd = 0, sp = 0, dd = 0;
+    ChargeReadU32(src + 0x44, &sd); ChargeReadU32(src + 0x48, &sp); if (dst) ChargeReadU32(dst + 0x44, &dd);
+    const uint32_t n = sp & 0x3FFF;
+    if (!n) return;
+    for (uint32_t i = 0; i < n && i < 16; ++i) {
+        uint32_t se = 0, de = 0, vt = 0, f4 = 0;
+        ChargeReadU32(sd + 4 * i, &se); if (dd) ChargeReadU32(dd + 4 * i, &de);
+        if (se) { ChargeReadU32(se, &vt); if (vt) ChargeReadU32(vt + 16, &f4); }
+        Log("[gdd] block clone src %08x -> dst %08x [%u/%u]: element %08x \"%s\" vt=%08x vt[4]=%08x -> copy %08x%s",
+            src, dst, i, n, se, RtObjClass(se), vt, f4, de, (de && de == se) ? "   *** SHARED ***" : "");
+    }
+}
+__declspec(naked) void GddBlockCloneHook() {
+    __asm {
+        push ecx                    // src block
+        push dword ptr [esp+12]     // a3
+        push dword ptr [esp+12]     // a2
+        mov  eax, g_gddBlkTramp
+        call eax                    // the original, ecx still src; retn 8 -> eax = dst
+        pop  ecx
+        push eax
+        push eax                    // dst
+        push ecx                    // src
+        call GddBlockCloneProbe
+        pop  eax
+        ret  8
+    }
+}
+
+// Owned-list destroy pre-filter (2026-09-22, quit crash, second site). sub_8C0160 = __thiscall(DArray*
+// list, char keep) destroys every element it owns: `(**el)(el, 0)` then the allocator. GoDuelData's
+// destructor (sub_7FFA20) runs it on the same per-difficulty lists whose element was already freed, and
+// that is the 14:43 crash (EIP 0xD91540 = the dead element's stale vt[0], ecx = the element the vt[8]
+// guard had just skipped). Before the original runs, any element whose vt[0] is not live code is
+// logged and nulled in the list -- the original already skips null entries -- so a freed element is
+// not destroyed a second time. Everything else is untouched.
+static uintptr_t g_darResume = 0x008C0169;
+extern "C" void __stdcall OwnedListPrefilter(uint32_t list) {
+    uint32_t data = 0, packed = 0;
+    if (!ChargeReadU32(list, &data) || !ChargeReadU32(list + 4, &packed) || !data) return;
+    const uint32_t n = packed & 0x3FFF;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t el = 0, vt = 0, fn = 0;
+        if (!ChargeReadU32(data + 4 * i, &el) || !el) continue;
+        if (ChargeReadU32(el, &vt) && vt && ChargeReadU32(vt, &fn) && CodeInImage(fn)) continue;
+        Log("[quit] owned list %08x [%u/%u]: element %08x vt=%08x vt[0]=%08x is not live code -- dropped, "
+            "not destroyed again", list, i, n, el, vt, fn);
+        __try { *reinterpret_cast<uint32_t*>(data + 4 * i) = 0; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+}
+__declspec(naked) void OwnedListDestroyHook() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call OwnedListPrefilter
+        popfd
+        popad
+        push ecx                    // displaced: 51
+        mov  eax, [ecx+4]           // displaced: 8B 41 04
+        and  eax, 3FFFh             // displaced: 25 FF 3F 00 00
+        jmp  dword ptr [g_darResume]
+    }
+}
+
+extern "C" void __stdcall GoDuelDataUninit(uint32_t gdd) {
+    for (int b = 0; b < 5; ++b) GddReleaseList(gdd, gdd + 0xC8 + 0x88 * b + 0x44, b);   // 7DBF54..7DBFA2
+    GddReleaseList(gdd, gdd + 0x64, 5);                                                   // 7DBFA5..7DBFD0
+    // 7DBFDC: jmp nullsub_3 -- nothing to do.
+}
+
+__declspec(naked) void GoDuelDataUninitHook() {
+    __asm {
+        push ecx
+        call GoDuelDataUninit
+        ret
+    }
+}
+
 static void PatchBootProbes() {
     PatchC965C0DoubleFree();
+    {   // GoDuelData vt[8] guard (see above): verify sub_7DBF50's head before taking it over
+        static const uint8_t kGddHead[10] = { 0x51, 0x55, 0x56, 0x57, 0x8D, 0xB9, 0xC8, 0x00, 0x00, 0x00 };
+        if (memcmp(reinterpret_cast<void*>(0x007DBF50), kGddHead, 10) == 0)
+            PatchJmp(0x007DBF50, &GoDuelDataUninitHook, 10, "sub_7DBF50 (GoDuelData vt[8], quit guard)");
+        else
+            Log("[quit] sub_7DBF50: unexpected bytes -- GoDuelData guard not installed");
+    }
+    {   // owned-list destroy pre-filter (quit crash, second site)
+        static const uint8_t kDarHead[9] = { 0x51, 0x8B, 0x41, 0x04, 0x25, 0xFF, 0x3F, 0x00, 0x00 };
+        if (memcmp(reinterpret_cast<void*>(0x008C0160), kDarHead, 9) == 0)
+            PatchJmp(0x008C0160, &OwnedListDestroyHook, 9, "sub_8C0160 (owned-list destroy, dead-element filter)");
+        else
+            Log("[quit] sub_8C0160: unexpected bytes -- owned-list filter not installed");
+    }
+    {   // [gdd] block-clone probe (diagnostic)
+        static const uint8_t kBlkHead[8] = { 0x53, 0x55, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x14 };
+        if (memcmp(reinterpret_cast<void*>(0x007FFD30), kBlkHead, 8) == 0) {
+            g_gddBlkTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE,
+                                                               PAGE_EXECUTE_READWRITE));
+            if (g_gddBlkTramp) {
+                memcpy(g_gddBlkTramp, kBlkHead, 8);
+                g_gddBlkTramp[8] = 0xE9;
+                *reinterpret_cast<int32_t*>(g_gddBlkTramp + 9) =
+                    static_cast<int32_t>(0x007FFD38 - (reinterpret_cast<uintptr_t>(g_gddBlkTramp) + 13));
+                PatchJmp(0x007FFD30, &GddBlockCloneHook, 8, "sub_7FFD30 (GoDuelData block clone probe)");
+            }
+        }
+    }
     PatchJmp(ADDR_SUB_407150, &Sub407150Hook,      5, "sub_407150 (world load)");
     PatchJmp(0x00CB1330, &SubCB1330Hook, 6, "sub_CB1330 (DirectSound fill)");
     PatchJmp(0x00CB0B00, &SubCB0B00Hook, 7, "sub_CB0B00 (audio channel destructor)");

@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <stdarg.h>
 
-#define DWC_ABI_VERSION 1
+#define DWC_ABI_VERSION 2
 
 extern "C" {
 
@@ -29,6 +29,9 @@ struct DwcHost {
     bool     (*CfgHas)(const char* key);
     // The 64-slot vtable row dinput8 installed for a DLC class (by class typehash), or null.
     void**   (*ClassVtable)(uint32_t classHash);
+    // ABI 2: a DLCBehaviorAddon lifecycle slot fired (12 apply, 13 unapply, 14 activate, 15 deactivate).
+    // dinput8 owns the per-target duel-pack apply and pairs it with these, as X360's slot 12/13 do.
+    void     (*BehaviorAddonEvent)(void* addon, int slot);
 };
 
 __declspec(dllexport) bool DwcInit(const DwcHost* host);
