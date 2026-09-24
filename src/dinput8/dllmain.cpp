@@ -9795,9 +9795,8 @@ static uint8_t* AlertOurPage() {
 // The Elika button never arrives as an event at all: the menu input layer only raises ids for the
 // actions it binds (A 0x200, B 0x201, the arrows as VK codes 0x25/0x26/0x28 -- all seen in the log),
 // and Elika is not one of them, so neither hook below can ever see it. The engine's own per-device
-// button bytes do carry it: dinput8's pad probe logs it as Button3 / mask 0004, and those bytes are
-// live in the menus too. PadAnyJustPressed reads exactly that state (device+0x20 live,
-// device+0x10 previous), so it honours the keyboard binding for Elika as well -- E on this setup.
+// button bytes carry the pad's Y in the menus (device+0x20 live, device+0x10 previous); the keyboard's
+// Elika key only exists in the gameplay mapping, see PadGameplayMappingDown.
 static bool     PadAnyDown(int button);             // defined with the pad block, further down
 static uint32_t PadDeviceTable(uint32_t* countOut);
 static uint32_t PadDevice(uint32_t idx);
@@ -9807,12 +9806,38 @@ static bool  g_alertElikaDown   = false;   // our own edge: the engine's +0x10 p
 static DWORD g_alertPadDiagAt   = 0;
 static int   g_alertPadDiagLeft = 0;       // armed when the alert is shown
 
+// ---- keyboard: the Elika key through the gameplay mapping ------------------------------------
+// sub_530D00 is the pad update: previous := live, then for each button i
+//     live[i] = sub_504F20(mgr+0x0C, i, *(pad+0x58C), pad+0x580) >= 0.5      (mgr = *(F0E804+4))
+// where *(pad+0x58C) picks one of the key mappings in the table at mgr+0x14. While menus are up,
+// sub_AB9900 switches controller 0 to the menu mapping (sub_531130(0, sub_51F180(0)) = mgr+0xCC)
+// and back to the gameplay one (sub_51F180(1) = mgr+0xD0, what the controls apply sub_879260
+// installs) when they close. The menu mapping has the pad's Y on button 2 but no keyboard key for
+// it, so on keyboard the pad bytes never show Elika while our alert is up (the log: E held,
+// device 0 live=0000; mapping 2 -- the gameplay one -- reports E on button 2). So the button is also
+// evaluated through the gameplay mapping, the way sub_530D00 would in game: whatever key the player
+// bound to Elika.
+static const uintptr_t ADDR_PAD_EVAL = 0x00504F20;   // __thiscall(mgr+0x0C, button, mapId, ctx) -> float, retn 0Ch
+
+static bool PadGameplayMappingDown(int button) {
+    uint32_t root = *reinterpret_cast<uint32_t*>(0x00F0E804);   // ADDR_INPUT_ROOT, defined further down
+    if (!root || IsBadReadPtr(reinterpret_cast<void*>(root), 8)) return false;
+    uint32_t mgr = *reinterpret_cast<uint32_t*>(root + 4);
+    if (!mgr || IsBadReadPtr(reinterpret_cast<void*>(mgr), 0xD4)) return false;
+    const uint32_t mapId = *reinterpret_cast<uint32_t*>(mgr + 0xD0);        // sub_51F180(1)
+    if (mapId == 0xFFFFFFFFu) return false;
+    const uint32_t pad = PadDevice(*reinterpret_cast<uint8_t*>(mgr + 60));   // controller 0's pad (sub_531130)
+    if (!pad || IsBadReadPtr(reinterpret_cast<void*>(pad), 0x590)) return false;
+    typedef float (__thiscall *PadEvalFn)(uint32_t, uint32_t, uint32_t, uint32_t);
+    return reinterpret_cast<PadEvalFn>(ADDR_PAD_EVAL)(mgr + 0x0C, button, mapId, pad + 0x580) >= 0.5f;
+}
+
 // called from MenuStateProbe, i.e. once per menu tick while the alert is up
 static void AlertPadTick() {
     uint8_t* page = AlertOurPage();
     if (!page) { g_alertElikaDown = false; return; }
     bool down = false;
-    __try { down = PadAnyDown(PAD_BUTTON_ELIKA); }
+    __try { down = PadAnyDown(PAD_BUTTON_ELIKA) || PadGameplayMappingDown(PAD_BUTTON_ELIKA); }
     __except (EXCEPTION_EXECUTE_HANDLER) { down = false; }
 
     // Is the engine's button state live at all while a TCR alert is up? The pad probe only logs on
@@ -9874,8 +9899,17 @@ extern "C" char __fastcall AlertPageKeyDown(uint8_t* page, void* /*edx*/, void* 
         if (page && menus && !menus[128] && AlertDescriptorIsOurs(AlertTopDescriptor(page)))
             index = AlertIndexForInput(event);
     } __except (EXCEPTION_EXECUTE_HANDLER) { index = -1; }
-    if (index < 0)
+    if (index < 0) {
+        static int diag = 40;   // what the page sees while any alert is up
+        __try {
+            if (diag > 0 && AlertTopDescriptor(page)) {
+                --diag;
+                Log("[dlc] alert: page input %08X (top callback %08X)", AlertEventInput(event),
+                    *reinterpret_cast<uint32_t*>(AlertTopDescriptor(page) + 48));
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { }
         return reinterpret_cast<char (__thiscall*)(uint8_t*, void*, void*)>(ADDR_ALERT_PAGE_KEYDOWN)(page, root, event);
+    }
     Log("[dlc] alert: input %08X on the page -> %s", AlertEventInput(event), AlertIndexName(index));
     page[24] = 0;
     AlertPress(page, index);
@@ -9889,6 +9923,15 @@ extern "C" char __fastcall AlertListenerAccept(uint8_t* listener, void* /*edx*/,
         empty = page && !AlertTopDescriptor(page);
     } __except (EXCEPTION_EXECUTE_HANDLER) { empty = false; }
     if (empty) return 0;
+    // which button an accept lands on, for every alert (sub_AC0900 presses listener+16)
+    __try {
+        uint8_t* page = *reinterpret_cast<uint8_t**>(listener + 12);
+        uint8_t* top  = AlertTopDescriptor(page);
+        const uint8_t index = listener[16];
+        Log("[dlc] alert: accept on button %u -> code %d (callback %08X%s)", index,
+            top && index < 2 ? *reinterpret_cast<int32_t*>(top + 12 + 8 * index) : -1,
+            top ? *reinterpret_cast<uint32_t*>(top + 48) : 0, AlertDescriptorIsOurs(top) ? ", ours" : "");
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
     return reinterpret_cast<char (__thiscall*)(uint8_t*, void*)>(ADDR_ALERT_LISTENER_OK)(listener, arg);
 }
 
@@ -9909,6 +9952,89 @@ extern "C" char __fastcall AlertListenerBack(uint8_t* listener, void* /*edx*/, v
         return 0;
     }
     return reinterpret_cast<char (__thiscall*)(uint8_t*, void*)>(ADDR_ALERT_LISTENER_BACK)(listener, arg);
+}
+
+// ---- focus -----------------------------------------------------------------------------------
+// The GUI remembers each container's focused child per controller. The container is the
+// element's +0x34 (sub_C2E740); its records are 60-byte entries at +84..+88 (+0 controller,
+// +4 focused element): sub_C323D0 reads one, sub_C33B10 sets it, sub_C33F00 clears it. When a
+// page gains focus, sub_C41DD0 goes back to the remembered child before any default.
+// P_AlertTCR is one page shared by every TCR alert, so picking "Load game" (button 1) with the
+// mouse or the arrows left button 1 remembered -- and the in-game quit alert (sub_69C0A0 case 3,
+// callback sub_69BE60) has "No" there: jump pressed No, the alert closed, the pause menu came
+// back. After a New Game button 0 was remembered, which is "Yes". The console never moves focus
+// on its DLC alert (X presses button 1 directly). So whatever our alert leaves focused on its
+// buttons is cleared the way the Load Game page clears its own (sub_6EDD40: sub_C33F00(scope, 0)).
+static const uintptr_t ADDR_GUI_CLEAR_FOCUS = 0x00C33F00;   // __thiscall(scope, uint8 controller), retn 4
+static const int ALERT_FOCUS_MAX = 8;
+static uint8_t*  g_alertFocusScope = nullptr;
+static uint8_t*  g_alertFocusBtn[2] = { nullptr, nullptr };
+static uint8_t   g_alertFocusCtrl[ALERT_FOCUS_MAX];
+static uint32_t  g_alertFocusBefore[ALERT_FOCUS_MAX];
+static int       g_alertFocusN = 0;
+static bool      g_alertFocusPending = false;
+
+static void SnapshotAlertFocus(uint8_t* page) {
+    g_alertFocusScope = nullptr;
+    g_alertFocusN = 0;
+    g_alertFocusPending = false;
+    if (!page) return;
+    __try {
+        g_alertFocusBtn[0] = *reinterpret_cast<uint8_t**>(page + 40);
+        g_alertFocusBtn[1] = *reinterpret_cast<uint8_t**>(page + 44);
+        uint8_t* scope = *reinterpret_cast<uint8_t**>(page + 20);
+        if (!scope || IsBadReadPtr(scope, 92)) { Log("[dlc] alert focus: no page root (page+20=%p)", scope); return; }
+        uint8_t* it  = *reinterpret_cast<uint8_t**>(scope + 84);
+        uint8_t* end = *reinterpret_cast<uint8_t**>(scope + 88);
+        if ((it || end) && (!it || end < it || (end - it) % 60 || end - it > 60 * ALERT_FOCUS_MAX ||
+                            IsBadReadPtr(it, end - it))) {
+            Log("[dlc] alert focus: page root %p has no focus records (+84=%p +88=%p)", scope, it, end);
+            return;
+        }
+        for (; it && it < end && g_alertFocusN < ALERT_FOCUS_MAX; it += 60) {
+            g_alertFocusCtrl[g_alertFocusN]   = it[0];
+            g_alertFocusBefore[g_alertFocusN] = *reinterpret_cast<uint32_t*>(it + 4);
+            Log("[dlc] alert focus: before, controller %u -> %08X", it[0], g_alertFocusBefore[g_alertFocusN]);
+            ++g_alertFocusN;
+        }
+        g_alertFocusScope = scope;
+        Log("[dlc] alert focus: page root %p, buttons %p / %p (+34=%08X), %d record(s)", scope,
+            g_alertFocusBtn[0], g_alertFocusBtn[1],
+            g_alertFocusBtn[0] ? *reinterpret_cast<uint32_t*>(g_alertFocusBtn[0] + 0x34) : 0, g_alertFocusN);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_alertFocusScope = nullptr; Log("[dlc] alert focus: snapshot threw"); }
+}
+
+// called from MenuStateProbe: the alert is gone by then and no button is mid-dispatch
+static void AlertFocusTick() {
+    if (!g_alertFocusPending) return;
+    g_alertFocusPending = false;
+    uint8_t* scope = g_alertFocusScope;
+    g_alertFocusScope = nullptr;
+    if (!scope) return;
+    uint8_t clear[ALERT_FOCUS_MAX];
+    int n = 0;
+    __try {
+        uint8_t* it  = *reinterpret_cast<uint8_t**>(scope + 84);
+        uint8_t* end = *reinterpret_cast<uint8_t**>(scope + 88);
+        if (it && (end < it || (end - it) % 60 || IsBadReadPtr(it, end - it))) {
+            Log("[dlc] alert focus: page root %p records unreadable (+84=%p +88=%p)", scope, it, end);
+            return;
+        }
+        for (; it && it < end && n < ALERT_FOCUS_MAX; it += 60) {
+            const uint32_t now = *reinterpret_cast<uint32_t*>(it + 4);
+            bool same = false;
+            for (int i = 0; i < g_alertFocusN; ++i)
+                if (g_alertFocusCtrl[i] == it[0] && g_alertFocusBefore[i] == now) same = true;
+            const int btn = now == reinterpret_cast<uint32_t>(g_alertFocusBtn[0]) ? 0 :
+                            now == reinterpret_cast<uint32_t>(g_alertFocusBtn[1]) ? 1 : -1;
+            Log("[dlc] alert focus: after, controller %u -> %08X (button %d)%s", it[0], now, btn,
+                !now || same ? "" : " -- clearing (sub_C33F00)");
+            if (!now || same) continue;   // nothing remembered, or it was there before our alert
+            clear[n++] = it[0];
+        }
+        for (int i = 0; i < n; ++i)
+            reinterpret_cast<void (__thiscall*)(uint8_t*, uint8_t)>(ADDR_GUI_CLEAR_FOCUS)(scope, clear[i]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("[dlc] alert focus: clear threw"); }
 }
 
 // ---- glyphs ----------------------------------------------------------------------------------
@@ -9984,6 +10110,7 @@ static void RestoreAlertGlyphs() {
     } __except (EXCEPTION_EXECUTE_HANDLER) { }
     g_alertGlyphSaved = 0;
     g_alertPage = nullptr;
+    if (g_alertFocusScope) g_alertFocusPending = true;   // every dismissal path comes through here
 }
 
 static void AlertPatchSlot(uintptr_t at, uintptr_t expect, void* to, const char* what) {
@@ -10037,6 +10164,7 @@ extern "C" void __cdecl ShowEpilogueAlertFromRow(void* handler, void* list, void
         g_alertPage = AlertPageFromNode(HASH_ALERT_PAGE);   // the page the buttons live on
         g_alertInputDiag = 12;    // log any input id we do not already handle
         g_alertPadDiagLeft = 40;  // and whether the engine's button state is live while we are up
+        SnapshotAlertFocus(g_alertPage);
         ApplyAlertGlyphs();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[dlc] alert: FAULTED (%08X) -- falling back to the pre-alert behaviour",
@@ -10173,7 +10301,8 @@ extern "C" void __cdecl MenuStateProbe(void* state) {
         return;
     }
     AlertPadTick();                                  // Elika button -> Load game (no event is raised for it)
-    AlertExitTick(state);                            // alert answer -> menu exit animation -> choice
+    AlertFocusTick();                                // clear the alert page's remembered button
+    AlertExitTick(state);                           // alert answer -> menu exit animation -> choice
     LONG loadDue = g_loadAtTick;
     if (loadDue && static_cast<LONG>(GetTickCount()) - loadDue >= 0) {
         InterlockedExchange(&g_loadAtTick, 0);
