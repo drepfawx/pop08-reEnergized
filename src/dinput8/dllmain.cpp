@@ -7963,6 +7963,7 @@ static const uintptr_t ADDR_RELEASE_REF_5104A0 = 0x005104A0;  // __thiscall(refM
 static const uintptr_t ADDR_REF_MGR           = 0x00E483B0;
 static const uintptr_t ADDR_FIND_HANDLER      = 0x00AB99D0;   // __stdcall(classHash)
 static const uint32_t  HASH_LOADING_SCREEN    = 0xC0BA7B20u;  // PreGameLoadingScreenMenuHandler_m
+static const uint32_t  HASH_LOAD_GAME_SCREEN  = 0xA8963292u;  // the Load Game handler (sub_6C6110)
 static const uint32_t  WORLD_UID_POP0         = 0xBDF9C023u;
 static const uint32_t  WORLD_UID_DLC          = 0x60AE0000u;
 static const uint32_t  LOAD_SAVE_STATE_KEY    = 9;
@@ -8233,6 +8234,30 @@ static bool g_holdKeepLoadScreen = true;  // cfg DLC_NO_HOLD_LOADSCREEN clears i
 static uint32_t g_loadingHandler = 0;   // the handler ShowLoadingScreen adopted, for the hold diag
 static DWORD    g_pwtScreenLog   = 0;
 
+// A held save load (key 9) must leave the Load Game screen the way the engine's own key 8 exit does
+// (sub_6C6110: mgr+0x1B8 = Load Game handler, handler->vt[17]) BEFORE the loading screen is shown.
+// Otherwise the Load Game page stays on the page stack under P_Loading, and when the hold releases,
+// the engine's key 8 exit runs that hide anyway: sub_ABD780 -> sub_AB9760 pops pages until it has
+// popped the Load Game page -- P_Loading with it. The key 9 enter (sub_6DF7E0) then finds P_Loading
+// no longer on top (vt[18] sub_ABC420) and activates it again: its intro restarts, which is the
+// glow replaying after the black frame on Epilogue save loads. Hiding it here first leaves nothing
+// for the second hide to do (the pop clears page+76, which vt[19] sub_ABC4B0 checks), so P_Loading
+// stays on top and the key 9 enter's show sees it active.
+static void HideLoadGameScreen(uint8_t* mgr) {
+    typedef void* (__stdcall *FindHandlerFn)(uint32_t classHash);
+    typedef void  (__thiscall *HideFn)(void* self);
+    __try {
+        void* h = reinterpret_cast<FindHandlerFn>(ADDR_FIND_HANDLER)(HASH_LOAD_GAME_SCREEN);
+        if (!h || !mgr) return;
+        *reinterpret_cast<void**>(mgr + 0x1B8) = h;
+        void** vt = *reinterpret_cast<void***>(h);
+        reinterpret_cast<HideFn>(vt[17])(h);
+        Log("[world] Load Game screen hidden before the held load (sub_6C6110, %p)", h);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[world] hiding the Load Game screen FAULTED (%08X)", GetExceptionCode());
+    }
+}
+
 static void ShowLoadingScreen(uint8_t* mgr, bool adoptAsCurrent) {
     typedef void* (__stdcall *FindHandlerFn)(uint32_t classHash);
     typedef void  (__thiscall *ShowFn)(void* self, float t, int replace, int layer);
@@ -8377,6 +8402,267 @@ static void RestartBootMissionRoot(const char* why) {
 static bool g_leaveEpilogue = false;    // our mgr+477: the session being left is the Epilogue's
 static bool g_noQuitUnload  = false;    // DLC_NO_QUIT_UNLOAD
 
+// =================================================================================================
+// THE GLOBAL SCENE ENTITIES ACROSS A WORLD SWITCH (2026-09-25)
+// GameBootstrap (dword_F0E868, X360 dword_82E02FF4) holds, at +0x18, the unit of the global scene
+// entities (828d0377, DataPC_lod.forge: the act 2 Ormazd portal's trigger DE3_A2_SCE_SE_OrmazhdPortal
+// among its 128 entities). The loading exit (PC sub_6C6230, X360 sub_82643728) adds them to the current
+// world through sub_9876C0 (X360 sub_82407550), once: that function sets GameBootstrap+57 and does nothing
+// while it is set. PC never switched worlds at runtime, so four things the console does per switch were
+// missing, and after an Epilogue the base game's act 2 portal was never usable again:
+//   1. leaving the Epilogue clears +57 (X360 sub_82667B18 -> sub_823D3408) so the rebuilt POP0WORLD gets
+//      the entities again at the next loading exit -- nothing on PC ever cleared it;
+//   2. the loading exit only adds them when the current world IS POP0WORLD (sub_82643728);
+//   3. the add first detaches each entity's components from what they were linked to in the old world
+//      (sub_82407550 -> sub_821F0E90(c, el, 0)) -- the portal's Scene kept a link to a torn-down runtime
+//      object and was never re-activated (Scene+0xA8, slot 35 sub_8A4200; its update, slot 25 sub_8E3F40,
+//      is gated on it), so its scene never reached PortalTeleportToDivisionClip;
+//   4. the unit does not survive the switch: the console re-requests it right after (key 0x14 update
+//      sub_826734A0 -> sub_82444330, "load it if it is not resolved"). On PC it stayed resident and its
+//      objects kept references into the old world, so it is released (sub_9BFA40 = sub_8244EDC0) when we go
+//      back to POP0WORLD and the next loading enter (sub_6D9C10 -> sub_9BA100) loads it fresh. Safe there:
+//      its entities are in no world (never added to DLCWorld, not yet re-added to the rebuilt POP0WORLD).
+// cfg DLC_NO_COMPONENT_DETACH / DLC_NO_GLOBAL_UNIT_RELOAD switch 3 / 4 off.
+static const uintptr_t ADDR_GAME_BOOTSTRAP      = 0x00F0E868;
+static const uintptr_t ADDR_ADD_GLOBAL_ENTITIES = 0x009876C0;   // __thiscall(bootstrap)
+static const uintptr_t ADDR_LOADEXIT_ADD_JMP    = 0x006C62A5;   // sub_6C6230: jmp sub_9876C0
+static const uintptr_t ADDR_RELEASE_GLOBAL_UNIT = 0x009BFA40;   // __thiscall(bootstrap)
+static bool g_noComponentDetach = false;
+static bool g_noUnitReload      = false;
+
+static void RearmGlobalSceneEntities(const char* why) {
+    __try {
+        uint8_t* gb = *reinterpret_cast<uint8_t**>(ADDR_GAME_BOOTSTRAP);
+        if (!gb) return;
+        Log("[world] %s: GameBootstrap+57 %u -> 0 (X360 sub_823D3408)", why, gb[57]);
+        gb[57] = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[world] %s: clearing GameBootstrap+57 FAULTED", why);
+    }
+}
+
+static void ReleaseGlobalSceneUnit(const char* why) {
+    if (g_noUnitReload) return;
+    __try {
+        uint8_t* gb = *reinterpret_cast<uint8_t**>(ADDR_GAME_BOOTSTRAP);
+        uint32_t* h = gb ? *reinterpret_cast<uint32_t**>(gb + 0x18) : nullptr;
+        if (!h) return;
+        Log("[world] %s: releasing the global scene unit %08x (%s) -- the next loading enter loads it fresh "
+            "(sub_9BFA40 = X360 sub_8244EDC0)", why, h[3], (h[2] & 0x10000000u) ? "resolved" : "unresolved");
+        reinterpret_cast<void (__thiscall*)(void*)>(ADDR_RELEASE_GLOBAL_UNIT)(gb);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[world] %s: releasing the global scene unit FAULTED (%08X)", why, GetExceptionCode());
+    }
+}
+
+// sub_821F0E90(c, &el, 0) for every element of c+16: c->vt[13](c), then sub_8267DC38 (find by value, move
+// the last element into its slot, shrink) and drop the list's reference. On PC a list holds it on the
+// handle's +8 counter (sub_45EF20; the console uses +4) and drops it through sub_5104A0. After a world
+// teardown the linked object is gone and the handle already reads count 0 / no flags -- nothing to drop.
+static int DetachOneComponent(uint32_t c) {
+    int n = 0;
+    __try {
+        uint32_t* list = reinterpret_cast<uint32_t*>(c + 16);   // {array, packed count}
+        for (uint32_t i = 0; list[0] && i < (list[1] & 0x3FFF); ++i) {
+            uint32_t* el = reinterpret_cast<uint32_t*>(reinterpret_cast<uint32_t*>(list[0])[i]);
+            void** vt = *reinterpret_cast<void***>(c);
+            reinterpret_cast<void (__thiscall*)(uint32_t)>(vt[13])(c);
+            uint32_t* a = reinterpret_cast<uint32_t*>(list[0]);
+            const uint32_t cnt = list[1] & 0x3FFF;
+            for (uint32_t j = 0; j < cnt; ++j) {
+                if (a[j] != reinterpret_cast<uint32_t>(el)) continue;
+                a[j] = a[cnt - 1];
+                list[1] = (list[1] & ~0x3FFFu) | (cnt - 1);
+                if (el && (el[2] & 0x00FFFFFF) != 0 &&
+                    (InterlockedDecrement(reinterpret_cast<LONG*>(el + 2)) & 0xE0FFFFFF) == 0)
+                    reinterpret_cast<void (__thiscall*)(void*, uint32_t*)>(ADDR_RELEASE_REF_5104A0)(
+                        reinterpret_cast<void*>(ADDR_REF_MGR), el);
+                ++n;
+                break;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[world] detach: component %08x FAULTED -- left as is", c);
+    }
+    return n;
+}
+
+static void DetachGlobalEntityComponents(void* bootstrap) {
+    __try {
+        uint8_t* gb = static_cast<uint8_t*>(bootstrap);
+        if (!gb || gb[57]) return;                                   // sub_9876C0 is not going to add them
+        uint32_t* h = *reinterpret_cast<uint32_t**>(gb + 0x18);
+        if (!h || !(h[2] & 0x10000000u) || !h[0]) return;
+        const uint32_t unit = h[0];
+        const uint32_t arr  = *reinterpret_cast<uint32_t*>(unit + 8);
+        const uint32_t n    = *reinterpret_cast<uint32_t*>(unit + 12);
+        const uint8_t* cls  = reinterpret_cast<const uint8_t*>(reinterpret_cast<uint32_t (__cdecl*)()>(0x008405B0)());
+        int ents = 0, links = 0;
+        for (uint32_t i = 0; arr && i < n; ++i) {
+            uint32_t* eh = *reinterpret_cast<uint32_t**>(arr + 4 * i);
+            if (!eh || !(eh[2] & 0x10000000u) || !eh[0]) continue;
+            const uint32_t ent = eh[0];
+            void** vt = *reinterpret_cast<void***>(ent);             // sub_9876C0's own class check
+            const uint8_t* d = reinterpret_cast<const uint8_t*>(reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(vt[5])(ent));
+            if (*reinterpret_cast<const uint16_t*>(d + 0x64) < *reinterpret_cast<const uint16_t*>(cls + 0x64) ||
+                *reinterpret_cast<const uint16_t*>(d + 0x66) > *reinterpret_cast<const uint16_t*>(cls + 0x66)) continue;
+            const uint32_t comps = *reinterpret_cast<uint32_t*>(ent + 128);
+            const uint32_t cn    = *reinterpret_cast<uint32_t*>(ent + 132) & 0x3FFF;
+            int k = 0;
+            for (uint32_t ci = 0; comps && ci < cn; ++ci) {
+                const uint32_t c = *reinterpret_cast<uint32_t*>(comps + 4 * ci);
+                if (c) k += DetachOneComponent(c);
+            }
+            if (k) { ++ents; links += k; }
+        }
+        if (links)
+            Log("[world] loading exit: detached %d stale component link(s) on %d global entities "
+                "(X360 sub_82407550 -> sub_821F0E90)", links, ents);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[world] loading exit: detaching the global entities' components FAULTED (%08X)", GetExceptionCode());
+    }
+}
+
+// Reached by sub_6C6230's tail jump (ecx = GameBootstrap, return address = sub_6C6230's caller).
+extern "C" void __fastcall LoadExitAddGlobalEntities(void* bootstrap) {
+    if (CurrentWorldUid() != WORLD_UID_POP0) return;                 // X360 sub_82643728
+    if (!g_noComponentDetach) DetachGlobalEntityComponents(bootstrap);
+    reinterpret_cast<void (__thiscall*)(void*)>(ADDR_ADD_GLOBAL_ENTITIES)(bootstrap);
+}
+
+static void PatchLoadExitGlobalEntities() {
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_LOADEXIT_ADD_JMP);
+    int32_t rel = 0;
+    memcpy(&rel, p + 1, 4);
+    if (p[0] != 0xE9 || ADDR_LOADEXIT_ADD_JMP + 5 + rel != ADDR_ADD_GLOBAL_ENTITIES) {
+        Log("[world] loading exit: 0x%08X is not `jmp sub_9876C0` -- global entities NOT handled", ADDR_LOADEXIT_ADD_JMP);
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    const int32_t nrel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&LoadExitAddGlobalEntities) -
+                                              (ADDR_LOADEXIT_ADD_JMP + 5));
+    memcpy(p + 1, &nrel, 4);
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    Log("[world] loading exit: global scene entities handled per world (X360 sub_82643728 / sub_82407550)");
+}
+
+// =================================================================================================
+// THE DISTORTION PASS'S CACHED TEXTURE ENTRY (2026-09-25)
+// sub_4BF210 (X360 sub_828EA8F8) renders its pre-pass with its parameter block BEFORE it refreshes this+100
+// (the DistortionMap's entry in the texture cache dword_F2FCC8, sub_4B0FE0 at 0x4BF598), so the pre-pass
+// binds whatever +100 held the last time the pass ran. The console stores the texture's own address there,
+// harmless when stale; PC stores a pointer to a heap-allocated 32-byte cache entry that sub_4977E0
+// dereferences (entry -> wrapper -> D3D texture). When that texture is unloaded in between -- an Epilogue
+// session unloads the base world's (measured: freed at frame 2014 in DLCWorld, used at frame 3586 by the
+// first pre-pass after the next portal teleport) -- the entry is freed, its memory reused, and SetTexture
+// crashes. So when the cache frees entries (sub_4A71B0 per texture id -- except external sources, src -1,
+// whose entries it does not free -- and sub_4A7280, the whole cache) and one of them is the pass's +100,
+// it is cleared first: sub_4977E0 binds no texture for a null entry and the pass refreshes +100 right after.
+static const uintptr_t ADDR_DISTORTION_PASS = 0x004BF210;   // sub esp,1Ch / push ebp / push esi
+static const uintptr_t ADDR_TEXCACHE_REMOVE = 0x004A71B0;   // sub esp,8 / push ebp / push edi
+static const uintptr_t ADDR_TEXCACHE_FLUSH  = 0x004A7280;   // sub esp,0Ch / push ebp / mov ebp,ecx
+static const uint32_t  TEXCACHE             = 0x00F2FCC8;
+static uintptr_t g_retDistortionPass = ADDR_DISTORTION_PASS + 5;
+static uintptr_t g_retTexcacheRemove = ADDR_TEXCACHE_REMOVE + 5;
+static uintptr_t g_retTexcacheFlush  = ADDR_TEXCACHE_FLUSH + 6;
+static volatile uint32_t g_distortionPass = 0;               // sub_4BF210's this
+
+static void ClearDistortionEntry(uint32_t entry, const char* why) {
+    const uint32_t dp = g_distortionPass;
+    if (!dp || !entry) return;
+    uint32_t* slot = reinterpret_cast<uint32_t*>(dp + 100);
+    if (*slot != entry) return;
+    *slot = 0;
+    Log("[world] %s frees texture-cache entry %08x -- cleared from the distortion pass", why, entry);
+}
+
+extern "C" void __cdecl OnTexcacheRemove(uint32_t cache, uint32_t id) {
+    __try {
+        if (cache != TEXCACHE || !g_distortionPass) return;
+        const uint32_t* C = reinterpret_cast<const uint32_t*>(cache);
+        if (!id || id - 1 >= C[8]) return;                                     // sub_4A71B0's own bound
+        if (reinterpret_cast<const uint32_t*>(C[7])[id - 1] == 0xFFFFFFFFu) return;   // not freed
+        for (int k = 0; k < 4; ++k)
+            ClearDistortionEntry(reinterpret_cast<const uint32_t*>(C[10 + 3 * k])[id - 1], "texture cache remove");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+extern "C" void __cdecl OnTexcacheFlush(uint32_t cache) {
+    __try {
+        const uint32_t dp = g_distortionPass;
+        if (cache == TEXCACHE && dp) ClearDistortionEntry(*reinterpret_cast<uint32_t*>(dp + 100), "texture cache flush");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) void DistortionPassHook() {
+    __asm {
+        mov  g_distortionPass, ecx
+        sub  esp, 1Ch
+        push ebp
+        push esi
+        jmp  [g_retDistortionPass]
+    }
+}
+
+__declspec(naked) void TexcacheRemoveHook() {
+    __asm {
+        pushad
+        pushfd
+        push dword ptr [esp+28h]          // id (pushad 32 + pushfd 4, return address, arg_0)
+        push ecx                          // the cache
+        call OnTexcacheRemove
+        add  esp, 8
+        popfd
+        popad
+        sub  esp, 8
+        push ebp
+        push edi
+        jmp  [g_retTexcacheRemove]
+    }
+}
+
+__declspec(naked) void TexcacheFlushHook() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call OnTexcacheFlush
+        add  esp, 4
+        popfd
+        popad
+        sub  esp, 0Ch
+        push ebp
+        mov  ebp, ecx
+        jmp  [g_retTexcacheFlush]
+    }
+}
+
+static bool PatchEntryJump(uintptr_t at, const uint8_t* pro, int len, void* hook, const char* what) {
+    uint8_t* p = reinterpret_cast<uint8_t*>(at);
+    if (memcmp(p, pro, len) != 0) { Log("[world] %s: unexpected bytes at 0x%08X -- NOT installed", what, at); return false; }
+    DWORD old;
+    if (!VirtualProtect(p, len, PAGE_EXECUTE_READWRITE, &old)) return false;
+    p[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(p + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(hook) - (at + 5));
+    for (int i = 5; i < len; ++i) p[i] = 0x90;
+    VirtualProtect(p, len, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, len);
+    return true;
+}
+
+static void PatchDistortionEntryGuard() {
+    static const uint8_t kPass[5]   = { 0x83, 0xEC, 0x1C, 0x55, 0x56 };
+    static const uint8_t kRemove[5] = { 0x83, 0xEC, 0x08, 0x55, 0x57 };
+    static const uint8_t kFlush[6]  = { 0x83, 0xEC, 0x0C, 0x55, 0x8B, 0xE9 };
+    // the two cache hooks first: without them the pass hook would only record a pointer
+    if (!PatchEntryJump(ADDR_TEXCACHE_REMOVE, kRemove, 5, &TexcacheRemoveHook, "distortion guard (sub_4A71B0)")) return;
+    if (!PatchEntryJump(ADDR_TEXCACHE_FLUSH, kFlush, 6, &TexcacheFlushHook, "distortion guard (sub_4A7280)")) return;
+    if (!PatchEntryJump(ADDR_DISTORTION_PASS, kPass, 5, &DistortionPassHook, "distortion guard (sub_4BF210)")) return;
+    Log("[world] distortion guard installed: the pass's cached texture-cache entry is cleared when the cache frees it");
+}
+
 static bool LeaveEpilogueGate(void* sm, uint32_t key) {
     const uint32_t want = WORLD_UID_POP0;
     if (g_pwt.active && g_pwt.leaving && g_pwt.key == key) {
@@ -8385,6 +8671,7 @@ static bool LeaveEpilogueGate(void* sm, uint32_t key) {
             GetTickCount() - g_pwt.since, key);
         g_pwt.active = false; g_pwt.leaving = false;
         g_leaveEpilogue = false;
+        ReleaseGlobalSceneUnit("key 0x17");
         RestartBootMissionRoot("key 0x17");
         return true;
     }
@@ -8406,6 +8693,7 @@ static bool LeaveEpilogueGate(void* sm, uint32_t key) {
     __try { UnmarkDlcWorldElement(); } __except (EXCEPTION_EXECUTE_HANDLER) { }
     ReleaseDlcRuleBooks();
     ReleaseDlcModels();
+    RearmGlobalSceneEntities("key 0x17");
     if (g_switchLoadFirst || cur == 0) {
         g_pwt.phase = 1;
         RaiseBootRefMode();
@@ -8520,8 +8808,16 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
     // bracketing the 610 ms in the log). Adopting immediately makes our early loading screen the one
     // that draws, and the engine simply re-activates the same handler at the end.
     // cfg opt-out: DLC_NO_EARLY_LOADSCREEN restores the old New-Game-only behaviour.
-    ShowLoadingScreen(g_pregameMgr, g_earlyLoadScreen || key == NEW_GAME_STATE_KEY);
+    // A save load now does what the engine does in one frame: key 8 exit, then key 9 enter's
+    // adopt + show. Without the adoption the manager drew the Load Game handler for a frame (black).
+    if (key == LOAD_SAVE_STATE_KEY) HideLoadGameScreen(g_pregameMgr);
+    ShowLoadingScreen(g_pregameMgr, g_earlyLoadScreen || key == NEW_GAME_STATE_KEY ||
+                                    key == LOAD_SAVE_STATE_KEY);
     if (want != WORLD_UID_DLC) { ReleaseDlcRuleBooks(); ReleaseDlcModels(); }   // let them go with DLCWorld
+    if (want == WORLD_UID_POP0) {
+        RearmGlobalSceneEntities("switch to POP0WORLD");
+        if (cur == WORLD_UID_DLC) ReleaseGlobalSceneUnit("switch DLCWorld -> POP0WORLD");
+    }
     if (g_switchLoadFirst || cur == 0) {
         g_pwt.phase = 1;
         if (want == WORLD_UID_DLC) HoldDlcRuleBooks();
@@ -29455,6 +29751,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             Log("[dlc] DLC_NO_FIELD_SEED set: DLC objects keep zeroed reference/embedded fields (old behaviour)");
         }
         PatchPageShowGate();
+        g_noComponentDetach = disabled("DLC_NO_COMPONENT_DETACH");
+        g_noUnitReload      = disabled("DLC_NO_GLOBAL_UNIT_RELOAD");
+        PatchLoadExitGlobalEntities();
+        PatchDistortionEntryGuard();
         if (disabled("DLC_SUPPRESS_HUD_IN_HOLD")) {
             g_suppressHudInHold = true;
             Log("[world] DLC_SUPPRESS_HUD_IN_HOLD set: mid-hold P_HUD activations will be suppressed");
