@@ -207,16 +207,27 @@ static void Log(const char* fmt, ...) {
 //          X360 sub_8277C3F0 case 0x3B:  slot136(ctrl, &p, 1.25*radius(B), sub_826EB7E8(FM))
 //          PC   sub_733CF0  case 59:     vt[0x1FC](ctrl, &p, sub_7DEF80(FM) + 1.25*radius(B), 0)
 //      sub_826EB7E8 and sub_7DEF80 are the same lookup -- a per-ComplexAttackType extra spacing
-//      from the fight manager's table. Console hands it to its solver (sub_826EDED8) as a separate
-//      argument that only affects probe 0, and with the flag clear the probe loop starts at 2, so on
-//      console the extra is NEVER applied here: the clearance is max(1.25*radius, own radius). PC's
-//      solver (sub_7E08F0) has no separate argument and PC folds the extra into the clearance of
-//      every probe. The clash type's extra is large, so any wall beside or behind the Prince shoved
-//      him several units along that wall's normal -- the "shot towards him" and the pass-through
-//      on enemy-initiated clashes (log: 5.37 units along pure world Y, caller 0x733F45).
-//      The fix replaces the `call sub_7DEF80` at 0x733EFF with `fldz`, so PC computes
-//      0 + 1.25*radius -- console's clearance -- and everything else in both functions is untouched.
-//      This is PC retail code, so it applies to every complex attack, which is also what console does.
+//      from the fight manager's table -- except that console's also writes a flag, set when the
+//      type is 6 (the clash), which is the solver's last argument (r7 at 0x8277C7EC). Console's solver
+//      (sub_826EDED8) then runs:
+//          clr = max(1.25*radius, own radius); probes = flag ? 0..7 : 2..6
+//          each probe:  slot within clr  -> push out along the slot normal to clr     (= PC sub_7E08F0)
+//          probe 0 only (so flag set):  slot 0 within 1.25*radius + extra
+//                                       -> push along (pos - hit) until |pos - hit| = 1.25r + extra
+//      Slot 0 is straight ahead of the Prince -- the way the clash travels -- so on console a wall
+//      closer than 1.25r + extra in front of him moves him back before the Warrior is snapped onto
+//      him, and the pair's animation has room. PC kept the flag argument on its solver but always
+//      passes 0, has no probe-0 extension, and instead folds the extra into every probe's
+//      clearance, which shoved the Prince several units along any SIDE wall (log: 5.37 units along
+//      pure world Y, caller 0x733F45) and never looked ahead.
+//      2026-09-25: the first version of this fix only dropped the fold (`fldz`), on the reading that
+//      console's flag is always clear. It is not: it is an out-parameter of sub_826EB7E8. The fix is
+//      now console's whole path: the `call sub_7DEF80` at 0x733EFF goes to Case59Spacing (the extra and
+//      the flag, returning 0 so PC's fadd leaves 1.25*radius), and the vt[0x1FC] load at 0x733F10
+//      becomes `mov edx, Case59Solve`, a port of sub_826EDED8 built on PC's own slot probe sub_7D7D00
+//      and radius sub_7D54D0 (it hands off to the object's real slot if that is not sub_7E08F0).
+//      PC retail code, so it applies to every complex attack; only type 6 behaves differently from
+//      the fldz version, as on console.
 //
 // [D9] COMPLEX-ATTACK ENTER: RESTART THE NEW ACTION AT t=0 BEFORE THE SNAP -- restored.  Always on;
 //      cfg `cc_keep_pc_ca_enter` restores PC's.
@@ -277,6 +288,11 @@ static void Log(const char* fmt, ...) {
 //      Prince's duel with duel+828 null and crashed there (c0000005 at PrinceOfPersia_Launcher+0x3EA952).
 //      The fix puts console's test back: at 0x7EA933, a null duel+828 goes to loc_7EAA03, console's
 //      non-player branch, and everything else runs as before.
+//
+// [D13] THE CLASH CAMERA'S CUT, IN THE SAME FRAME.  Always on; cfg `cc_keep_late_clash_cut` restores
+//      PC's timing. PC's camera manager runs before the fight update, so the clash start shot's cut
+//      landed one frame after the snap/spacing teleport and that frame was drawn from the old camera.
+//      The transition is updated once as soon as the rule starts it. Full notes at CamSwitchPost.
 //
 // Nothing else.
 
@@ -1458,8 +1474,10 @@ extern "C" void __stdcall SetPosProbe(uint32_t ent, const float* pos, uint32_t r
     uint32_t ret2 = 0;
     if (ebp && !IsBadReadPtr(reinterpret_cast<void*>(ebp + 4), 4)) RdU32(ebp + 4, &ret2);
     const float dx = want[0] - cur[0], dy = want[1] - cur[1], dz = want[2] - cur[2];
-    Log("[cc] SETPOS t=+%3llums %s %08x: (%.2f %.2f %.2f) -> (%.2f %.2f %.2f)  moved %.2f  caller=%08x <- %08x",
-        now - g_spT0, ent == g_spAtt ? "attacker" : "defender", ent, cur[0], cur[1], cur[2],
+    uint64_t clk = 0;
+    __try { clk = *reinterpret_cast<volatile uint64_t*>(0x00F33318); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    Log("[cc] SETPOS t=+%3llums clk=%llu %s %08x: (%.2f %.2f %.2f) -> (%.2f %.2f %.2f)  moved %.2f  caller=%08x <- %08x",
+        now - g_spT0, clk, ent == g_spAtt ? "attacker" : "defender", ent, cur[0], cur[1], cur[2],
         want[0], want[1], want[2], sqrtf(dx * dx + dy * dy + dz * dz), ret, ret2);
 }
 
@@ -1776,6 +1794,187 @@ static void InstallGoalEventProbe() {
     Log("[cc] GOALEVT probe installed on sub_8290A0 (read-only, 15 s after each clash)");
 }
 
+// DIAGNOSTIC (2026-09-25), read-only: every camera switch, sub_A4C970(camera, force) (cdecl) -- the
+// sink CameraExecution (vt slot 13, sub_A4E6E0) activates its holder's camera through. Logged for 2 s
+// after each clash with the game clock, which SETPOS also prints: equal clocks = the same frame, so
+// the instant-clash "teleport back" can be placed before, on or after the clash camera's cut.
+static const uintptr_t ADDR_CAM_SWITCH = 0x00A4C970;        // 56 B9 14 55 F4 00 -> 6 displaced
+static uintptr_t g_camSwResume = ADDR_CAM_SWITCH + 6;
+static uint64_t  g_camSwUntil = 0;
+static int       g_camSwLogged = 0;
+
+// The object's uid, through the registry slot its +4 indexes (sub_5137B0 / sub_513680: manager
+// dword_E483B0, page table at +112, 16-byte slots {obj, ?, flags, uid}).
+static uint32_t ObjUid(uint32_t obj) {
+    __try {
+        uint32_t packed = 0, pages = 0, page = 0, uid = 0;
+        if (!obj || !RdU32(obj + 4, &packed)) return 0;
+        const uint32_t idx = (packed & 0xE3FFFFFFu) - 1;
+        if (idx == 0xFFFFFFFFu || !RdU32(0x00E483B0 + 112, &pages) || !pages) return 0;
+        if (!RdU32(pages + 12 * (idx >> 14), &page) || !page) return 0;
+        return RdU32(page + 16 * (idx & 0x3FFF) + 12, &uid) ? uid : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+static uint32_t g_camSwLastCam = 0, g_camSwLastCur = 0;
+// Heuristic call chain: stack dwords inside the game's .text that follow a call instruction.
+static int StackChain(uint32_t esp, uint32_t* out, int max) {
+    int n = 0;
+    __try {
+        for (int i = 0; i < 160 && n < max; ++i) {
+            const uint32_t v = *reinterpret_cast<const uint32_t*>(esp + 4 * i);
+            if (v < 0x00401000 || v > 0x00B10000) continue;
+            const uint8_t* c = reinterpret_cast<const uint8_t*>(v);
+            if (c[-5] == 0xE8 || (c[-2] == 0xFF && (c[-1] & 0x38) == 0x10) || (c[-3] == 0xFF && (c[-2] & 0x38) == 0x10) ||
+                (c[-6] == 0xFF && (c[-5] & 0x38) == 0x10))
+                out[n++] = v;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return n;
+}
+
+extern "C" void __stdcall CamSwitchProbe(uint32_t cam, uint32_t force, uint32_t ret, uint32_t esp) {
+    if (!g_camSwUntil || GetTickCount64() > g_camSwUntil || g_camSwLogged >= 90) return;
+    uint64_t clk = 0;
+    uint32_t mgr = 0, ref = 0, cur = 0, fl = 0;
+    __try {
+        clk = *reinterpret_cast<volatile uint64_t*>(0x00F33318);
+        RdU32(0x00F38298, &mgr);
+        if (mgr && RdU32(mgr + 76, &ref) && ref && RdU32(ref + 8, &fl) && (fl & 0x10000000u)) RdU32(ref, &cur);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    const uint32_t camUid = ObjUid(cam), curUid = ObjUid(cur);
+    const bool early = GetTickCount64() - g_spT0 < 200;                 // unfolded while the thrash runs
+    if (!early && camUid == g_camSwLastCam && curUid == g_camSwLastCur) return;   // the same request again
+    g_camSwLastCam = camUid; g_camSwLastCur = curUid;
+    ++g_camSwLogged;
+    uint32_t ch[10] = {0};
+    const int nch = StackChain(esp, ch, 10);
+    char chain[160] = ""; int len = 0;
+    for (int i = 0; i < nch && len < 140; ++i) len += _snprintf_s(chain + len, sizeof chain - len, _TRUNCATE, " %06x", ch[i]);
+    Log("[cc] CAMSWITCH t=+%4llums clk=%llu -> camera uid %08x%s force=%u | current uid %08x%s caller=%08x chain:%s",
+        GetTickCount64() - g_spT0, clk, camUid,
+        (camUid == 0xd2420507u || camUid == 0xd2420508u) ? " (CLASH INST cam)" : "", force & 0xFF, curUid,
+        (curUid == 0xd2420507u || curUid == 0xd2420508u) ? " (CLASH INST cam)" : "", ret, chain);
+}
+
+// [D13] THE CLASH CAMERA'S CUT, FINISHED IN THE FRAME IT IS ASKED FOR.  Always on;
+//      cfg `cc_keep_late_clash_cut` restores PC's timing.
+//      The clash start shot (INST d2420507/d2420508, DEF e935c064/e935c065) is entered through a
+//      CutCameraTransition. The rule asks for it (CameraExecution slot 13, sub_A4E6E0 -> sub_A4C970)
+//      in the same frame the complex attack snaps the pair together and DuelEvent 59 spaces the
+//      Prince from the wall -- but PC's camera manager has already run that frame, so the transition
+//      only updates (sub_A5E840 -> sub_9CF130 -> sub_9637F0: update the shot, copy its pose, switch)
+//      on the NEXT frame, and the teleport frame is drawn from the old camera (measured: request at
+//      clk N, the transition's own switch at clk N+500 = one frame later). Console shows the shot on
+//      that frame. The transition's activation (sub_9D15A0) would finish a cut on the spot if its
+//      data's byte +324 were clear; the clash cut's is set, so it waits. When a CameraExecution starts
+//      a transition into one of those four shots, its finish (sub_9CF130) is run there and then, and the
+//      render pose is published again (sub_A5EF70), because the manager publishes before it updates.
+static const uintptr_t ADDR_TRANSITION_FINISH = 0x009CF130; // __thiscall(transition), retn
+static const uintptr_t ADDR_CAM_PUBLISH = 0x00A5EF70;       // cdecl(): current camera pose -> render globals
+static bool     g_sameFrameCut = true;
+static uint8_t* g_camSwTramp = nullptr;                     // 56 B9 14 55 F4 00 + jmp 0xA4C976
+
+static bool ClashStartShot(uint32_t uid) {
+    return uid == 0xd2420507u || uid == 0xd2420508u || uid == 0xe935c064u || uid == 0xe935c065u;
+}
+static uint32_t CurrentCamera() {
+    uint32_t mgr = 0, ref = 0, cur = 0, fl = 0;
+    if (RdU32(0x00F38298, &mgr) && mgr && RdU32(mgr + 76, &ref) && ref && RdU32(ref + 8, &fl) && (fl & 0x10000000u))
+        RdU32(ref, &cur);
+    return cur;
+}
+
+extern "C" void __stdcall CamSwitchPost(uint32_t cam, uint32_t force, uint32_t ret) {
+    if (!g_sameFrameCut || (force & 0xFF) || ret != 0x00A4E6FAu) return;
+    if (!g_camSwUntil || GetTickCount64() > g_camSwUntil) return;
+    const uint32_t uid = ObjUid(cam);
+    if (!ClashStartShot(uid)) return;
+    const uint32_t tr = CurrentCamera();
+    if (!tr || tr == cam) return;                           // no transition was started
+    // The transition must be heading for this very shot: its destination ref at +320.
+    uint32_t dref = 0, dfl = 0, dst = 0;
+    if (!RdU32(tr + 320, &dref) || !dref || !RdU32(dref + 8, &dfl) || !(dfl & 0x10000000u) ||
+        !RdU32(dref, &dst) || dst != cam) return;
+    // sub_9D15A0 (the transition's activation) ends with `if (!this[324] && sub_970340(this))
+    // sub_9CF130(this)` -- a cut whose data has +324 clear finishes on the spot. The clash cut's data
+    // has it set, so it waits for the manager's next pass. sub_9CF130 is that finish: the cut's pose
+    // update (vt+140 -> sub_9637F0, which updates the shot and copies its pose) and, while the
+    // transition is current, sub_A4C970(shot, 1).
+    __try { reinterpret_cast<void (__thiscall*)(uint32_t)>(ADDR_TRANSITION_FINISH)(tr); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("[cc] [D13] transition %08x finish FAULTED", tr); return; }
+    const uint32_t now = CurrentCamera();
+    // The frame's render pose was published BEFORE this: sub_A5EF70 (the manager's pass) copies the
+    // current camera's +16 / +32 / +52 into xmmword_F45590 / xmmword_F455A0 / dword_ECE7AC and only
+    // then updates the camera. Publish again now that the shot is current and posed, so this frame is
+    // drawn from it. Its trailing sub_A5E840(current) is a no-op: the cut already updated the shot this
+    // frame, and sub_A0A770 lets a camera through once per frame.
+    if (now == cam) {
+        __try { reinterpret_cast<int (__cdecl*)()>(ADDR_CAM_PUBLISH)(); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { Log("[cc] [D13] re-publish FAULTED"); }
+    }
+    uint64_t clk = 0;
+    __try { clk = *reinterpret_cast<volatile uint64_t*>(0x00F33318); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    Log("[cc] [D13] clash shot %08x: transition %08x run in the same frame (clk=%llu) -> current %08x%s",
+        uid, tr, clk, ObjUid(now), now == cam ? " (the shot)" : " (transition still running)");
+}
+
+__declspec(naked) static void CamSwitchStub() {
+    __asm {
+        pushad
+        pushfd
+        lea  eax, [esp+36]      // the caller's stack, from the return address up
+        push eax
+        mov  eax, [esp+40]      // return address (36 + one push)
+        push eax
+        mov  eax, [esp+52]      // arg1: force  (36 + 8 + two pushes)
+        push eax
+        mov  eax, [esp+52]      // arg0: camera (36 + 4 + three pushes)
+        push eax
+        call CamSwitchProbe
+        popfd
+        popad
+        push dword ptr [esp+8]  // force
+        push dword ptr [esp+8]  // camera (4 + one push)
+        call dword ptr [g_camSwTramp]   // the original sub_A4C970 (cdecl)
+        add  esp, 8
+        pushad
+        pushfd
+        mov  eax, [esp+36]      // return address
+        push eax
+        mov  eax, [esp+48]      // force  (36 + 8 + one push)
+        push eax
+        mov  eax, [esp+48]      // camera (36 + 4 + two pushes)
+        push eax
+        call CamSwitchPost
+        popfd
+        popad
+        ret
+    }
+}
+
+static void InstallCamSwitchProbe() {
+    static const uint8_t kHead[6] = { 0x56, 0xB9, 0x14, 0x55, 0xF4, 0x00 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_CAM_SWITCH);
+    if (memcmp(f, kHead, 6) != 0) { Log("[cc] CAMSWITCH probe: unexpected bytes at %08x -- not installed", ADDR_CAM_SWITCH); return; }
+    g_camSwTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!g_camSwTramp) return;
+    memcpy(g_camSwTramp, kHead, 6);
+    g_camSwTramp[6] = 0xE9;
+    *reinterpret_cast<int32_t*>(g_camSwTramp + 7) =
+        static_cast<int32_t>((ADDR_CAM_SWITCH + 6) - (reinterpret_cast<uintptr_t>(g_camSwTramp) + 11));
+    DWORD old = 0;
+    if (!VirtualProtect(f, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&CamSwitchStub) - (ADDR_CAM_SWITCH + 5));
+    f[5] = 0x90;
+    VirtualProtect(f, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] CAMSWITCH probe installed on sub_A4C970 (3 s after each clash, repeats folded); [D13] same-frame clash cut %s",
+        g_sameFrameCut ? "ON" : "OFF (cc_keep_late_clash_cut)");
+}
+
 // DIAGNOSTIC (2026-09-25), read-only: the DLC clash cameras are CameraRules selected purely by the
 // character graph being in [150, 159, 144/160/161/260/300] (the complex-attack states), so a camera
 // stuck on the clash means a graph that never left one. Log every graph state set on either duellist
@@ -1915,6 +2114,7 @@ static void Clash() {
     g_graphEntA = s.attackerEnt; g_graphEntB = s.defenderEnt;
     g_spAtt = s.attackerEnt; g_spDef = s.defenderEnt;       // SETPOS probe window
     g_spT0 = GetTickCount64(); g_spUntil = g_spT0 + 600; g_spLogged = 0;
+    g_camSwUntil = g_spT0 + 3000; g_camSwLogged = 0; g_camSwLastCam = g_camSwLastCur = 0;
     if (g_lwUntil) g_lwUntil = GetTickCount64() + 1500;   // SETLAYER window: until clash + 1.5 s
     g_corrN = 0;
     g_playLogged = 0;
@@ -3010,23 +3210,215 @@ static void InstallAiChargeHooks() {
         "(X360 sub_82739E20 / sub_8272ECF0)", ADDR_AI_APPROACH_JA);
 }
 
-// [D8] DuelEvent 59: console's clearance (see the Deviations block).
+// [D8] DuelEvent 59: console's spacing lookup and solver (see the Deviations block).
+static const uintptr_t ADDR_C59_EXTRA_CALL = 0x00733EFF;   // sub_733CF0 case 59: call sub_7DEF80
+static const uintptr_t ADDR_C59_SLOT_LOAD  = 0x00733F10;   // mov edx, [edx+1FCh]  (8B 92 FC 01 00 00)
+static const uintptr_t ADDR_CA_SPACING     = 0x007DEF80;   // __thiscall(fightMgr) -> st0 (X360 sub_826EB7E8)
+static const uintptr_t ADDR_PC_SOLVER      = 0x007E08F0;   // vt[0x1FC], __thiscall(this, out, clr, flag), retn 0Ch
+static const uintptr_t ADDR_SLOT_PROBE     = 0x007D7D00;   // __thiscall(this-104, st, a3, f, idx, range), retn 14h
+static const uintptr_t ADDR_ENT_RADIUS     = 0x007D54D0;   // __thiscall(fightMgr, ent) -> st0 (X360 sub_826DB8D8)
+static const uintptr_t ADDR_ENT_MATRIX     = 0x0097A110;   // __thiscall(ent[+0x50]) -> matrix
+static const uintptr_t ADDR_CA_DESC        = 0x00E8264C;   // -> the ComplexAttack class descriptor
+static float g_c59Extra = 0.0f;
+static bool  g_c59Flag  = false;
+static bool  g_noClashRoom = false;   // cfg cc_no_clash_room: clash flag forced clear (A/B test)
+
+// X360 sub_826EB7E8(fightMgr, &flag): the extra spacing for the current complex attack's type, and
+// flag = (type == 6). PC's sub_7DEF80 is the same lookup without the flag, so the flag is read here off
+// the same object sub_7DEF80 resolves (fightMgr+0x4F0 -> vt[5] -> IsA ComplexAttack -> +0x70 type).
+static int CurrentCaType(uint32_t fm) {
+    __try {
+        uint32_t ref = 0, vt = 0, fn = 0, desc = 0, want = 0;
+        if (!RdU32(fm + 0x4F0, &ref) || !ref || !RdU32(ref, &vt) || !RdU32(vt + 20, &fn)) return -1;
+        const uint32_t obj = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(fn)(ref);
+        if (!obj || !RdU32(obj, &vt) || !RdU32(vt + 20, &fn)) return -1;
+        desc = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(fn)(obj);
+        if (!desc || !RdU32(ADDR_CA_DESC, &want) || !want) return -1;
+        const uint16_t lo = *reinterpret_cast<uint16_t*>(desc + 100), hi = *reinterpret_cast<uint16_t*>(desc + 102);
+        if (lo < *reinterpret_cast<uint16_t*>(want + 100) || hi > *reinterpret_cast<uint16_t*>(want + 102)) return -1;
+        uint32_t type = 0;
+        return RdU32(obj + 0x70, &type) ? static_cast<int>(type) : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// Replaces `call sub_7DEF80` in case 59. Console passes the extra as its own argument (f2) and the
+// clearance as 1.25*radius alone (f1), so this stashes the extra and the flag and returns 0 for the fadd.
+static float __fastcall Case59Spacing(uint32_t fm, uint32_t /*edx*/) {
+    g_c59Extra = reinterpret_cast<float (__thiscall*)(uint32_t)>(ADDR_CA_SPACING)(fm);
+    g_c59Flag  = !g_noClashRoom && CurrentCaType(fm) == 6;
+    return 0.0f;
+}
+
+// [D8b] The slot's ORIGINAL hit, which console keeps and PC overwrites.
+//      Console's positioning slot is 96 bytes: after a ledge (kind 1) or wall (kind 2) hit, the cast
+//      (X360 sub_8273BB28) copies the hit's point/normal into +64/+80, then sub_82733C10 scans up to 5
+//      units along that ledge/wall from it and, if it finds something, REWRITES +16/+32 with that and
+//      sets +52. Console's probe (sub_826DF640) copies all of it, and its solver (sub_826EDED8) measures
+//      against +64/+80 -- the original hit -- whenever +52 is set. PC's slot is 64 bytes: its cast
+//      (sub_821D00) runs the same scan (sub_818420) straight over +16/+32 and keeps no original, and its
+//      solver always uses +16. So a clash next to a ledge was measured against a point scanned along
+//      the ledge (log: 32.92,-154.74, 3.9 units ahead) and the Prince was pushed back 4 units, which
+//      console never does. The two calls to sub_818420 in sub_821D00 now go through a recorder that
+//      remembers {rewritten point -> original point, normal}, and Case59Solve puts the original back
+//      when +52 is set, as console's solver does.
+static const uintptr_t ADDR_EDGE_SCAN = 0x00818420;        // __thiscall(ecx, a1..a8), retn 20h
+static const uintptr_t ADDR_EDGE_SCAN_CALL1 = 0x00821F23;  // sub_821D00, kind-1 branch
+static const uintptr_t ADDR_EDGE_SCAN_CALL2 = 0x00821FD9;  // sub_821D00, kind-2 branch
+struct EdgeOrig { float now[4], pos[4], nrm[4]; };
+static EdgeOrig g_edgeOrig[128];
+static volatile LONG g_edgeOrigN = 0;
+
+static char __fastcall EdgeScanRecorder(uint32_t self, uint32_t /*edx*/, int a1, int a2, int a3, int a4,
+                                        float a5, int a6, int a7, int a8) {
+    float op[4] = {0,0,0,0}, on[4] = {0,0,0,0};
+    __try { memcpy(op, reinterpret_cast<void*>(a6), 16); memcpy(on, reinterpret_cast<void*>(a7), 16); }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    typedef char (__thiscall* ScanFn)(uint32_t, int, int, int, int, float, int, int, int);
+    const char r = reinterpret_cast<ScanFn>(ADDR_EDGE_SCAN)(self, a1, a2, a3, a4, a5, a6, a7, a8);
+    if (r) {
+        EdgeOrig& e = g_edgeOrig[static_cast<unsigned>(InterlockedIncrement(&g_edgeOrigN)) & 127];
+        __try { memcpy(e.now, reinterpret_cast<void*>(a6), 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        memcpy(e.pos, op, 16); memcpy(e.nrm, on, 16);
+    }
+    return r;
+}
+
+// Console's choice for a probed slot: +52 set -> the original hit (+64/+80), else +16/+32.
+static bool EdgeOriginal(const uint8_t* st, const float** hit, const float** nrm) {
+    if (!st[52]) return false;
+    const float* now = reinterpret_cast<const float*>(st + 16);
+    for (int i = 0; i < 128; ++i) {
+        const EdgeOrig& e = g_edgeOrig[i];
+        if (memcmp(e.now, now, 16) == 0) { *hit = e.pos; *nrm = e.nrm; return true; }
+    }
+    return false;
+}
+
+static void InstallEdgeScanRecorder() {
+    const uintptr_t sites[2] = { ADDR_EDGE_SCAN_CALL1, ADDR_EDGE_SCAN_CALL2 };
+    for (uintptr_t at : sites) {
+        uint8_t* p = reinterpret_cast<uint8_t*>(at);
+        if (p[0] != 0xE8 || *reinterpret_cast<int32_t*>(p + 1) != static_cast<int32_t>(ADDR_EDGE_SCAN - (at + 5))) {
+            Log("[cc] [D8b] %08x is not `call sub_818420` -- recorder not installed", at);
+            return;
+        }
+    }
+    for (uintptr_t at : sites) {
+        uint8_t* p = reinterpret_cast<uint8_t*>(at);
+        DWORD old = 0;
+        if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) continue;
+        *reinterpret_cast<int32_t*>(p + 1) =
+            static_cast<int32_t>(reinterpret_cast<uintptr_t>(&EdgeScanRecorder) - (at + 5));
+        VirtualProtect(p, 5, old, &old);
+    }
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D8b] sub_821D00's two sub_818420 calls record the slot's original hit (console +64/+80)");
+}
+
+static inline float Dot4(const float* a, const float* b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3]; }
+static inline float Len4(const float* a) { return sqrtf(Dot4(a, a)); }
+
+// X360 sub_826EDED8 (vtable +0x220), called from case 0x3B as solver(&p, 1.25*radius, extra, flag).
+//   radius = FM->Radius(ent); clr = max(a3, radius); probes = flag ? 0..7 : 2..6
+//   per probe i:  slot hit within clr        -> pen = clr - |n.accum| - |n.(pos-hit)|, accum += pen*n
+//                 i == 0 and a3+extra > radius, slot 0 hit within a3+extra
+//                                            -> dir = normalize(pos-hit)
+//                                               pen = (a3+extra) - |(pos-hit).accum| - |pos-hit|
+//                                               accum += pen*dir
+//   moved -> out = pos + accum
+// The first test is PC's sub_7E08F0 line for line. The second, and the flag, are what PC dropped: with
+// them, a clash (type 6) keeps the Prince a3+extra clear of whatever slot 0 -- straight ahead, the way
+// the complex attack travels -- hits, so the pair lands where its animation has room.
+static char __fastcall Case59Solve(uint32_t self, uint32_t /*edx*/, float* out, float a3, int /*pcFlag*/) {
+    typedef char (__thiscall* ProbeFn)(uint32_t, void*, uint32_t, float, int, float);
+    const ProbeFn probe = reinterpret_cast<ProbeFn>(ADDR_SLOT_PROBE);
+    const float extra = g_c59Extra;
+    const bool  flag  = g_c59Flag;
+    g_c59Extra = 0.0f; g_c59Flag = false;
+
+    uint32_t vt = 0, fn = 0;
+    if (!RdU32(self, &vt) || !RdU32(vt + 0x1FC, &fn)) return 0;
+    if (fn != ADDR_PC_SOLVER)                               // not the solver this replicates: PC's call, as before
+        return reinterpret_cast<char (__thiscall*)(uint32_t, float*, float, int)>(fn)(self, out, a3, 0);
+
+    uint32_t ent = 0, fm = 0, hold = 0, slotArg = 0;
+    RdU32(self + 4, &ent); RdU32(0x00F38130, &fm); RdU32(self + 20, &slotArg);
+    if (!ent || !fm) return 0;
+    const float radius = reinterpret_cast<float (__thiscall*)(uint32_t, uint32_t)>(ADDR_ENT_RADIUS)(fm, ent);
+    const float clr = a3 < radius ? radius : a3;
+    RdU32(ent + 0x50, &hold);
+    const uint32_t m = hold ? reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(ADDR_ENT_MATRIX)(hold) : ent + 16;
+    float pos[4];
+    memcpy(pos, reinterpret_cast<const void*>(m + 0x30), 16);
+    pos[3] = 0.0f;                                          // xmmword_D2FFB0 = {0,0,0,~0}: w cleared
+
+    float accum[4] = {0, 0, 0, 0};
+    bool moved = false;
+    const float ext = a3 + extra;
+    const unsigned first = flag ? 0u : 2u, end = flag ? 8u : 7u;
+    __declspec(align(16)) uint8_t st[128];
+    for (unsigned i = first; i < end; ++i) {
+        memset(st, 0, sizeof st);
+        if (probe(self - 104, st, slotArg, 0.0f, static_cast<int>(i), clr - radius)) {
+            const float* hit = reinterpret_cast<const float*>(st + 16);
+            const float* n   = reinterpret_cast<const float*>(st + 32);
+            EdgeOriginal(st, &hit, &n);
+            const float rel[4] = { pos[0]-hit[0], pos[1]-hit[1], pos[2]-hit[2], pos[3]-hit[3] };
+            const float a = Dot4(n, accum), d = Dot4(n, rel);
+            const float an[4] = { n[0]*a, n[1]*a, n[2]*a, n[3]*a }, dn[4] = { n[0]*d, n[1]*d, n[2]*d, n[3]*d };
+            const float pen = clr - Len4(an) - Len4(dn);
+            if (pen > 0.0005f) { for (int k = 0; k < 4; ++k) accum[k] += n[k] * pen; moved = true; }
+        }
+        if (ext > radius && i == 0) {
+            memset(st, 0, sizeof st);
+            if (probe(self - 104, st, slotArg, 0.0f, 0, ext - radius)) {
+                const float* hit = reinterpret_cast<const float*>(st + 16);
+                const float* unusedN = nullptr;
+                const bool orig = EdgeOriginal(st, &hit, &unusedN);
+                const float rel[4] = { pos[0]-hit[0], pos[1]-hit[1], pos[2]-hit[2], pos[3]-hit[3] };
+                const float l2 = Dot4(rel, rel);
+                if (l2 > 0.0f) {
+                    const float inv = 1.0f / sqrtf(l2);
+                    const float dir[4] = { rel[0]*inv, rel[1]*inv, rel[2]*inv, rel[3]*inv };
+                    const float p = Dot4(rel, accum);
+                    const float dp[4] = { dir[0]*p, dir[1]*p, dir[2]*p, dir[3]*p };
+                    const float pen = ext - Len4(dp) - sqrtf(l2);
+                    if (pen > 0.0005f) { for (int k = 0; k < 4; ++k) accum[k] += dir[k] * pen; moved = true; }
+                    Log("[cc] [D8] case 59 clash probe: slot0 %s hit (%.2f %.2f %.2f) at %.2f, need %.2f "
+                        "(1.25r %.2f + extra %.2f) -> push %.2f", orig ? "ORIGINAL" : st[52] ? "rewritten(no record)" : "",
+                        hit[0], hit[1], hit[2], sqrtf(l2), ext, a3, extra, pen > 0.0005f ? pen : 0.0f);
+                }
+            }
+        }
+    }
+    if (flag)
+        Log("[cc] [D8] case 59 (clash): ent %08x at (%.2f %.2f) radius %.2f 1.25r %.2f extra %.2f probes 0..7 -> %s "
+            "(%.2f %.2f)", ent, pos[0], pos[1], radius, a3, extra, moved ? "MOVED" : "stays",
+            pos[0] + accum[0], pos[1] + accum[1]);
+    if (moved) for (int k = 0; k < 4; ++k) out[k] = pos[k] + accum[k];
+    return moved ? 1 : 0;
+}
+
 static void InstallCase59Clearance() {
-    static const uintptr_t AT = 0x00733EFF;                 // sub_733CF0 case 59: call sub_7DEF80
-    uint8_t* p = reinterpret_cast<uint8_t*>(AT);
-    const int32_t rel = static_cast<int32_t>(0x007DEF80 - (AT + 5));
-    if (p[0] != 0xE8 || *reinterpret_cast<int32_t*>(p + 1) != rel) {
-        Log("[cc] [D8] case 59 call at %08x is not `call sub_7DEF80` -- not patched", AT);
+    uint8_t* c = reinterpret_cast<uint8_t*>(ADDR_C59_EXTRA_CALL);
+    uint8_t* s = reinterpret_cast<uint8_t*>(ADDR_C59_SLOT_LOAD);
+    const int32_t rel = static_cast<int32_t>(ADDR_CA_SPACING - (ADDR_C59_EXTRA_CALL + 5));
+    static const uint8_t kLoad[6] = { 0x8B, 0x92, 0xFC, 0x01, 0x00, 0x00 };
+    if (c[0] != 0xE8 || *reinterpret_cast<int32_t*>(c + 1) != rel || memcmp(s, kLoad, 6) != 0) {
+        Log("[cc] [D8] case 59 bytes at %08x/%08x not as expected -- not patched", ADDR_C59_EXTRA_CALL, ADDR_C59_SLOT_LOAD);
         return;
     }
     DWORD old = 0;
-    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return;
-    p[0] = 0xD9; p[1] = 0xEE;                               // fldz
-    p[2] = 0x90; p[3] = 0x90; p[4] = 0x90;
-    VirtualProtect(p, 5, old, &old);
+    if (!VirtualProtect(c, 0x20, PAGE_EXECUTE_READWRITE, &old)) return;
+    *reinterpret_cast<int32_t*>(c + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&Case59Spacing) - (ADDR_C59_EXTRA_CALL + 5));
+    s[0] = 0xBA;                                            // mov edx, Case59Solve
+    *reinterpret_cast<uint32_t*>(s + 1) = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&Case59Solve));
+    s[5] = 0x90;
+    VirtualProtect(c, 0x20, old, &old);
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-    Log("[cc] [D8] DuelEvent 59 clearance = 1.25*radius, as X360 sub_8277C3F0 case 0x3B "
-        "(sub_733CF0 `call sub_7DEF80` -> fldz)");
+    Log("[cc] [D8] DuelEvent 59 -> X360 sub_8277C3F0 case 0x3B: sub_826EB7E8 (extra + clash flag) and "
+        "sub_826EDED8's solver replace sub_7DEF80-folded-in and sub_7E08F0");
 }
 
 // [D9] Complex-attack enter: SetLayerTime(0) between the play and the snap (see the Deviations block).
@@ -3131,8 +3523,15 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     InstallResultGuardHook();
     InstallCamBroadcastProbe();
     InstallGoalEventProbe();
+    if (host->CfgHas && host->CfgHas("cc_keep_late_clash_cut")) g_sameFrameCut = false;
+    InstallCamSwitchProbe();
+    if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallEdgeScanRecorder();
     InstallSetGraphProbe();
     InstallPopStateProbe();
+    if (host->CfgHas && host->CfgHas("cc_no_clash_room")) {
+        g_noClashRoom = true;
+        Log("[cc] [D8] cc_no_clash_room: the clash's forward room check is OFF (probes 2..6, no extra) -- A/B test");
+    }
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallCase59Clearance();
     InstallModeSetNullCheck();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();

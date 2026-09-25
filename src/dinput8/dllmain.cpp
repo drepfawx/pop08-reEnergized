@@ -22079,6 +22079,21 @@ static uint8_t  g_camAsked[_countof(kClashCameraUids)] = {0};
 static uint8_t  g_camTries[_countof(kClashCameraUids)] = {0};
 
 static bool g_clashBooksEnabled = true;
+// ONE host for the clash books: DLC01_Fight goes into the FXGraph's book, nothing else (2026-09-25).
+// Console reaches them through the arena's camera zone: PopCameraZone d24204ca holds book d24204d4
+// (+272), whose only child is DLC01_Fight d24204ce, whose children are Clash Instigator e9308072,
+// Clash Defender e9308071, the two sprint CameraRules and three more. PC's zone enter (sub_A3F900 ->
+// sub_9BA3E0) only makes that the camera component's CURRENT zone book (+24) until the next zone
+// replaces it -- measured: with no merge at all the clash books ran once and no clash camera played.
+// The old merge appended all three books into every root: the PopAudioGraph, VoiceGraph, FXGraph,
+// TutorialGraph and HighLevelAIDispatcher books (the DLCGraphAddon targets) and each other. Those
+// graphs are instantiated per character and evaluated one job each (sub_9249A0 -> sub_960280 ->
+// sub_958460), so the shared Instigator rule passed in one character's context and failed in the
+// next, every frame -- a fresh rising edge each time, and its SelectiveExecutionSet
+// (NonRepetitionPolicy) flipped the two INST shots d2420507/d2420508 for 100+ ms after every clash.
+// With DLC01_Fight hosted once the log shows one request per clash. dlc_dll.cfg
+// DLC_MERGE_CLASH_BOOKS restores the old merge-everything behaviour.
+static bool g_clashBooksMerge = false;
 
 static void DlcRequestClashBooks() {
     if (!g_graphBooksEnabled || !g_clashBooksEnabled) return;
@@ -22148,6 +22163,50 @@ static void DlcRequestClashBooks() {
         if (ChargeReadU32(obj + RULE_BITS, &obits)) {
             uint32_t want = obits | (1u << RULE_BIT_ENABLED) | (1u << RULE_BIT_RUNTIME);
             *reinterpret_cast<uint32_t*>(obj + RULE_BITS) = want;
+        }
+
+        if (!g_clashBooksMerge) {
+            if (uid == 0xD24204CEu) {
+                // The FXGraph's book is the DEST root registered just before the SRC DLC book b3244018.
+                uint32_t srcHp = 0, srcObj = 0, dst = 0;
+                __try {
+                    srcHp = reinterpret_cast<uint32_t>(reinterpret_cast<GetHandleFnC>(ADDR_SUB_513BC0)(
+                                reinterpret_cast<void*>(ADDR_DWORD_E483B0), 0xB3244018u, 0));
+                } __except (EXCEPTION_EXECUTE_HANDLER) { srcHp = 0; }
+                if (srcHp) ChargeReadU32(srcHp, &srcObj);
+                for (int k = 1; k < g_rwRootN && srcObj; ++k)
+                    if (g_rwRoots[k] == srcObj && !g_rwRootClash[k - 1]) { dst = g_rwRoots[k - 1]; break; }
+                uint32_t dvt = 0;
+                if (!dst || !ChargeReadU32(dst, &dvt) || dvt != VT_GRAPHRULEBOOK) {
+                    Log("[clash] DLC01_Fight: FXGraph book not found yet (src b3244018 obj=%08x) -- retry", srcObj);
+                    continue;                                   // not marked merged: try again next tick
+                }
+                bool dup = false;
+                uint32_t cArr = 0, cPacked = 0;
+                ChargeReadU32(dst + GRB_RULESHANDLE, &cArr);
+                ChargeReadU32(dst + GRB_RULESHANDLE + 4, &cPacked);
+                for (uint32_t q = 0; q < (cPacked & 0x3FFF) && q < 4096; ++q) {
+                    uint32_t x = 0;
+                    if (ChargeReadU32(cArr + 4 * q, &x) && (x == hp || x == obj)) { dup = true; break; }
+                }
+                bool ok = dup;
+                if (!dup) {
+                    __try { ok = DlcGraphArrayAppend(dst + GRB_RULESHANDLE, hp); }
+                    __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+                }
+                Log("[clash] *** DLC01_Fight d24204ce (obj=%08x, bits %02x) %s the FXGraph book %08x -- its "
+                    "only host; Instigator/Defender ride under it as authored ***", obj, obits & 0xFF,
+                    dup ? "already in" : ok ? "appended to" : "FAILED to append to", dst);
+                if (!ok) continue;
+            } else {
+                Log("[clash] *** book %08x resident (obj=%08x, bits %02x) -- not merged: a child of DLC01_Fight ***",
+                    uid, obj, obits & 0xFF);
+            }
+            RuleWatchAddRoot(obj, "clash book");
+            g_rwBudget = 20000;
+            RuleWatchWalk(obj, 0);
+            g_clashMerged[i] = 1;
+            continue;
         }
 
         // Merge rules into every destination graph book we know about, then watch it.
@@ -29817,6 +29876,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             if (p) { g_clashDistOverride = static_cast<float>(atof(p + 15));
                      Log("[charge] DLC_CLASH_DIST=%.2f (overriding TriggerClashDistance)",
                          g_clashDistOverride); }
+        }
+        if (disabled("DLC_MERGE_CLASH_BOOKS")) {
+            g_clashBooksMerge = true;
+            Log("[clash] DLC_MERGE_CLASH_BOOKS set -- clash books merged into every root book (old behaviour)");
         }
         if (disabled("DLC_NO_CLASH_BOOKS")) {
             g_clashBooksEnabled = false;
