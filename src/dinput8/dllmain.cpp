@@ -22156,15 +22156,15 @@ static void DlcRequestClashBooks() {
             uint32_t dst = g_rwRoots[k];
             uint32_t dvt = 0;
             if (!dst || !ChargeReadU32(dst, &dvt) || dvt != VT_GRAPHRULEBOOK) continue;
-            uint32_t sArr = 0, sPacked = 0;
-            ChargeReadU32(obj + GRB_RULESHANDLE, &sArr);
-            ChargeReadU32(obj + GRB_RULESHANDLE + 4, &sPacked);
-            uint32_t sN = sPacked & 0x3FFF;
-            if (!sArr || !sN || sN > 4096) {
-                // obj has no RulesHandle children -- it is a single rule/book, not a container.
-                // Safety guard: only append if obj's vtable matches VT_GRAPHRULEBOOK.
-                // CameraRule, CameraRuleBook, and other types have a completely different
-                // object layout and will crash GraphRuleBook::Evaluate at [obj+0x1C].
+            // The BOOK goes in, never its children. GraphRuleBook::Evaluate (sub_9BA8F0) checks the
+            // book's own conditions before it walks its rules, and that is what tells "Clash
+            // Instigator" (entered from [150,311,*]) from "Clash Defender" (from [150,312,*]): their
+            // rules are identical apart from the camera shots. Merged child by child, both sets were
+            // live at once and the first one evaluated -- DEF -- took every clash, the player's own
+            // included (measured: the Instigator book's condition 1, Defender's 0, DEF rule fired).
+            {
+                // Only a GraphRuleBook: CameraRule, CameraRuleBook and the other types have a
+                // different layout and crash GraphRuleBook::Evaluate at [obj+0x1C].
                 uint32_t ovt = 0;
                 if (!ChargeReadU32(obj, &ovt) || ovt != VT_GRAPHRULEBOOK) {
                     Log("[clash] book uid %08x: obj=%08x vtable=%08x is NOT a GraphRuleBook -- skipping append",
@@ -22190,46 +22190,6 @@ static void DlcRequestClashBooks() {
                     __except (EXCEPTION_EXECUTE_HANDLER) {}
                 }
                 continue;
-            }
-            for (uint32_t j = 0; j < sN; ++j) {
-                uint32_t e = 0;
-                if (!ChargeReadU32(sArr + 4 * j, &e) || !e) continue;
-                if (IsBadReadPtr(reinterpret_cast<void*>(e), 16)) continue;
-                bool dup = false;
-                uint32_t cArr = 0, cPacked = 0;
-                ChargeReadU32(dst + GRB_RULESHANDLE, &cArr);
-                ChargeReadU32(dst + GRB_RULESHANDLE + 4, &cPacked);
-                for (uint32_t q = 0; q < (cPacked & 0x3FFF) && q < 4096; ++q) {
-                    uint32_t x = 0;
-                    if (ChargeReadU32(cArr + 4 * q, &x) && x == e) { dup = true; break; }
-                }
-                if (dup) continue;
-                {
-                    uint32_t eo = 0;
-                    ChargeReadU32(e, &eo);
-                    int budget = 20000;
-                    if (eo && RuleReaches(eo, dst, 0, &budget)) {
-                        static int nCyc = 0;
-                        if (nCyc++ < 20)
-                            Log("[clash] rule %08x (from book %08x) NOT appended to %08x -- would close a "
-                                "rule cycle", eo, uid, dst);
-                        continue;
-                    }
-                }
-                __try {
-                    if (DlcGraphArrayAppend(dst + GRB_RULESHANDLE, e)) {
-                        ++merged;
-                        uint32_t robj = 0, rbits = 0;
-                        ChargeReadU32(e, &robj);
-                        if (!robj) robj = e;
-                        if (robj && !IsBadReadPtr(reinterpret_cast<void*>(robj), 32) &&
-                            ChargeReadU32(robj + RULE_BITS, &rbits)) {
-                            *reinterpret_cast<uint32_t*>(robj + RULE_BITS) =
-                                rbits | (1u << RULE_BIT_ENABLED) | (1u << RULE_BIT_RUNTIME);
-                        }
-                    }
-                }
-                __except (EXCEPTION_EXECUTE_HANDLER) { break; }
             }
         }
         Log("[clash] *** book/rule %08x resident (obj=%08x) -- %d rule(s) merged into %d graph book(s) ***",
@@ -22781,6 +22741,48 @@ static void DuelRequestPack(int a, uint32_t uid) {
     }
 }
 
+// INSTANCES OF A PATCHED ACTOR. Console applies at world load (slot 12), before anything spawns, so
+// every instance a spawner makes from a target already carries the DLC pack. Here the targets are
+// patched when they stream in, and an enemy spawned after a reset (Prince died, fight restarted)
+// came out on the retail pack: e.g. 36511180 on 2bca414f while both addon#5 targets e1ab4003 and
+// bb5b9dda held b6d043c5 -- and chargeclash refused every charge ("pack is not a DuelPackAddon").
+// So the enemy in the current fight gets an addon's pack when it holds the very pack object that
+// addon replaced on its own targets -- the result console's ordering produces.
+static void DuelApplyToLiveEnemy() {
+    uint32_t prince = 0, enemy = 0;
+    if (!ChargeLiveDuellists(&prince, &enemy) || !enemy) return;
+    __try {
+        const uint32_t bhv = FindCharacterBehavior(enemy);
+        if (!bhv) return;
+        const BhvDataOff* bd = LookupBhv(g_lastBhvHash);
+        if (!bd) return;
+        const uint32_t cbd  = bhv + bd->off;
+        const uint32_t slot = cbd + OFF_CBD_DUELPACK;
+        if (IsBadReadPtr(reinterpret_cast<void*>(slot), 4)) return;
+        const uint32_t cur = *reinterpret_cast<uint32_t*>(slot);
+        if (!cur || IsBadReadPtr(reinterpret_cast<void*>(cur), 16)) return;
+        const uint32_t curObj = *reinterpret_cast<uint32_t*>(cur);
+        if (!curObj) return;
+        for (int i = 0; i < g_duelAppliedN; ++i) {
+            const DuelApplied& r = g_duelApplied[i];
+            if (r.slot == slot || cur == r.newRef) return;                  // a target, or already ours
+            if (!r.oldRef || IsBadReadPtr(reinterpret_cast<void*>(r.oldRef), 16)) continue;
+            if (*reinterpret_cast<uint32_t*>(r.oldRef) != curObj) continue;  // not the pack it replaced
+            uint8_t* addon = r.addon;
+            const uint32_t newRef = r.newRef;
+            InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(newRef + 4), 1);   // as the target apply
+            *reinterpret_cast<uint32_t*>(slot) = newRef;
+            DuelRecordApplied(addon, 0, enemy, slot, cur, newRef);
+            Log("[duel] APPLIED to instance ent=%08x bhv=%08x (%s Data@%u): holds pack %08x, which addon %p "
+                "replaced on its target %08x -> %08x[obj=%08x]", enemy, bhv, bd->name, bd->off, curObj, addon,
+                r.uid, newRef, *reinterpret_cast<uint32_t*>(newRef));
+            ChargeNoteParticipant(enemy, bhv, *reinterpret_cast<uint32_t*>(newRef));
+            WeakStateNoteTarget(reinterpret_cast<void*>(enemy), addon);
+            return;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+}
+
 static void DuelApplyTick() {
     if (g_noMkDuel || g_bhvAddonN == 0) return;
     if (!DlcWorldIsLive()) return;              // see DlcWorldIsLive: never into a base-game session
@@ -23018,6 +23020,7 @@ static void DuelApplyTick() {
             }
         }
     }
+    DuelApplyToLiveEnemy();
 }
 
 // =============================================================================================

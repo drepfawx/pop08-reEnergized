@@ -368,38 +368,50 @@ static bool TakePress() {                // [D2]
 // =============================================================================================
 // [D4] plumbing -- unchanged.
 // =============================================================================================
+// The bank is the ActionKit at comp+84 (ctor sub_A4B640); +44 is a DArray of ActionBlock pointers
+// that sub_A22A50 searches before the kit's own list. A DArray is {ptr, packed}: count in bits 0-13,
+// CAPACITY in bits 14-27, flags above. kit+52 is NOT a capacity -- it is the header of the critical
+// section at kit+56 (sub_AD0A60 stores kit+56 there), so reading it as one made every append look
+// like it fit. These arrays are deserialized at exact size, so the append wrote one pointer past
+// the buffer into the next heap chunk: the crash where the allocator handed out 0x00D91540
+// (ActionBlock's vtable, the first dword of the block pointer we wrote) as a free block.
+// Grow it the way the engine does (sub_ABB9D0): sub_402DD0 for the new capacity, sub_4F85E0 to
+// reserve -- engine heap, copies, and releases the old buffer only when the array owns it.
 static void EnsureBlockInBank(uint32_t comp, uint32_t block) {
     if (!comp || !block) return;
     uint32_t bank = 0;
     if (!RdU32(comp + 84, &bank) || !bank) return;
+    const uint32_t darr = bank + 44;
 
-    uint32_t arr = 0, countPacked = 0, cap = 0;
-    if (!RdU32(bank + 44, &arr)) return;
-    if (!RdU32(bank + 48, &countPacked)) return;
-    if (!RdU32(bank + 52, &cap)) return;
-
-    uint32_t count = countPacked & 0x3FFF;
+    uint32_t arr = 0, packed = 0;
+    if (!RdU32(darr, &arr) || !RdU32(darr + 4, &packed)) return;
+    const uint32_t count = packed & 0x3FFF;
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t existing = 0;
         if (RdU32(arr + 4 * i, &existing) && existing == block) return;
     }
 
-    if (count < cap && arr) {
-        WrU32(arr + 4 * count, block);
-        WrU32(bank + 48, (countPacked & ~0x3FFF) | (count + 1));
-        Log("[cc] Injected DLC block %08x into ActionBank %08x (count=%u)", block, bank, count + 1);
-    } else {
-        uint32_t newCap = (cap > 0) ? (cap * 2) : 8;
-        uint32_t* newArr = (uint32_t*)malloc(newCap * 4);
-        if (newArr) {
-            if (arr && count) memcpy(newArr, (void*)arr, count * 4);
-            newArr[count] = block;
-            WrU32(bank + 44, (uint32_t)newArr);
-            WrU32(bank + 48, (countPacked & ~0x3FFF) | (count + 1));
-            WrU32(bank + 52, newCap);
-            Log("[cc] Reallocated & Injected DLC block %08x into ActionBank %08x (cap=%u, count=%u)", block, bank, newCap, count + 1);
+    const uint32_t cap = (packed >> 14) & 0x3FFF;
+    if (!arr || count + 1 > cap) {
+        __try {
+            const uint32_t newCap = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(0x00402DD0)(darr);
+            reinterpret_cast<void (__thiscall*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x004F85E0)(
+                darr, newCap, 4, *reinterpret_cast<uint32_t*>(0x00F37420), 0);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            Log("[cc] ActionBank %08x: growing the block array threw -- DLC block %08x not injected", bank, block);
+            return;
+        }
+        if (!RdU32(darr, &arr) || !RdU32(darr + 4, &packed)) return;
+        if (!arr || count + 1 > ((packed >> 14) & 0x3FFF)) {
+            Log("[cc] ActionBank %08x: block array did not grow (cap %u) -- DLC block %08x not injected",
+                bank, (packed >> 14) & 0x3FFF, block);
+            return;
         }
     }
+    WrU32(arr + 4 * count, block);
+    WrU32(darr + 4, (packed & ~0x3FFFu) | (count + 1));
+    Log("[cc] Injected DLC block %08x into ActionBank %08x (count=%u, cap=%u)", block, bank, count + 1,
+        (packed >> 14) & 0x3FFF);
 }
 
 static bool PlayViaDlcBlock(uint32_t rec, uint32_t action, uint32_t flags, uint32_t a5,
@@ -939,6 +951,16 @@ extern "C" int __stdcall ResultExitDecide(uint32_t duel, int orig) {
     }
     if (g_stunDuel && duel == g_stunDuel) {
         if (g_stun.active) return 0;                        // node 25 holds the duel
+        {   // DIAGNOSTIC (2026-09-25): a clash whose recovery never finished left the camera on it
+            static int last = -1;
+            const int key = orig | (g_recoverySeen ? 2 : 0);
+            if (key != last) {
+                last = key;
+                Log("[cc] STUN: recovery watch +%llums: sub_7CF840=%d seen=%d action %08x free=%d",
+                    GetTickCount64() - g_stun.deadline, orig, (int)g_recoverySeen, CurActionId(g_stun.rec),
+                    (int)ComponentFreeRec(g_stun.rec));
+            }
+        }
         if (!orig) { g_recoverySeen = true; return 0; }     // recovery playing
         if (!g_recoverySeen) return 0;                      // the stun loop's end, not the recovery's
         g_stunDuel = 0;
@@ -1026,6 +1048,14 @@ static void StunTick() {
             g_stun.active = false;
             g_stunDuel = 0;
         }
+    }
+    // Ours, like the 10 s / 12 s safeties: the hold on the result state's exit ends with the recovery.
+    // If that never reports finished, give the exit back rather than park the duel (and the clash
+    // camera the mode setter turned on) in the result state for good.
+    if (g_stunDuel && !g_stun.active && GetTickCount64() > g_stun.deadline + 4000) {
+        Log("[cc] STUN: recovery not finished 4 s after the deadline (action %08x free=%d) -- the result "
+            "state's exit is the engine's again", CurActionId(g_stun.rec), (int)ComponentFreeRec(g_stun.rec));
+        g_stunDuel = 0;
     }
     g_stunDuelFwd = g_stunDuel; g_stunActiveFwd = g_stun.active;
     if (!g_stun.active) return;
@@ -1691,8 +1721,198 @@ static void InstallCamBroadcastProbe() {
     Log("[cc] CAMERA probe installed on sub_4F27A0 (read-only, fightMgr+32 only)");
 }
 
+// DIAGNOSTIC (2026-09-25), read-only: the camera stays on after a clash the Prince wins. The mode
+// setter sub_7EA8A0 (X360 sub_827071C8) turns it on for mode 2; the turn-offs are in the AI goal's
+// event handler sub_8290A0 (X360 sub_82742D28): events 0xD/0x10/0x11/0x27/0x1A/0x42/0x41 broadcast 0
+// only when goal+1908 is set, and most of them only while the goal's state (goal+60 -> +8) is 8 or 9.
+// Log every event a goal receives for 15 s after a clash, with those three values.
+static const uintptr_t ADDR_GOAL_EVENT = 0x008290A0;       // 55 8B EC 83 E4 F0 83 EC 44 -> 9 displaced
+static uintptr_t g_goalEvtResume = ADDR_GOAL_EVENT + 9;
+static uint64_t  g_goalEvtUntil  = 0;
+
+extern "C" void __stdcall GoalEventProbe(uint32_t goal, uint32_t evt) {
+    if (GetTickCount64() > g_goalEvtUntil) return;
+    uint32_t id = 0, st = 0, stType = 0, cnt = 0;
+    uint8_t flag = 0;
+    RdU32(evt + 20, &id);
+    RdU8(goal + 1908, &flag);
+    RdU32(goal + 60, &st);
+    if (st) RdU32(st + 8, &stType);
+    RdU32(goal + 944, &cnt);
+    Log("[cc] GOALEVT goal=%08x event 0x%x | +1908=%u state=%08x type=%u +944=%d", goal, id, flag, st,
+        stType, (int)cnt);
+}
+
+__declspec(naked) static void GoalEventStub() {
+    __asm {
+        pushad
+        pushfd
+        mov  eax, [esp+40]      // arg0 = the event (36 + 4)
+        push eax
+        push ecx                // the goal
+        call GoalEventProbe
+        popfd
+        popad
+        push ebp                            // displaced: 55
+        mov  ebp, esp                       // displaced: 8B EC
+        and  esp, 0FFFFFFF0h                // displaced: 83 E4 F0
+        sub  esp, 44h                       // displaced: 83 EC 44
+        jmp  dword ptr [g_goalEvtResume]
+    }
+}
+
+static void InstallGoalEventProbe() {
+    static const uint8_t kHead[9] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x44 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_GOAL_EVENT);
+    if (memcmp(f, kHead, 9) != 0) { Log("[cc] GOALEVT probe: unexpected bytes at %08x -- not installed", ADDR_GOAL_EVENT); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(f, 9, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&GoalEventStub) - (ADDR_GOAL_EVENT + 5));
+    f[5] = f[6] = f[7] = f[8] = 0x90;
+    VirtualProtect(f, 9, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] GOALEVT probe installed on sub_8290A0 (read-only, 15 s after each clash)");
+}
+
+// DIAGNOSTIC (2026-09-25), read-only: the DLC clash cameras are CameraRules selected purely by the
+// character graph being in [150, 159, 144/160/161/260/300] (the complex-attack states), so a camera
+// stuck on the clash means a graph that never left one. Log every graph state set on either duellist
+// for 15 s after a clash. sub_6BBF90 = __thiscall(graphMgr, entity+196, a, b, c), retn 10h.
+static const uintptr_t ADDR_SET_GRAPH = 0x006BBF90;        // 83 EC 18 56 57 8B F9 -> 7 displaced
+static uintptr_t g_setGraphResume = ADDR_SET_GRAPH + 7;
+static uint32_t  g_graphEntA = 0, g_graphEntB = 0;
+
+extern "C" void __stdcall SetGraphProbe(uint32_t channel, int a, int b, int c, uint32_t ret) {
+    if (GetTickCount64() > g_goalEvtUntil) return;
+    const uint32_t ent = channel - ENT_GRAPH_CHANNEL;
+    if (ent != g_graphEntA && ent != g_graphEntB) return;
+    Log("[cc] GRAPHSET %s ent=%08x [%d, %d, %d]  caller=%08x", ent == g_graphEntA ? "attacker" : "defender",
+        ent, a, b, c, ret);
+}
+
+__declspec(naked) static void SetGraphStub() {
+    __asm {
+        pushad
+        pushfd
+        push dword ptr [esp+36]     // return address
+        push dword ptr [esp+56]     // c    (40+12, +4 for the push above)
+        push dword ptr [esp+56]     // b
+        push dword ptr [esp+56]     // a
+        push dword ptr [esp+56]     // channel
+        call SetGraphProbe
+        popfd
+        popad
+        sub  esp, 18h               // displaced: 83 EC 18
+        push esi                    // displaced: 56
+        push edi                    // displaced: 57
+        mov  edi, ecx               // displaced: 8B F9
+        jmp  dword ptr [g_setGraphResume]
+    }
+}
+
+static void InstallSetGraphProbe() {
+    static const uint8_t kHead[7] = { 0x83, 0xEC, 0x18, 0x56, 0x57, 0x8B, 0xF9 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_SET_GRAPH);
+    if (memcmp(f, kHead, 7) != 0) { Log("[cc] GRAPHSET probe: unexpected bytes at %08x -- not installed", ADDR_SET_GRAPH); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(f, 7, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&SetGraphStub) - (ADDR_SET_GRAPH + 5));
+    f[5] = f[6] = 0x90;
+    VirtualProtect(f, 7, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] GRAPHSET probe installed on sub_6BBF90 (read-only, duellists, 15 s after each clash)");
+}
+
+// DIAGNOSTIC (2026-09-25), read-only: the player's clash picks the DEFENDER camera book ("Clash
+// Defender" e9308071, from [150,312,*]) instead of "Clash Instigator" (e9308072, from [150,311,*]).
+// Both books open with a PopStateRuleCondition, whose evaluate sub_6D1850 is
+//     cur = graphMgr->current[ch] (sub_6A2E50), prev = graphMgr->previous[ch] (sub_6A2E70)
+//     return prev.path(node+0x50) ~ from(+0x0C) && cur.path ~ to(+0x24)      (309 = any)
+// Log every evaluation whose "from" names 311/312, with the channel's real prev/cur paths.
+static const uintptr_t ADDR_POPSTATE_EVAL = 0x006D1850;    // 53 56 8B F1 8B 46 08 -> 7 displaced
+static uint8_t* g_popStateTramp = nullptr;
+
+static void DescInts(uint32_t desc, int* out) {             // {vt, arr@+4, packed@+8}, up to 3
+    out[0] = out[1] = out[2] = -2;
+    uint32_t arr = 0, n = 0;
+    if (!RdU32(desc + 4, &arr) || !RdU32(desc + 8, &n) || !arr) return;
+    n &= 0x3FFF;
+    for (uint32_t i = 0; i < n && i < 3; ++i) RdU32(arr + 4 * i, reinterpret_cast<uint32_t*>(&out[i]));
+}
+
+extern "C" void __stdcall PopStateProbe(uint32_t cond, int result) {
+    if (GetTickCount64() > g_goalEvtUntil) return;
+    int from[3], to[3];
+    DescInts(cond + 0x0C, from);
+    if (from[1] != 311 && from[1] != 312) return;
+    DescInts(cond + 0x24, to);
+    uint32_t ch = 0, mgr = 0, cur = 0, prev = 0;
+    RdU32(cond + 8, &ch);
+    RdU32(0x00F37F28, &mgr);
+    int pc[3] = {-2,-2,-2}, pp[3] = {-2,-2,-2};
+    if (mgr && ch < 3) {
+        uint32_t curArr = 0, prevArr = 0;
+        RdU32(mgr + 264, &curArr); RdU32(mgr + 272, &prevArr);
+        if (curArr) RdU32(curArr + 4 * ch, &cur);
+        if (prevArr) RdU32(prevArr + 4 * ch, &prev);
+        if (cur) DescInts(cur + 0x50, pc);
+        if (prev) DescInts(prev + 0x50, pp);
+    }
+    static uint32_t lastCond = 0; static int lastKey = -1;
+    const int key = result | (pp[1] << 1) ^ (pc[2] << 12);
+    if (cond == lastCond && key == lastKey) return;
+    lastCond = cond; lastKey = key;
+    Log("[cc] POPSTATE cond=%08x ch=%u from[%d %d %d] to[%d %d %d] | prev[%d %d %d] cur[%d %d %d] -> %d",
+        cond, ch, from[0], from[1], from[2], to[0], to[1], to[2], pp[0], pp[1], pp[2], pc[0], pc[1], pc[2],
+        result);
+}
+
+__declspec(naked) static void PopStateStub() {
+    __asm {
+        push ecx                    // the condition
+        push dword ptr [esp+8]      // arg0
+        mov  eax, g_popStateTramp
+        call eax                    // the original, ecx still the condition; pops 4
+        movzx eax, al
+        pop  ecx
+        push eax                    // keep the answer
+        push eax                    // result
+        push ecx                    // cond
+        call PopStateProbe          // pops 8
+        pop  eax
+        ret  4
+    }
+}
+
+static void InstallPopStateProbe() {
+    static const uint8_t kHead[7] = { 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x08 };
+    uint8_t* f = reinterpret_cast<uint8_t*>(ADDR_POPSTATE_EVAL);
+    if (memcmp(f, kHead, 7) != 0) { Log("[cc] POPSTATE probe: unexpected bytes at %08x -- not installed", ADDR_POPSTATE_EVAL); return; }
+    g_popStateTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!g_popStateTramp) return;
+    memcpy(g_popStateTramp, kHead, 7);
+    g_popStateTramp[7] = 0xE9;
+    *reinterpret_cast<int32_t*>(g_popStateTramp + 8) =
+        static_cast<int32_t>((ADDR_POPSTATE_EVAL + 7) - (reinterpret_cast<uintptr_t>(g_popStateTramp) + 12));
+    DWORD old = 0;
+    if (!VirtualProtect(f, 7, PAGE_EXECUTE_READWRITE, &old)) return;
+    f[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(f + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&PopStateStub) - (ADDR_POPSTATE_EVAL + 5));
+    f[5] = f[6] = 0x90;
+    VirtualProtect(f, 7, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] POPSTATE probe installed on sub_6D1850 (read-only, conditions from 311/312, 15 s after a clash)");
+}
+
 static void Clash() {
     g_playWindowUntil = GetTickCount64() + 1500;   // catch the native clash play too
+    g_goalEvtUntil    = GetTickCount64() + 15000;
+    g_graphEntA = s.attackerEnt; g_graphEntB = s.defenderEnt;
     g_spAtt = s.attackerEnt; g_spDef = s.defenderEnt;       // SETPOS probe window
     g_spT0 = GetTickCount64(); g_spUntil = g_spT0 + 600; g_spLogged = 0;
     if (g_lwUntil) g_lwUntil = GetTickCount64() + 1500;   // SETLAYER window: until clash + 1.5 s
@@ -2910,6 +3130,9 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     InstallResultExitHook();
     InstallResultGuardHook();
     InstallCamBroadcastProbe();
+    InstallGoalEventProbe();
+    InstallSetGraphProbe();
+    InstallPopStateProbe();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallCase59Clearance();
     InstallModeSetNullCheck();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();
