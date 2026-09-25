@@ -9899,17 +9899,8 @@ extern "C" char __fastcall AlertPageKeyDown(uint8_t* page, void* /*edx*/, void* 
         if (page && menus && !menus[128] && AlertDescriptorIsOurs(AlertTopDescriptor(page)))
             index = AlertIndexForInput(event);
     } __except (EXCEPTION_EXECUTE_HANDLER) { index = -1; }
-    if (index < 0) {
-        static int diag = 40;   // what the page sees while any alert is up
-        __try {
-            if (diag > 0 && AlertTopDescriptor(page)) {
-                --diag;
-                Log("[dlc] alert: page input %08X (top callback %08X)", AlertEventInput(event),
-                    *reinterpret_cast<uint32_t*>(AlertTopDescriptor(page) + 48));
-            }
-        } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    if (index < 0)
         return reinterpret_cast<char (__thiscall*)(uint8_t*, void*, void*)>(ADDR_ALERT_PAGE_KEYDOWN)(page, root, event);
-    }
     Log("[dlc] alert: input %08X on the page -> %s", AlertEventInput(event), AlertIndexName(index));
     page[24] = 0;
     AlertPress(page, index);
@@ -9923,15 +9914,6 @@ extern "C" char __fastcall AlertListenerAccept(uint8_t* listener, void* /*edx*/,
         empty = page && !AlertTopDescriptor(page);
     } __except (EXCEPTION_EXECUTE_HANDLER) { empty = false; }
     if (empty) return 0;
-    // which button an accept lands on, for every alert (sub_AC0900 presses listener+16)
-    __try {
-        uint8_t* page = *reinterpret_cast<uint8_t**>(listener + 12);
-        uint8_t* top  = AlertTopDescriptor(page);
-        const uint8_t index = listener[16];
-        Log("[dlc] alert: accept on button %u -> code %d (callback %08X%s)", index,
-            top && index < 2 ? *reinterpret_cast<int32_t*>(top + 12 + 8 * index) : -1,
-            top ? *reinterpret_cast<uint32_t*>(top + 48) : 0, AlertDescriptorIsOurs(top) ? ", ours" : "");
-    } __except (EXCEPTION_EXECUTE_HANDLER) { }
     return reinterpret_cast<char (__thiscall*)(uint8_t*, void*)>(ADDR_ALERT_LISTENER_OK)(listener, arg);
 }
 
@@ -9963,8 +9945,11 @@ extern "C" char __fastcall AlertListenerBack(uint8_t* listener, void* /*edx*/, v
 // mouse or the arrows left button 1 remembered -- and the in-game quit alert (sub_69C0A0 case 3,
 // callback sub_69BE60) has "No" there: jump pressed No, the alert closed, the pause menu came
 // back. After a New Game button 0 was remembered, which is "Yes". The console never moves focus
-// on its DLC alert (X presses button 1 directly). So whatever our alert leaves focused on its
-// buttons is cleared the way the Load Game page clears its own (sub_6EDD40: sub_C33F00(scope, 0)).
+// on its DLC alert (X presses button 1 directly). Clearing it is not enough: with nothing
+// remembered the next alert has no focused button and neither accept nor back reaches one (the
+// quit alert's jump and back both went nowhere). So our alert leaves the page as it found it: the
+// button it focused is unfocused the retail way (sub_C33F00, as sub_6EDD40 does) and the child the
+// page remembered before our alert is put back.
 static const uintptr_t ADDR_GUI_CLEAR_FOCUS = 0x00C33F00;   // __thiscall(scope, uint8 controller), retn 4
 static const int ALERT_FOCUS_MAX = 8;
 static uint8_t*  g_alertFocusScope = nullptr;
@@ -10011,7 +9996,8 @@ static void AlertFocusTick() {
     uint8_t* scope = g_alertFocusScope;
     g_alertFocusScope = nullptr;
     if (!scope) return;
-    uint8_t clear[ALERT_FOCUS_MAX];
+    uint8_t  ctrl[ALERT_FOCUS_MAX];
+    uint32_t before[ALERT_FOCUS_MAX];
     int n = 0;
     __try {
         uint8_t* it  = *reinterpret_cast<uint8_t**>(scope + 84);
@@ -10022,19 +10008,23 @@ static void AlertFocusTick() {
         }
         for (; it && it < end && n < ALERT_FOCUS_MAX; it += 60) {
             const uint32_t now = *reinterpret_cast<uint32_t*>(it + 4);
-            bool same = false;
+            uint32_t was = 0;
             for (int i = 0; i < g_alertFocusN; ++i)
-                if (g_alertFocusCtrl[i] == it[0] && g_alertFocusBefore[i] == now) same = true;
-            const int btn = now == reinterpret_cast<uint32_t>(g_alertFocusBtn[0]) ? 0 :
-                            now == reinterpret_cast<uint32_t>(g_alertFocusBtn[1]) ? 1 : -1;
-            Log("[dlc] alert focus: after, controller %u -> %08X (button %d)%s", it[0], now, btn,
-                !now || same ? "" : " -- clearing (sub_C33F00)");
-            if (!now || same) continue;   // nothing remembered, or it was there before our alert
-            clear[n++] = it[0];
+                if (g_alertFocusCtrl[i] == it[0]) was = g_alertFocusBefore[i];
+            if (now == was) continue;   // our alert left it as it was
+            Log("[dlc] alert focus: controller %u left on %08X, was %08X -- restoring", it[0], now, was);
+            ctrl[n] = it[0];
+            before[n++] = was;
         }
-        for (int i = 0; i < n; ++i)
-            reinterpret_cast<void (__thiscall*)(uint8_t*, uint8_t)>(ADDR_GUI_CLEAR_FOCUS)(scope, clear[i]);
-    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("[dlc] alert focus: clear threw"); }
+        for (int i = 0; i < n; ++i) {
+            reinterpret_cast<void (__thiscall*)(uint8_t*, uint8_t)>(ADDR_GUI_CLEAR_FOCUS)(scope, ctrl[i]);
+            if (!before[i]) continue;
+            it  = *reinterpret_cast<uint8_t**>(scope + 84);
+            end = *reinterpret_cast<uint8_t**>(scope + 88);
+            for (; it && it < end; it += 60)
+                if (it[0] == ctrl[i]) *reinterpret_cast<uint32_t*>(it + 4) = before[i];
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("[dlc] alert focus: restore threw"); }
 }
 
 // ---- glyphs ----------------------------------------------------------------------------------
