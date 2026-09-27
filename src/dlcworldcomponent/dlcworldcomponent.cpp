@@ -30,7 +30,7 @@
 // components inherit WorldComponent's nullsub_3 there, but PC never exercised any override, so the
 // calls are not extended to classes whose PC implementations were never run.
 //
-// cfg (dlc_dll.cfg): DLC_NO_DWC (host: do not load), DWC_NO_ENGINE_CALLS, DWC_NO_MISSION_ADDON
+// cfg (dlc_dll.cfg): DLC_NO_DWC (host: do not load), DWC_NO_ENGINE_CALLS, DWC_NO_MISSION_ADDON, DWC_NO_SETTINGS_ADDON
 // =================================================================================================
 #include <windows.h>
 #include <intrin.h>
@@ -138,7 +138,7 @@ static const char* NameOf(void* obj) {
 // ---- addon bodies not ported yet: report, keep arity ---------------------------------------------
 // X360 vtables (DLCAddon base slots 12..16 = nullsub 0x8258A758):
 //   DLCMissionAddon          0x8200E278  12 sub_821BF9B8  13 sub_82189DB0              (PORTED)
-//   DLCGameplaySettingsAddon 0x82051170  12 sub_82693698  13 sub_826936A8
+//   DLCGameplaySettingsAddon 0x82051170  12 sub_82693698  13 sub_826936A8              (PORTED)
 //   DLCGraphAddon            0x8200EB78  12 sub_821AFE98  13 sub_821CE7E0  14 sub_821B0000  15 sub_821969B0
 //   DLCLocalizationAddon     0x8200EBC0  12 sub_821BF7C0  13 sub_821B0210
 //   DLCGamePlayAddon         0x820503F8  14 sub_82693620  15 sub_82693628  (thunks 8268D9F8 / 8268DAC0)
@@ -146,8 +146,6 @@ static const char* NameOf(void* obj) {
 //                                        (12/13 thunk DLCManagedObjectAddon sub_821F2658 / sub_821D75E0)
 struct UnportedSlot { uint32_t hash; int slot; const char* x360; const char* what; int reported; };
 static UnportedSlot g_unported[] = {
-    { 0x4252BF9Cu, 12, "sub_82693698", "GameplaySettingsMgr(dword_82E09508)+916 = this", 0 },
-    { 0x4252BF9Cu, 13, "sub_826936A8", "GameplaySettingsMgr(dword_82E09508)+916 = 0", 0 },
     { 0x68587BF5u, 12, "sub_821AFE98", "append Variables into Graph+84 (dinput8 tick imitates)", 0 },
     { 0x68587BF5u, 14, "sub_821B0000", "register graph (sub_82444730) + re-add missing Variables (dinput8 tick imitates)", 0 },
     { 0x4CF9455Eu, 12, "sub_821BF7C0", "request the current language's LocalizationPackage on demand", 0 },
@@ -313,6 +311,78 @@ static void GamePlayAddonSet(void* self, bool on) {
 
 extern "C" void __fastcall GamePlayAddonActivate(void* self, void*)   { GamePlayAddonSet(self, true); }
 extern "C" void __fastcall GamePlayAddonDeactivate(void* self, void*) { GamePlayAddonSet(self, false); }
+
+// ---- DLCGameplaySettingsAddon (X360 vtable 0x82051170) ---------------------------------------------
+// slot 12 X360 sub_82693698:  GameplaySettingsMgr(dword_82E09508)+916 = this
+// slot 13 X360 sub_826936A8:  GameplaySettingsMgr+916 = 0
+// Every X360 accessor of an overridable setting (sub_8263E238..sub_8263E410) is
+//     ov = mgr+916;  ov ? ov->field : mgr->field        (setters write the same way)
+// so while the Epilogue's addon is applied the game reads the ADDON's values:
+//     addon +8  (u64)  <- mgr +0x08      addon +24 (f32) <- mgr +0x3C
+//     addon +16 (u32)  <- mgr +0x20      addon +28 (f32) <- mgr +0x94   Elika join cooldown (sub_826CD7F0)
+//     addon +20 (u32)  <- mgr +0x24      addon +40 (f32) <- mgr +0x4C   Elika knock-down duration (sub_8279DFA0)
+//                                        addon +44 (f32) <- mgr +0x50   Elika down-wait (sub_8279DFA0)
+//                                        addon +48 (u32) <- mgr +0x88
+// PC's manager is dword_F37F64 with the same field offsets -- measured at every PC reader of the fields
+// ported here: +0x4C/+0x50 sub_75D500 (= X360 sub_8279DFA0), +0x94 sub_82CF40 (= sub_826CD7F0),
+// +0x3C sub_802A40 (= sub_827206F0), +0x88 sub_7DBC00 (= sub_826F1A08). PC has no +916 override and reads
+// the fields directly, so apply copies the addon's values in (saving the manager's) and unapply restores
+// them: the same values seen by every reader, and the manager's own values back afterwards, exactly as on
+// console (where the manager is never written while the override is set).
+// +0x08 / +0x20 / +0x24 are NOT ported: their only X360 reader is sub_826CE1B8 (FM+2996/+3000 difficulty
+// scaling), which has no PC twin -- writing them would change fields no PC code was shown to read.
+// Epilogue values (DLCWorld resource dec10069): +24 0.1, +28 0, +40 60, +44 3, +48 2.
+static const uintptr_t ADDR_GAMEPLAY_SETTINGS_PTR = 0x00F37F64;
+struct GpsField { uint32_t addonOff, mgrOff; const char* what; };
+static const GpsField kGpsFields[] = {
+    { 24, 0x3C, "+0x3C (CA QTE, sub_802A40)" },
+    { 28, 0x94, "+0x94 Elika join cooldown" },
+    { 40, 0x4C, "+0x4C Elika knock-down duration" },
+    { 44, 0x50, "+0x50 Elika down-wait" },
+    { 48, 0x88, "+0x88 (sub_7DBC00)" },
+};
+static bool     g_noSettingsAddon = false;
+static void*    g_gpsOwner = nullptr;                 // the addon currently applied
+static uint32_t g_gpsMgr = 0;
+static uint32_t g_gpsSaved[sizeof(kGpsFields) / sizeof(kGpsFields[0])];
+
+extern "C" void __fastcall GameplaySettingsAddonApply(uint8_t* self, void*, void* worldRef) {
+    (void)worldRef;
+    const uint32_t mgr = *reinterpret_cast<uint32_t*>(ADDR_GAMEPLAY_SETTINGS_PTR);
+    Log("  DLCGameplaySettingsAddon %p APPLY (X360 sub_82693698: GameplaySettingsMgr+916 = this) mgr=%08x%s",
+        self, mgr, g_noSettingsAddon ? "  [DWC_NO_SETTINGS_ADDON: skipped]" : "");
+    if (g_noSettingsAddon || !mgr || IsBadWritePtr(reinterpret_cast<void*>(mgr), 0x98) || IsBadReadPtr(self, 52)) return;
+    __try {
+        const bool fresh = !g_gpsOwner || g_gpsMgr != mgr;   // re-apply keeps the manager's saved values
+        for (size_t i = 0; i < sizeof(kGpsFields) / sizeof(kGpsFields[0]); ++i) {
+            uint32_t* m = reinterpret_cast<uint32_t*>(mgr + kGpsFields[i].mgrOff);
+            const uint32_t v = *reinterpret_cast<uint32_t*>(self + kGpsFields[i].addonOff);
+            if (fresh) g_gpsSaved[i] = *m;
+            float fo, fn; memcpy(&fo, &g_gpsSaved[i], 4); memcpy(&fn, &v, 4);
+            Log("    %-34s %08x (%g) -> %08x (%g)", kGpsFields[i].what, g_gpsSaved[i], fo, v, fn);
+            *m = v;
+        }
+        g_gpsOwner = self; g_gpsMgr = mgr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("    DLCGameplaySettingsAddon apply FAULTED (code %08X)", GetExceptionCode());
+    }
+}
+extern "C" void __fastcall GameplaySettingsAddonUnapply(uint8_t* self, void*, void* worldRef) {
+    (void)worldRef;
+    Log("  DLCGameplaySettingsAddon %p UNAPPLY (X360 sub_826936A8: GameplaySettingsMgr+916 = 0) owner=%p", self, g_gpsOwner);
+    if (g_noSettingsAddon || !g_gpsOwner || g_gpsOwner != self) return;
+    const uint32_t mgr = *reinterpret_cast<uint32_t*>(ADDR_GAMEPLAY_SETTINGS_PTR);
+    __try {
+        if (mgr && mgr == g_gpsMgr && !IsBadWritePtr(reinterpret_cast<void*>(mgr), 0x98))
+            for (size_t i = 0; i < sizeof(kGpsFields) / sizeof(kGpsFields[0]); ++i)
+                *reinterpret_cast<uint32_t*>(mgr + kGpsFields[i].mgrOff) = g_gpsSaved[i];
+        else
+            Log("    manager changed (%08x -> %08x) -- nothing to restore", g_gpsMgr, mgr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("    DLCGameplaySettingsAddon unapply FAULTED (code %08X)", GetExceptionCode());
+    }
+    g_gpsOwner = nullptr; g_gpsMgr = 0;
+}
 
 // ---- DLCWorldComponent (X360 vtable 0x8200FAD0) ----------------------------------------------------
 // Layout: +8 World reference, +12/+16 DLCAddons (handle DArray, PC packing), +20 active byte.
@@ -511,6 +581,7 @@ extern "C" __declspec(dllexport) bool DwcInit(const DwcHost* host) {
     g_host = host;
     g_noMissionAddon = CfgHas("DWC_NO_MISSION_ADDON");
     g_noGameplayAddon = CfgHas("DWC_NO_GAMEPLAY_ADDON");
+    g_noSettingsAddon = CfgHas("DWC_NO_SETTINGS_ADDON");
 
     for (auto& r : g_rows) {
         r.vt = host->ClassVtable(r.hash);
@@ -539,14 +610,19 @@ extern "C" __declspec(dllexport) bool DwcInit(const DwcHost* host) {
             r.vt[12] = reinterpret_cast<void*>(&MissionAddonApply);
             r.vt[13] = reinterpret_cast<void*>(&MissionAddonUnapply);
         }
+        if (r.hash == 0x4252BF9Cu) {        // DLCGameplaySettingsAddon
+            r.vt[12] = reinterpret_cast<void*>(&GameplaySettingsAddonApply);
+            r.vt[13] = reinterpret_cast<void*>(&GameplaySettingsAddonUnapply);
+        }
         if (r.hash == 0x5939F4B8u) {        // DLCGamePlayAddon
             r.vt[14] = reinterpret_cast<void*>(&GamePlayAddonActivate);
             r.vt[15] = reinterpret_cast<void*>(&GamePlayAddonDeactivate);
         }
     }
-    Log("installed DLCWorldComponent slots 12..19 and DLCAddon slots 12..16 (mission addon %s, gameplay addon %s)",
+    Log("installed DLCWorldComponent slots 12..19 and DLCAddon slots 12..16 (mission addon %s, gameplay addon %s, settings addon %s)",
         g_noMissionAddon ? "DISABLED by DWC_NO_MISSION_ADDON" : "ported",
-        g_noGameplayAddon ? "DISABLED by DWC_NO_GAMEPLAY_ADDON" : "ported");
+        g_noGameplayAddon ? "DISABLED by DWC_NO_GAMEPLAY_ADDON" : "ported",
+        g_noSettingsAddon ? "DISABLED by DWC_NO_SETTINGS_ADDON" : "ported");
 
     if (CfgHas("DWC_NO_ENGINE_CALLS")) {
         Log("DWC_NO_ENGINE_CALLS: post-load vt[12] / World slot 8 vt[13] NOT restored");

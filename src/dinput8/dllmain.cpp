@@ -10279,6 +10279,7 @@ static LONG LogSehAndHandle(EXCEPTION_POINTERS* ep, const char* what) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+static void EpilogueLabelTick();
 extern "C" void __cdecl MenuStateProbe(void* state) {
     g_menuStateLive = state;
     __try {
@@ -10290,6 +10291,7 @@ extern "C" void __cdecl MenuStateProbe(void* state) {
         InterlockedExchange(&g_skipMenuUpdate, 1);
         return;
     }
+    EpilogueLabelTick();                             // late "Extras" text on the Epilogue row -> "Epilogue"
     AlertPadTick();                                  // Elika button -> Load game (no event is raised for it)
     AlertFocusTick();                                // clear the alert page's remembered button
     AlertExitTick(state);                           // alert answer -> menu exit animation -> choice
@@ -11300,6 +11302,18 @@ typedef void* (__thiscall* GetElemFn)(void* obj, void* tag);          // vtable 
 // +0x1C length, +0x20 capacity, +0x24 key).
 static const size_t LOC_OBJECT_SIZE = 0x40;
 static uint8_t g_epilogueLoc[LOC_OBJECT_SIZE];
+static bool    g_epilogueLocReady = false;     // g_epilogueLoc holds a clone of Extras' loc object
+
+// The row's text elements, kept so EpilogueLabelTick can finish the relabel later. sub_79D560 binds
+// the row's text through sub_C3BC10 -> sub_4E94A0(id), a lookup in the localization table that
+// returns 0 while that table is not loaded yet -- the elements are then filled with Extras' string
+// a moment AFTER this build ran, and a one-shot relabel finds nothing ("relabelled 0") and the row
+// reads "Extras". So the elements are remembered and re-checked every main-menu frame.
+static void*    g_epiList  = nullptr;
+static void*    g_epiVis   = nullptr;
+static int      g_epiIndex = -1;
+static uint32_t g_epiKey   = 0;
+static void*    g_epiElems[7] = {};
 
 extern "C" void __cdecl AddEpilogueItem(void* list, int arg4) {
     uint8_t temp[0x1C];
@@ -11342,6 +11356,8 @@ extern "C" void __cdecl AddEpilogueItem(void* list, int arg4) {
     __try {
         uint32_t extrasKey = *reinterpret_cast<uint32_t*>(ADDR_ASSET_PAIR_EXTRAS_B);
         int replaced = 0;
+        g_epiList = list; g_epiVis = vis; g_epiIndex = index; g_epiKey = extrasKey;
+        for (int ci = 0; ci <= 6; ++ci) g_epiElems[ci] = nullptr;
         for (int ci = 0; ci <= 6; ++ci) {
             void* child = reinterpret_cast<GetChildFn>(ADDR_SUB_ABF2A0)(vis, ci);
             if (!child || IsBadReadPtr(child, 16)) { Log("[dlc] Epilogue row: child %d -> no element", ci); continue; }
@@ -11351,9 +11367,13 @@ extern "C" void __cdecl AddEpilogueItem(void* list, int arg4) {
             if (!vt || IsBadReadPtr(vt, 12)) { Log("[dlc] Epilogue row: child %d -> no vtable", ci); continue; }
             void* elem = reinterpret_cast<GetElemFn>(vt[2])(obj, reinterpret_cast<void*>(0x00FA1344));
             if (!elem || IsBadReadPtr(elem, 0x5C)) { Log("[dlc] Epilogue row: child %d -> cast failed (token FA1344 = %08x)", ci, *reinterpret_cast<uint32_t*>(0x00FA1344)); continue; }
+            g_epiElems[ci] = elem;
             void** slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(elem) + 0x58);
             void* locObj = *slot;
-            if (!locObj || IsBadReadPtr(locObj, LOC_OBJECT_SIZE)) continue;
+            if (!locObj || IsBadReadPtr(locObj, LOC_OBJECT_SIZE)) {
+                Log("[dlc] Epilogue row: child %d elem=%p has no loc object yet -- relabelled later", ci, elem);
+                continue;
+            }
             uint32_t key = *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(locObj) + 0x24);
             Log("[dlc] Epilogue row: child %d elem=%p loc=%p key=%08x", ci, elem, locObj, key);
             if (key != extrasKey) continue;
@@ -11362,6 +11382,7 @@ extern "C" void __cdecl AddEpilogueItem(void* list, int arg4) {
                 *reinterpret_cast<const wchar_t**>(g_epilogueLoc + 0x0C) = kEpilogueLabel;
                 *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x1C) = g_epilogueStr.length;
                 *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x20) = 15;
+                g_epilogueLocReady = true;
             }
             *slot = g_epilogueLoc;
             ++replaced;
@@ -11370,6 +11391,40 @@ extern "C" void __cdecl AddEpilogueItem(void* list, int arg4) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[dlc] Epilogue row: loc probe threw");
     }
+}
+
+// Every main-menu frame (MenuStateProbe): finish the relabel for any row text element that got its
+// loc object only after the build (see g_epiElems). Only touches the elements while the list still
+// holds our row: its entry at g_epiIndex must still point at the visual we bound.
+static void EpilogueLabelTick() {
+    if (!g_epiVis || !g_epiList) return;
+    __try {
+        uint8_t* b = reinterpret_cast<uint8_t*>(g_epiList);
+        if (IsBadReadPtr(b, 0x88)) { g_epiVis = nullptr; return; }
+        uint8_t* begin = *reinterpret_cast<uint8_t**>(b + 0x80);
+        uint8_t* end   = *reinterpret_cast<uint8_t**>(b + 0x84);
+        if (!begin || !end || end < begin || g_epiIndex < 0 ||
+            static_cast<int>((end - begin) / MENU_ENTRY_STRIDE) <= g_epiIndex) { g_epiVis = nullptr; return; }
+        uint8_t* entry = begin + g_epiIndex * MENU_ENTRY_STRIDE;
+        if (IsBadReadPtr(entry, 0x50) || *reinterpret_cast<void**>(entry + 0x4C) != g_epiVis) { g_epiVis = nullptr; return; }
+        for (int ci = 0; ci <= 6; ++ci) {
+            uint8_t* elem = reinterpret_cast<uint8_t*>(g_epiElems[ci]);
+            if (!elem || IsBadReadPtr(elem, 0x5C)) continue;
+            void** slot = reinterpret_cast<void**>(elem + 0x58);
+            void* locObj = *slot;
+            if (!locObj || locObj == g_epilogueLoc || IsBadReadPtr(locObj, LOC_OBJECT_SIZE)) continue;
+            if (*reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(locObj) + 0x24) != g_epiKey) continue;
+            if (!g_epilogueLocReady) {
+                memcpy(g_epilogueLoc, locObj, LOC_OBJECT_SIZE);
+                *reinterpret_cast<const wchar_t**>(g_epilogueLoc + 0x0C) = kEpilogueLabel;
+                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x1C) = g_epilogueStr.length;
+                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x20) = 15;
+                g_epilogueLocReady = true;
+            }
+            *slot = g_epilogueLoc;
+            Log("[dlc] Epilogue row: child %d got Extras' text after the build -- relabelled late", ci);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g_epiVis = nullptr; }
 }
 
 // Called in place of the Quit AddItem: add our entry first (same list, same trailing argument),
@@ -14099,6 +14154,28 @@ static uint32_t ChargeMoveset(uint32_t comp) {
 //     addon+60      TargetAnimSet          (a reference to an AnimSet)
 //     addon+64/68   AdditionalAnimTable    (AnimPair[], ptr + packed)
 //     AnimSet+12/16 AnimTable              (AnimPair[], ptr + packed)   name hash b10ff38e
+// Ref slot = {obj, refcount, flags, uid}: the uid and (if loaded) the object behind it.
+static uint32_t RefSlotUid(uint32_t slot) {
+    uint32_t v = 0;
+    return (slot && !IsBadReadPtr(reinterpret_cast<void*>(slot), 16) && ChargeReadU32(slot + 12, &v)) ? v : 0;
+}
+static uint32_t RefSlotObj(uint32_t slot) {
+    uint32_t v = 0, fl = 0;
+    if (!slot || IsBadReadPtr(reinterpret_cast<void*>(slot), 16) || !ChargeReadU32(slot + 8, &fl) ||
+        !(fl & 0x10000000u)) return 0;
+    return ChargeReadU32(slot, &v) ? v : 0;
+}
+// An object's uid through the registry slot its +4 indexes (sub_5137B0 / sub_513680).
+static uint32_t ObjUidOf(uint32_t obj) {
+    __try {
+        uint32_t packed = 0, pages = 0, page = 0, uid = 0;
+        if (!obj || !ChargeReadU32(obj + 4, &packed)) return 0;
+        const uint32_t idx = (packed & 0xE3FFFFFFu) - 1;
+        if (idx == 0xFFFFFFFFu || !ChargeReadU32(0x00E483B0 + 112, &pages) || !pages) return 0;
+        if (!ChargeReadU32(pages + 12 * (idx >> 14), &page) || !page) return 0;
+        return ChargeReadU32(page + 16 * (idx & 0x3FFF) + 12, &uid) ? uid : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
 static uint32_t g_animMerged[8] = {0};
 static int      g_animMergedN = 0;
 
@@ -14123,19 +14200,44 @@ static bool ChargeMergeAnimTable(uint32_t addon) {
                 "resolved yet -- will retry", addon, nPairs, setRef);
         return false;
     }
+    static uint32_t s_quietLogged[8] = {0}; static int s_quietN = 0;
+    auto once = [&](void) -> bool {
+        for (int i = 0; i < s_quietN; ++i) if (s_quietLogged[i] == addon) return false;
+        if (s_quietN < 8) s_quietLogged[s_quietN++] = addon;
+        return true;
+    };
     if (IsBadReadPtr(reinterpret_cast<void*>(animSet), 20) || !pairsPtr ||
-        IsBadReadPtr(reinterpret_cast<void*>(pairsPtr), nPairs * 8)) return false;
+        IsBadReadPtr(reinterpret_cast<void*>(pairsPtr), nPairs * 8)) {
+        if (once()) Log("[charge] animtable: addon %08x AnimSet %08x / pairs %08x unreadable -- not merged",
+                        addon, animSet, pairsPtr);
+        return false;
+    }
 
     uint32_t dstPtr = *reinterpret_cast<uint32_t*>(animSet + 12);
     uint32_t dstPk  = *reinterpret_cast<uint32_t*>(animSet + 16);
     uint32_t nDst   = dstPk & 0x3FFF;
-    if (nDst > 4096) return false;
+    if (nDst > 4096) {
+        if (once()) Log("[charge] animtable: addon %08x AnimSet %08x table count %u implausible -- not merged",
+                        addon, animSet, nDst);
+        return false;
+    }
     // Already merged means the DLC pairs are IN the table, not "merged once": a save load can rebuild
     // the AnimSet's table while the addon object stays the same.
     if (dstPtr && nDst && !IsBadReadPtr(reinterpret_cast<void*>(dstPtr), nDst * 8)) {
         for (uint32_t i = 0; i < nDst; ++i)
-            if (memcmp(reinterpret_cast<void*>(dstPtr + i * 8), reinterpret_cast<void*>(pairsPtr), 8) == 0)
+            if (memcmp(reinterpret_cast<void*>(dstPtr + i * 8), reinterpret_cast<void*>(pairsPtr), 8) == 0) {
+                if (once()) {
+                    Log("[charge] animtable: addon %08x -- AnimSet %08x (uid %08x) already holds its first pair at "
+                        "[%u] of %u; %u pairs:", addon, animSet, ObjUidOf(animSet), i, nDst, nPairs);
+                    for (uint32_t k = 0; k < nPairs && k < 12; ++k) {
+                        const uint32_t sr = *reinterpret_cast<uint32_t*>(pairsPtr + k * 8);
+                        const uint32_t dr = *reinterpret_cast<uint32_t*>(pairsPtr + k * 8 + 4);
+                        Log("[charge]   pair[%u] src ref %08x (uid %08x obj %08x) -> dst ref %08x (uid %08x obj %08x)", k,
+                            sr, RefSlotUid(sr), RefSlotObj(sr), dr, RefSlotUid(dr), RefSlotObj(dr));
+                    }
+                }
                 return true;
+            }
     }
     uint32_t total = nDst + nPairs;
     void* buf = EngineAlloc(total * 8);

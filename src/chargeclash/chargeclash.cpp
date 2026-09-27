@@ -289,6 +289,10 @@ static void Log(const char* fmt, ...) {
 //      The fix puts console's test back: at 0x7EA933, a null duel+828 goes to loc_7EAA03, console's
 //      non-player branch, and everything else runs as before.
 //
+// [D14] ELIKA'S JOIN TELEPORT.  Always on; cfg `cc_keep_pc_elika_join` restores PC's. Console skips
+//      the fight-start "Elika is far, bring her to the Prince" teleport in the Epilogue unless there
+//      is height between them or no line of sight (FM[2978]); PC dropped the gate. Notes at the patch.
+//
 // [D13] THE CLASH CAMERA'S CUT, IN THE SAME FRAME.  Always on; cfg `cc_keep_late_clash_cut` restores
 //      PC's timing. PC's camera manager runs before the fight update, so the clash start shot's cut
 //      landed one frame after the snap/spacing teleport and that frame was drawn from the old camera.
@@ -1792,6 +1796,111 @@ static void InstallGoalEventProbe() {
     VirtualProtect(f, 9, old, &old);
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
     Log("[cc] GOALEVT probe installed on sub_8290A0 (read-only, 15 s after each clash)");
+}
+
+// [D14] ELIKA'S JOIN TELEPORT -- console's Epilogue gate, restored.  Always on; cfg
+//      `cc_keep_pc_elika_join` restores PC's.
+//      When Elika's fight record is created, the fight update (PC sub_8173A0, X360 sub_82732C90)
+//      teleports her beside the Prince if she is far away -- dist > 8, or dist > 5 with more than 0.2
+//      of height between them, or no line of sight (sub_8AF330 / sub_82359628) -- and sets
+//      FM[+2160] (X360 +2976), which makes the join (sub_82CE50 / sub_82746B88) send her DuelEvent 45.
+//      Console adds one gate PC dropped, on that branch only:
+//          if (!FM[2978] || (dist > 5 && |dz| > 0.2) || lineBlocked)  teleport
+//      FM[2978] is set at fight start (sub_82730F88) when the world carries a DLCWorldComponent
+//      (sub_8247A870(world, 0xB98B6142)) -- the Epilogue. So in the Epilogue a knocked-down Elika left
+//      where the scene put her is NOT pulled to the Prince for being far away on open ground. PC has
+//      no FM[2978]; "the world has a DLCWorldComponent" is "the current world is DLCWorld".
+//      Patch A (0x817593, the dist > 8 compare) keeps the line-of-sight result (al, v15); patch B
+//      (0x8175E3, the new-record branch) applies console's gate and, when it says no, goes to
+//      0x817706 with the return value still 1, as console's loc_827330A0 does.
+static const uintptr_t ADDR_JOIN_DIST8   = 0x00817593;   // comiss xmm0,[D31158]; ja 0x8175A4 (9 bytes)
+static const uintptr_t ADDR_JOIN_NEWREC  = 0x008175E3;   // jnz loc_8176B1 (0F 85 C8 00 00 00)
+static uintptr_t g_join81759C = 0x0081759C, g_join8175A4 = 0x008175A4, g_join8175E9 = 0x008175E9;
+static uintptr_t g_join8176B1 = 0x008176B1, g_join817706 = 0x00817706;
+static uint8_t   g_joinLos = 0;
+static const float kJoinEight = 8.0f;
+static bool      g_joinGate = true;
+
+static bool IsDlcWorld() {
+    __try {
+        uint32_t mgr = *reinterpret_cast<uint32_t*>(0x00F382E8);          // world manager
+        if (!mgr) return false;
+        uint32_t* h = *reinterpret_cast<uint32_t**>(mgr + 64);           // current-world handle
+        return h && !IsBadReadPtr(h, 16) && h[3] == 0x60AE0000u;         // DLCWorld
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+extern "C" int __stdcall ElikaJoinGate(float dist, float dz) {
+    const bool height = dist > 5.0f && fabsf(dz) > 0.2f;
+    const bool los = g_joinLos != 0;
+    const bool dlc = IsDlcWorld();
+    const bool skip = g_joinGate && dlc && !height && !los;
+    Log("[elika] [D14] join teleport: dist %.2f dz %.2f height %d lineBlocked %d epilogue %d -> %s", dist, dz,
+        (int)height, (int)los, (int)dlc, skip ? "SKIPPED (console: Epilogue, far on open ground)" : "teleport (as console)");
+    return skip ? 1 : 0;
+}
+
+__declspec(naked) static void JoinDist8Stub() {
+    __asm {
+        mov  byte ptr [g_joinLos], al       // v15: sub_8AF330 said the line is blocked
+        comiss xmm0, dword ptr [kJoinEight] // displaced: comiss xmm0, ds:dword_D31158 (8.0)
+        ja   to_a4                          // displaced: ja 0x8175A4
+        jmp  dword ptr [g_join81759C]
+    to_a4:
+        jmp  dword ptr [g_join8175A4]
+    }
+}
+
+__declspec(naked) static void JoinNewRecStub() {
+    __asm {
+        jz   not_new                        // flags from `cmp byte [esp+1Ah], 0` (v28)
+        push eax                            // eax/ecx/edx carry the clock into 0x8176B1
+        push ecx
+        push edx
+        mov  eax, [esp+12+58h]              // dz  (var_108)
+        push eax
+        mov  eax, [esp+16+70h]              // dist (var_F0)
+        push eax
+        call ElikaJoinGate
+        test eax, eax
+        pop  edx
+        pop  ecx
+        pop  eax
+        jnz  skip
+        jmp  dword ptr [g_join8176B1]
+    skip:
+        jmp  dword ptr [g_join817706]
+    not_new:
+        jmp  dword ptr [g_join8175E9]
+    }
+}
+
+static void InstallElikaJoinGate() {
+    static const uint8_t kA[9] = { 0x0F, 0x2F, 0x05, 0x58, 0x11, 0xD3, 0x00, 0x77, 0x08 };
+    static const uint8_t kB[6] = { 0x0F, 0x85, 0xC8, 0x00, 0x00, 0x00 };
+    uint8_t* a = reinterpret_cast<uint8_t*>(ADDR_JOIN_DIST8);
+    uint8_t* b = reinterpret_cast<uint8_t*>(ADDR_JOIN_NEWREC);
+    if (memcmp(a, kA, 9) != 0 || memcmp(b, kB, 6) != 0) {
+        Log("[elika] [D14] sub_8173A0 bytes not as expected -- join gate not installed");
+        return;
+    }
+    DWORD old = 0;
+    if (VirtualProtect(a, 9, PAGE_EXECUTE_READWRITE, &old)) {
+        a[0] = 0xE9;
+        *reinterpret_cast<int32_t*>(a + 1) =
+            static_cast<int32_t>(reinterpret_cast<uintptr_t>(&JoinDist8Stub) - (ADDR_JOIN_DIST8 + 5));
+        a[5] = a[6] = a[7] = a[8] = 0x90;
+        VirtualProtect(a, 9, old, &old);
+    }
+    if (VirtualProtect(b, 6, PAGE_EXECUTE_READWRITE, &old)) {
+        b[0] = 0xE9;
+        *reinterpret_cast<int32_t*>(b + 1) =
+            static_cast<int32_t>(reinterpret_cast<uintptr_t>(&JoinNewRecStub) - (ADDR_JOIN_NEWREC + 5));
+        b[5] = 0x90;
+        VirtualProtect(b, 6, old, &old);
+    }
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[elika] [D14] Elika join teleport: console's Epilogue gate installed (sub_8173A0 0x817593 / 0x8175E3)");
 }
 
 // DIAGNOSTIC (2026-09-25), read-only: every camera switch, sub_A4C970(camera, force) (cdecl) -- the
@@ -3525,6 +3634,8 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     InstallGoalEventProbe();
     if (host->CfgHas && host->CfgHas("cc_keep_late_clash_cut")) g_sameFrameCut = false;
     InstallCamSwitchProbe();
+    if (host->CfgHas && host->CfgHas("cc_keep_pc_elika_join")) g_joinGate = false;
+    InstallElikaJoinGate();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallEdgeScanRecorder();
     InstallSetGraphProbe();
     InstallPopStateProbe();
