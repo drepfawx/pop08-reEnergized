@@ -549,6 +549,80 @@ static void* g_wce2Vtable[VTABLE_COPY_SLOTS];
 static bool g_wce2VtableInit = false;
 
 // ---------------------------------------------------------------------------------------------
+// The DLC ContentPackage's WorldDisplayName list, kept by the WorldContentElement2 deserializer:
+// n x {u32 language (1 English, 2 French, 3 Spanish, 5 German, 8 Italian, ...), WString}. The
+// language enum is the one currentLanguage() (sub_51F1F0) returns -- English reads back as 1.
+static uint8_t* g_dlcDisplayNames = nullptr;
+static uint32_t g_dlcDisplayNameCount = 0;
+
+// Our own copy of the display names, taken straight off the stream as the deserializer reads them
+// ([u32 char count][UTF-16 chars], e.g. 08000000 "Epilogue"). The ContentPackage is usually read
+// with no arena, in which case the engine keeps nothing we could point at later.
+static wchar_t  g_dlcNameText[16][65];
+static uint32_t g_dlcNameLang[16];
+static int      g_dlcNameN = 0;
+static void CaptureDisplayName(uint32_t lang, void* stream);   // defined after CursorOf
+
+// The WString slot of a WorldDisplayName: either the characters directly, or an engine string
+// object whose first field points at them. Accept whichever reads as a short printable string.
+static const wchar_t* PlausibleWText(const void* v) {
+    const void* cand[2] = { v, nullptr };
+    __try { if (v && !IsBadReadPtr(v, 4)) cand[1] = *reinterpret_cast<const void* const*>(v); }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    for (const void* c : cand) {
+        const wchar_t* t = reinterpret_cast<const wchar_t*>(c);
+        __try {
+            if (!t || IsBadReadPtr(t, 130) || !t[0]) continue;
+            int len = 0; bool ok = true;
+            while (len < 65 && t[len]) { if (t[len] < 0x20) { ok = false; break; } ++len; }
+            if (ok && len > 0 && len <= 64) return t;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    return nullptr;
+}
+
+// The Epilogue's display name in the game's current language, straight from the DLC's own data
+// (falls back to the English entry, then to "Epilogue" if the list was never read).
+static const wchar_t* DlcDisplayName() {
+    static const wchar_t* cached = nullptr; static int cachedLang = -2, cachedN = -1;
+    int lang = -1;
+    __try { lang = reinterpret_cast<int (__cdecl*)()>(0x0051F1F0)(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (cached && lang == cachedLang && g_dlcNameN == cachedN) return cached;
+    const wchar_t* pick = nullptr; const wchar_t* eng = nullptr;
+    for (int k = 0; k < g_dlcNameN; ++k) {
+        if (static_cast<int>(g_dlcNameLang[k]) == lang) pick = g_dlcNameText[k];
+        if (g_dlcNameLang[k] == 1) eng = g_dlcNameText[k];
+    }
+    if (!pick && !eng) __try {
+        for (uint32_t k = 0; g_dlcDisplayNames && k < g_dlcDisplayNameCount && k < 64; ++k) {
+            uint32_t l = *reinterpret_cast<uint32_t*>(g_dlcDisplayNames + k * 8);
+            const wchar_t* t = PlausibleWText(*reinterpret_cast<const void**>(g_dlcDisplayNames + k * 8 + 4));
+            if (!t) continue;
+            if (static_cast<int>(l) == lang) pick = t;
+            if (l == 1) eng = t;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { pick = eng = nullptr; }
+    static bool dumped = false;
+    if (!pick && !eng && !dumped && g_dlcDisplayNames) {       // show what the slots really hold
+        dumped = true;
+        __try {
+            for (uint32_t k = 0; k < g_dlcDisplayNameCount && k < 8; ++k) {
+                const uint32_t* e = reinterpret_cast<const uint32_t*>(g_dlcDisplayNames + k * 8);
+                const uint32_t* v = reinterpret_cast<const uint32_t*>(e[1]);
+                if (v && !IsBadReadPtr(v, 16))
+                    Log("[dlc] display name slot %u: lang=%u val=%08x -> %08x %08x %08x %08x", k, e[0], e[1], v[0], v[1], v[2], v[3]);
+                else
+                    Log("[dlc] display name slot %u: lang=%u val=%08x (unreadable)", k, e[0], e[1]);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    const wchar_t* r = pick ? pick : eng ? eng : L"Epilogue";
+    if (r != cached) Log("[dlc] Epilogue display name for language %d: \"%S\" (%s, %d captured)", lang, r,
+                         pick ? "DLC WorldDisplayName" : eng ? "English fallback" : "built-in fallback", g_dlcNameN);
+    cached = r; cachedLang = lang; cachedN = g_dlcNameN;
+    return r;
+}
+
 // WorldContentElement2::Deserialize -- vtable SLOT 2, ported from PS3's FUN_00dc8ba0.
 //
 // Why this is needed: deserialization in this engine is HAND-WRITTEN per class, not a reflective
@@ -807,6 +881,22 @@ static void* CursorOf(void* stream) {
 }
 
 
+static void CaptureDisplayName(uint32_t lang, void* stream) {
+    __try {
+        const uint8_t* cur = reinterpret_cast<const uint8_t*>(CursorOf(stream));
+        if (!cur || IsBadReadPtr(cur, 4)) return;
+        uint32_t n = *reinterpret_cast<const uint32_t*>(cur);
+        if (n == 0 || n > 64 || IsBadReadPtr(cur + 4, n * 2)) return;
+        const wchar_t* src = reinterpret_cast<const wchar_t*>(cur + 4);
+        int slot = -1;
+        for (int k = 0; k < g_dlcNameN; ++k) if (g_dlcNameLang[k] == lang) slot = k;   // re-read: refresh
+        if (slot < 0) { if (g_dlcNameN >= 16) return; slot = g_dlcNameN++; }
+        uint32_t len = 0;
+        for (; len < n && src[len]; ++len) g_dlcNameText[slot][len] = src[len];
+        g_dlcNameText[slot][len] = 0; g_dlcNameLang[slot] = lang;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 extern "C" void __fastcall Wce2Deserialize(void* obj, void* /*edx*/, void* stream) {
     uint8_t* o = reinterpret_cast<uint8_t*>(obj);
     bool trace = (g_wce2DeserCount < 2);
@@ -878,6 +968,7 @@ extern "C" void __fastcall Wce2Deserialize(void* obj, void* /*edx*/, void* strea
                     reinterpret_cast<ReadNFn>(ADDR_SUB_40C020)(stream, hdr2, nullptr, 2));
                 WCE2_STEP("skip elem enum",
                     reinterpret_cast<ReadNFn>(ADDR_SUB_40C020)(stream, &scratch, nullptr, 1));
+                if (ok) CaptureDisplayName(scratch, stream);
                 WCE2_STEP("skip elem wstr", SkipWString(stream));
             }
         }
@@ -891,12 +982,16 @@ extern "C" void __fastcall Wce2Deserialize(void* obj, void* /*edx*/, void* strea
                     reinterpret_cast<ReadNFn>(ADDR_SUB_40C020)(stream, elemHdr, nullptr, 2));
                 WCE2_STEP("arr elem enum",
                     reinterpret_cast<ReadNFn>(ADDR_SUB_40C020)(stream, buf + k * 8, nullptr, 1));
+                if (ok) CaptureDisplayName(*reinterpret_cast<uint32_t*>(buf + k * 8), stream);
                 WCE2_STEP("arr elem wstr",
                     reinterpret_cast<ReadStrFn>(ADDR_SUB_4FA040)(stream, buf + k * 8 + 4, nullptr));
             }
             if (ok) {
                 // Let the engine pack the DArray header itself, as ContentPackage does:
                 //     lea ecx,[esi+18h]; push 1,1,1,1, count, 0, buf; call sub_403030
+                // The DLC's localized display names ("Epilogue", "Epilog", "Épilogue", ...), 8 bytes
+                // each: {language enum, engine WString}. The main-menu row reads its label from here.
+                g_dlcDisplayNames = buf; g_dlcDisplayNameCount = n;
                 __try {
                     reinterpret_cast<SetDArrayFn>(ADDR_SUB_403030)(
                         o + 0x38, buf, 0, static_cast<int>(n), 1, 1, 1, 1);
@@ -11367,17 +11462,13 @@ static const size_t LOC_OBJECT_SIZE = 0x40;
 static uint8_t g_epilogueLoc[LOC_OBJECT_SIZE];
 static bool    g_epilogueLocReady = false;     // g_epilogueLoc holds a clone of Extras' loc object
 
-// The row's text elements, kept so EpilogueLabelTick can finish the relabel later. sub_79D560 binds
-// the row's text through sub_C3BC10 -> sub_4E94A0(id), a lookup in the localization table that
-// returns 0 while that table is not loaded yet -- the elements are then filled with Extras' string
-// a moment AFTER this build ran, and a one-shot relabel finds nothing ("relabelled 0") and the row
-// reads "Extras". So the elements are remembered and re-checked every main-menu frame.
+// Our row: the main-menu list, its index there, and the loc key of the borrowed Extras label.
+// EpilogueApplyLabel re-reads the row from these every main-menu frame.
 static void*    g_epiList  = nullptr;
-static void*    g_epiVis   = nullptr;
 static int      g_epiIndex = -1;
 static uint32_t g_epiKey   = 0;
-static void*    g_epiElems[7] = {};
 
+static void EpilogueApplyLabel(bool atBuild);
 extern "C" void __cdecl AddEpilogueItem(void* list, int arg4) {
     uint8_t temp[0x1C];
     memset(temp, 0, sizeof(temp));
@@ -11401,94 +11492,74 @@ extern "C" void __cdecl AddEpilogueItem(void* list, int arg4) {
         vis, *reinterpret_cast<uint32_t*>(ADDR_ASSET_PAIR_EXTRAS_A),
              *reinterpret_cast<uint32_t*>(ADDR_ASSET_PAIR_EXTRAS_B));
 
-    // The row now renders "Extras", because the second value is a LOCALIZED-STRING ID, not art:
-    // sub_79D560 -> sub_C3BC10 stores sub_4E94A0(id) -- a shared loc-string object, keyed at
-    // +0x24 -- into child element 2 at +0x58. Editing that object in place would rename the real
-    // Extras row too, so we need our own. Walk to the element the same way sub_79D560 does and
-    // dump the resolved object to locate its text.
-    // A row draws its label through more than one child element -- at minimum a normal state and
-    // a highlighted one -- and sub_79D560 only binds children 1 and 2. Replacing just child 2
-    // left the row reading "Epilogue" while selected and "Extras" otherwise. So walk every
-    // child, and repoint any whose resolved loc object is the one Extras uses.
-    //
-    // The loc object embeds a wstring at +0x0C (buffer union, length +0x1C, capacity +0x20) and
-    // its key at +0x24. We clone it into our own storage rather than editing in place, because
-    // that object is SHARED with the real Extras row. Capacity >= 8 selects the pointer form,
-    // which lets the label exceed the 7-character inline limit; the clone lives in this DLL and
-    // is only ever read, so nothing frees it.
+    // The row now renders "Extras": the pair's second value is a LOCALIZED-STRING ID, and
+    // sub_79D560 -> sub_C3BC10 stores the shared loc object for it (key at +0x24) into the row's
+    // text elements at +0x58. EpilogueApplyLabel repoints those elements to our own clone that
+    // carries the DLC's display name -- now, and again every main-menu frame (see there).
+    g_epiList = list; g_epiIndex = index;
+    g_epiKey = *reinterpret_cast<uint32_t*>(ADDR_ASSET_PAIR_EXTRAS_B);
+    EpilogueApplyLabel(true);
+}
+
+// Point every text element of our row at a clone of Extras' loc object that carries the DLC's own
+// display name (DlcDisplayName: the ContentPackage's WorldDisplayName for the current language).
+//
+// Why every main-menu frame, and why the row is re-walked each time instead of remembered: the
+// elements are bound through sub_4E94A0(id), a lookup in the localization table that returns 0
+// while that table is not loaded yet, so they may only get their loc object after the build; and
+// the menu can re-bind or rebuild them later. A remembered-pointer tick that gave up on the first
+// mismatch left the row reading "Extras" for the rest of the session. The clone is only ever
+// read, lives in this DLL, and is rebuilt when the display name changes (language switch).
+static void EpilogueApplyLabel(bool atBuild) {
+    if (!g_epiList || g_epiIndex < 0) return;
     __try {
-        uint32_t extrasKey = *reinterpret_cast<uint32_t*>(ADDR_ASSET_PAIR_EXTRAS_B);
-        int replaced = 0;
-        g_epiList = list; g_epiVis = vis; g_epiIndex = index; g_epiKey = extrasKey;
-        for (int ci = 0; ci <= 6; ++ci) g_epiElems[ci] = nullptr;
+        uint8_t* b = reinterpret_cast<uint8_t*>(g_epiList);
+        if (IsBadReadPtr(b, 0x88)) { g_epiList = nullptr; return; }
+        uint8_t* begin = *reinterpret_cast<uint8_t**>(b + 0x80);
+        uint8_t* end   = *reinterpret_cast<uint8_t**>(b + 0x84);
+        if (!begin || !end || end < begin || static_cast<int>((end - begin) / MENU_ENTRY_STRIDE) <= g_epiIndex) return;
+        void* vis = reinterpret_cast<GetRowVisualFn>(ADDR_SUB_59FB60)(g_epiList, g_epiIndex);
+        if (!vis || IsBadReadPtr(vis, 16)) return;
+        const wchar_t* text = DlcDisplayName();
+        static const wchar_t* cloneText = nullptr;
+        int replaced = 0, pending = 0;
         for (int ci = 0; ci <= 6; ++ci) {
             void* child = reinterpret_cast<GetChildFn>(ADDR_SUB_ABF2A0)(vis, ci);
-            if (!child || IsBadReadPtr(child, 16)) { Log("[dlc] Epilogue row: child %d -> no element", ci); continue; }
+            if (!child || IsBadReadPtr(child, 16)) continue;
             void* obj = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(child) + 12);
-            if (!obj || IsBadReadPtr(obj, 4)) { Log("[dlc] Epilogue row: child %d -> no object", ci); continue; }
+            if (!obj || IsBadReadPtr(obj, 4)) continue;
             void** vt = *reinterpret_cast<void***>(obj);
-            if (!vt || IsBadReadPtr(vt, 12)) { Log("[dlc] Epilogue row: child %d -> no vtable", ci); continue; }
+            if (!vt || IsBadReadPtr(vt, 12)) continue;
             void* elem = reinterpret_cast<GetElemFn>(vt[2])(obj, reinterpret_cast<void*>(0x00FA1344));
-            if (!elem || IsBadReadPtr(elem, 0x5C)) { Log("[dlc] Epilogue row: child %d -> cast failed (token FA1344 = %08x)", ci, *reinterpret_cast<uint32_t*>(0x00FA1344)); continue; }
-            g_epiElems[ci] = elem;
+            if (!elem || IsBadReadPtr(elem, 0x5C)) continue;
             void** slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(elem) + 0x58);
             void* locObj = *slot;
-            if (!locObj || IsBadReadPtr(locObj, LOC_OBJECT_SIZE)) {
-                Log("[dlc] Epilogue row: child %d elem=%p has no loc object yet -- relabelled later", ci, elem);
-                continue;
-            }
-            uint32_t key = *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(locObj) + 0x24);
-            Log("[dlc] Epilogue row: child %d elem=%p loc=%p key=%08x", ci, elem, locObj, key);
-            if (key != extrasKey) continue;
-            if (!replaced) {
-                memcpy(g_epilogueLoc, locObj, LOC_OBJECT_SIZE);
-                *reinterpret_cast<const wchar_t**>(g_epilogueLoc + 0x0C) = kEpilogueLabel;
-                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x1C) = g_epilogueStr.length;
-                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x20) = 15;
-                g_epilogueLocReady = true;
+            if (!locObj) { ++pending; continue; }                      // not bound yet: next frame
+            if (locObj == g_epilogueLoc && cloneText == text) continue; // already ours, current text
+            if (IsBadReadPtr(locObj, LOC_OBJECT_SIZE)) continue;
+            if (locObj != g_epilogueLoc &&
+                *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(locObj) + 0x24) != g_epiKey) continue;
+            if (!g_epilogueLocReady || cloneText != text) {
+                if (locObj != g_epilogueLoc) memcpy(g_epilogueLoc, locObj, LOC_OBJECT_SIZE);
+                uint32_t len = static_cast<uint32_t>(wcslen(text));
+                *reinterpret_cast<const wchar_t**>(g_epilogueLoc + 0x0C) = text;
+                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x1C) = len;
+                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x20) = len < 15 ? 15 : len;  // >= 8: pointer form
+                g_epilogueLocReady = true; cloneText = text;
             }
             *slot = g_epilogueLoc;
             ++replaced;
         }
-        Log("[dlc] Epilogue row: relabelled %d child element(s) -> \"%S\"", replaced, kEpilogueLabel);
+        if (atBuild || replaced)
+            Log("[dlc] Epilogue row: %s relabelled %d text element(s) -> \"%S\"%s", atBuild ? "build:" : "late:",
+                replaced, text, pending ? " (some not bound yet -- retried every menu frame)" : "");
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Log("[dlc] Epilogue row: loc probe threw");
+        static int faults = 0;
+        if (faults++ < 5) Log("[dlc] Epilogue row: relabel faulted (code %08X)", GetExceptionCode());
     }
 }
 
-// Every main-menu frame (MenuStateProbe): finish the relabel for any row text element that got its
-// loc object only after the build (see g_epiElems). Only touches the elements while the list still
-// holds our row: its entry at g_epiIndex must still point at the visual we bound.
-static void EpilogueLabelTick() {
-    if (!g_epiVis || !g_epiList) return;
-    __try {
-        uint8_t* b = reinterpret_cast<uint8_t*>(g_epiList);
-        if (IsBadReadPtr(b, 0x88)) { g_epiVis = nullptr; return; }
-        uint8_t* begin = *reinterpret_cast<uint8_t**>(b + 0x80);
-        uint8_t* end   = *reinterpret_cast<uint8_t**>(b + 0x84);
-        if (!begin || !end || end < begin || g_epiIndex < 0 ||
-            static_cast<int>((end - begin) / MENU_ENTRY_STRIDE) <= g_epiIndex) { g_epiVis = nullptr; return; }
-        uint8_t* entry = begin + g_epiIndex * MENU_ENTRY_STRIDE;
-        if (IsBadReadPtr(entry, 0x50) || *reinterpret_cast<void**>(entry + 0x4C) != g_epiVis) { g_epiVis = nullptr; return; }
-        for (int ci = 0; ci <= 6; ++ci) {
-            uint8_t* elem = reinterpret_cast<uint8_t*>(g_epiElems[ci]);
-            if (!elem || IsBadReadPtr(elem, 0x5C)) continue;
-            void** slot = reinterpret_cast<void**>(elem + 0x58);
-            void* locObj = *slot;
-            if (!locObj || locObj == g_epilogueLoc || IsBadReadPtr(locObj, LOC_OBJECT_SIZE)) continue;
-            if (*reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(locObj) + 0x24) != g_epiKey) continue;
-            if (!g_epilogueLocReady) {
-                memcpy(g_epilogueLoc, locObj, LOC_OBJECT_SIZE);
-                *reinterpret_cast<const wchar_t**>(g_epilogueLoc + 0x0C) = kEpilogueLabel;
-                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x1C) = g_epilogueStr.length;
-                *reinterpret_cast<uint32_t*>(g_epilogueLoc + 0x20) = 15;
-                g_epilogueLocReady = true;
-            }
-            *slot = g_epilogueLoc;
-            Log("[dlc] Epilogue row: child %d got Extras' text after the build -- relabelled late", ci);
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { g_epiVis = nullptr; }
-}
+static void EpilogueLabelTick() { EpilogueApplyLabel(false); }
 
 // Called in place of the Quit AddItem: add our entry first (same list, same trailing argument),
 // then tail-jump into the real AddItem so Quit is appended exactly as before. sub_C2D030 is
@@ -25395,11 +25466,23 @@ static int g_nullFillCount2 = 0;
 
 // Reports a play attempt on a BAO whose audio is not resident. Bounded so a systemic case cannot
 // flood the log: the first 8 in full, then every 200th.
-extern "C" void __cdecl LogNullSoundFill(uint32_t byteCount) {
+// `desc` = sub_C96950's sound descriptor (ebx at the call; its +0x48 indexes the BAO table), logged
+// raw so the silent sound can be matched to its SoundBao record by its own field values.
+extern "C" void __cdecl LogNullSoundFill(uint32_t byteCount, uint32_t* desc) {
     ++g_nullFillCount2;
-    if (g_nullFillCount2 <= 8)
+    if (g_nullFillCount2 <= 40) {
         Log("[dlc] sound fill SKIPPED: source BAO not resident, %u bytes (occurrence %d)",
             byteCount, g_nullFillCount2);
+        __try {
+            if (desc && !IsBadReadPtr(desc, 128))
+                Log("[dlc]     desc=%p: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x"
+                    " | %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x",
+                    desc, desc[0], desc[1], desc[2], desc[3], desc[4], desc[5], desc[6], desc[7],
+                    desc[8], desc[9], desc[10], desc[11], desc[12], desc[13], desc[14], desc[15],
+                    desc[16], desc[17], desc[18], desc[19], desc[20], desc[21], desc[22], desc[23],
+                    desc[24], desc[25], desc[26], desc[27], desc[28], desc[29], desc[30], desc[31]);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     else if ((g_nullFillCount2 % 200) == 0)
         Log("[dlc] sound fill SKIPPED: %d occurrences so far", g_nullFillCount2);
 }
@@ -25471,10 +25554,12 @@ __declspec(naked) void SubCB1330Hook() {
         jne  haveSource
         pushad
         pushfd
-        mov  eax, [esp + 36 + 8]    // a3 = byte count, past pushad(32)+pushfd(4)
+        mov  eax, [esp + 20]        // ebx from the pushad frame = sub_C96950's descriptor
+        push eax
+        mov  eax, [esp + 36 + 8 + 4] // a3 = byte count, past pushad(32)+pushfd(4)+push(4)
         push eax
         call LogNullSoundFill
-        add  esp, 4
+        add  esp, 8
         popfd
         popad
         xor  eax, eax
@@ -27598,7 +27683,11 @@ struct EnergizeState {
     bool     princeWasOn;  // X360 this[55] -- sticky for the whole cycle
     bool     elikaWasOn;   // X360 this[56] -- sticky; the wall waits for BOTH to cross
 };
-static EnergizeState g_energize[64];
+// One row per EnergizeObject in the loaded world. The DLC has well over 64 (a single BBL room
+// session registered 64 before its last plate), and a full table silently dropped the rest: those
+// walls never spawned. 1024 covers the whole DLC world with room to spare.
+static const int     kMaxEnergizeStates = 1024;
+static EnergizeState g_energize[kMaxEnergizeStates];
 static int           g_energizeStateCount = 0;
 
 // Collision-hook census, declared up here because the world reset below clears it.
@@ -27638,7 +27727,11 @@ static void ResetEnergizeWorldState() {
 static EnergizeState* EnergizeStateFor(void* obj) {
     for (int i = 0; i < g_energizeStateCount; ++i)
         if (g_energize[i].obj == obj) return &g_energize[i];
-    if (g_energizeStateCount >= 64) return nullptr;
+    if (g_energizeStateCount >= kMaxEnergizeStates) {
+        static bool warned = false;
+        if (!warned) { warned = true; Log("[dlc] energize: STATE TABLE FULL (%d) -- eo=%p and later objects will not run", kMaxEnergizeStates, obj); }
+        return nullptr;
+    }
     EnergizeState* s = &g_energize[g_energizeStateCount++];
     memset(s, 0, sizeof(*s));
     s->obj = obj;
