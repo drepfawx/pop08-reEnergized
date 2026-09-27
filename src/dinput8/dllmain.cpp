@@ -25395,11 +25395,23 @@ static int g_nullFillCount2 = 0;
 
 // Reports a play attempt on a BAO whose audio is not resident. Bounded so a systemic case cannot
 // flood the log: the first 8 in full, then every 200th.
-extern "C" void __cdecl LogNullSoundFill(uint32_t byteCount) {
+// `desc` = sub_C96950's sound descriptor (ebx at the call; its +0x48 indexes the BAO table), logged
+// raw so the silent sound can be matched to its SoundBao record by its own field values.
+extern "C" void __cdecl LogNullSoundFill(uint32_t byteCount, uint32_t* desc) {
     ++g_nullFillCount2;
-    if (g_nullFillCount2 <= 8)
+    if (g_nullFillCount2 <= 40) {
         Log("[dlc] sound fill SKIPPED: source BAO not resident, %u bytes (occurrence %d)",
             byteCount, g_nullFillCount2);
+        __try {
+            if (desc && !IsBadReadPtr(desc, 128))
+                Log("[dlc]     desc=%p: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x"
+                    " | %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x",
+                    desc, desc[0], desc[1], desc[2], desc[3], desc[4], desc[5], desc[6], desc[7],
+                    desc[8], desc[9], desc[10], desc[11], desc[12], desc[13], desc[14], desc[15],
+                    desc[16], desc[17], desc[18], desc[19], desc[20], desc[21], desc[22], desc[23],
+                    desc[24], desc[25], desc[26], desc[27], desc[28], desc[29], desc[30], desc[31]);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     else if ((g_nullFillCount2 % 200) == 0)
         Log("[dlc] sound fill SKIPPED: %d occurrences so far", g_nullFillCount2);
 }
@@ -25471,10 +25483,12 @@ __declspec(naked) void SubCB1330Hook() {
         jne  haveSource
         pushad
         pushfd
-        mov  eax, [esp + 36 + 8]    // a3 = byte count, past pushad(32)+pushfd(4)
+        mov  eax, [esp + 20]        // ebx from the pushad frame = sub_C96950's descriptor
+        push eax
+        mov  eax, [esp + 36 + 8 + 4] // a3 = byte count, past pushad(32)+pushfd(4)+push(4)
         push eax
         call LogNullSoundFill
-        add  esp, 4
+        add  esp, 8
         popfd
         popad
         xor  eax, eax
@@ -27598,7 +27612,11 @@ struct EnergizeState {
     bool     princeWasOn;  // X360 this[55] -- sticky for the whole cycle
     bool     elikaWasOn;   // X360 this[56] -- sticky; the wall waits for BOTH to cross
 };
-static EnergizeState g_energize[64];
+// One row per EnergizeObject in the loaded world. The DLC has well over 64 (a single BBL room
+// session registered 64 before its last plate), and a full table silently dropped the rest: those
+// walls never spawned. 1024 covers the whole DLC world with room to spare.
+static const int     kMaxEnergizeStates = 1024;
+static EnergizeState g_energize[kMaxEnergizeStates];
 static int           g_energizeStateCount = 0;
 
 // Collision-hook census, declared up here because the world reset below clears it.
@@ -27638,7 +27656,11 @@ static void ResetEnergizeWorldState() {
 static EnergizeState* EnergizeStateFor(void* obj) {
     for (int i = 0; i < g_energizeStateCount; ++i)
         if (g_energize[i].obj == obj) return &g_energize[i];
-    if (g_energizeStateCount >= 64) return nullptr;
+    if (g_energizeStateCount >= kMaxEnergizeStates) {
+        static bool warned = false;
+        if (!warned) { warned = true; Log("[dlc] energize: STATE TABLE FULL (%d) -- eo=%p and later objects will not run", kMaxEnergizeStates, obj); }
+        return nullptr;
+    }
     EnergizeState* s = &g_energize[g_energizeStateCount++];
     memset(s, 0, sizeof(*s));
     s->obj = obj;
