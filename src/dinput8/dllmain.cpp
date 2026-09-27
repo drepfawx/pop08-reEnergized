@@ -8023,10 +8023,73 @@ static bool WorldReady(uint32_t uid, bool verbose = false) {
 //     sub_87AEB0(uid, 0, 1)      type 4: load the world (sub_516810) and register it (type 0)
 //     sub_87AE90(&handle, 1)     type 2: make it current, byte 1 = stop/unload the PREVIOUS world
 // The main loop executes the queue next frame (sub_896C60 -> sub_895C50).
+// ---- Player options across a runtime world switch ------------------------------------------------
+// The player's options (tutorials, invert X/Y, subtitles, volumes, the +200/+204 dwords) live in the
+// CURRENT world's POPPlayer (0x6944B2DE, PopGamePlayManager+352) and in the engine globals its setters
+// write (e.g. tutorials sub_6C9710: POPPlayer+57 and dword_F37F64+901; invert axes dword_F30D34
+// +226/+227). Every world ships its own POPPlayer (POP0WORLD and DLCWorld both carry uid 662700b4 with
+// the same default data), so every world our runtime switch loads -- the Epilogue, and POP0WORLD again
+// when quitting back to the menu -- comes up with default options, and the game's apply (sub_6D05B0,
+// X360 twin sub_8265AF18 is identical) pushes them over the player's. The console keeps the options in
+// the player profile (XamUserReadProfileSettings; PC twin: the registry profile, save-worker commands
+// 1/2 sub_8B3020 / sub_8B3180), not in the world, so they survive its world changes.
+// Fix: every tick, remember the current POPPlayer's option block (+8..+75: live and stored copies).
+// When one of OUR world switches has produced a new POPPlayer, write the remembered block into it,
+// commit live -> stored with its own sub_6C0B30 and apply it with sub_6D05B0 (the same call game start
+// makes), so the player's values land in the new world and in the globals. Boot and loads that do not
+// switch worlds are untouched. cfg DLC_NO_OPTIONS_CARRY disables it.
+static bool     g_optionsCarryPending = false;     // set by PostWorldChange
+static bool     g_noOptionsCarry = false;
+static uint8_t  g_optBlock[76 - 8];
+static uint32_t g_optFrom = 0;                     // POPPlayer the block was read from
+static uint32_t g_optLastPP = 0;
+
+static uint32_t CurrentPopPlayer() {
+    // PopGamePlayManager of the current world (sub_6C83E0, 100+ engine callers) -> +352 POPPlayer handle.
+    const uint32_t gm = reinterpret_cast<uint32_t (__cdecl*)()>(0x006C83E0)();
+    if (!gm) return 0;
+    const uint32_t* h = *reinterpret_cast<uint32_t**>(gm + 352);
+    if (!h || IsBadReadPtr(h, 12) || !(h[2] & 0x10000000u) || !h[0]) return 0;
+    return h[0];
+}
+
+static void OptionsCarryTick() {
+    if (g_noOptionsCarry) return;
+    const uint32_t uid = CurrentWorldUid();
+    if (!uid || !WorldReady(uid)) return;
+    __try {
+        const uint32_t pp = CurrentPopPlayer();
+        if (!pp || IsBadWritePtr(reinterpret_cast<void*>(pp), 76)) return;
+        if (pp != g_optLastPP) {
+            g_optLastPP = pp;
+            if (g_optionsCarryPending && g_optFrom) {   // the old world is gone by now: its address may be reused
+                g_optionsCarryPending = false;
+                uint8_t* p = reinterpret_cast<uint8_t*>(pp);
+                const uint8_t tutBefore = p[57], invHBefore = p[62], invVBefore = p[74];
+                memcpy(p + 8, g_optBlock, sizeof g_optBlock);
+                reinterpret_cast<void (__thiscall*)(void*)>(0x006C0B30)(p);   // commit live -> stored
+                reinterpret_cast<void (__thiscall*)(void*)>(0x006D05B0)(p);   // apply to the engine
+                Log("[options] world %08x: POPPlayer %08x took the player's options from %08x "
+                    "(tutorials %u -> %u, invert %u/%u -> %u/%u)", uid, pp, g_optFrom,
+                    tutBefore, p[57], invHBefore, invVBefore, p[62], p[74]);
+            } else {
+                g_optionsCarryPending = false;
+            }
+        }
+        memcpy(g_optBlock, reinterpret_cast<uint8_t*>(pp) + 8, sizeof g_optBlock);
+        g_optFrom = pp;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        static int n = 0;
+        if (n++ < 3) Log("[options] carry tick FAULTED (%08X)", GetExceptionCode());
+    }
+}
+
 static void PostWorldChange(uint32_t uid) {
     typedef uint32_t* (__thiscall *HandleByUidFn)(void* refMgr, uint32_t uid, int flag);
     typedef void      (__thiscall *ReleaseFn)(void* refMgr, uint32_t* handle);
     DlcSessionWorldReset();   // before the new world deserializes and records its addons
+    g_optionsCarryPending = true;   // its POPPlayer will deserialize the world's default options
+    g_optLastPP = 0;                // the next ready POPPlayer is the new world's (address may repeat)
     __try {
         uint32_t* h = reinterpret_cast<HandleByUidFn>(0x00513BC0)(reinterpret_cast<void*>(ADDR_REF_MGR), uid, 0);
         reinterpret_cast<void (__cdecl*)(uint32_t, int, int)>(0x0087AEB0)(uid, 0, 1);
@@ -24970,6 +25033,7 @@ static void MissionWatchTick() {
     ChargeClashHostTick();
     ShapeShiftHostTick();
     SaveLoadHostTick();
+    OptionsCarryTick();
     for (uint32_t i = 0; i < g_seqWatchN; ++i) {
         SeqWatch& w = g_seqWatch[i];
         uint8_t* p = reinterpret_cast<uint8_t*>(w.self);
@@ -30151,6 +30215,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         // The main-menu and Load Game entry hooks now also carry the runtime world switch (a held
         // new game / load resumes from them), so they install whether or not the alert is on.
         g_noWorldSwitch = disabled("DLC_NO_WORLD_SWITCH");
+        g_noOptionsCarry = disabled("DLC_NO_OPTIONS_CARRY");
         if (g_noWorldSwitch) Log("[world] DLC_NO_WORLD_SWITCH set: transitions are never held");
         g_noPreloadModels = disabled("DLC_NO_PRELOAD_MODELS");
         g_noForcedReload  = disabled("DLC_NO_FORCED_RELOAD");
