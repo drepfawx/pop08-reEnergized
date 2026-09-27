@@ -8206,7 +8206,7 @@ static void PostWorldChange(uint32_t uid) {
 // measured 2026-09-14. dword_E484CC holds the engine's null handle (uid 0).
 static const uintptr_t ADDR_NULL_HANDLE_VAR = 0x00E484CC;
 static const uintptr_t ADDR_EXEC_FRAME      = 0x00E44FC0;   // command executor frame counter
-static bool g_switchLoadFirst = false;                      // DLC_SWITCH_LOAD_FIRST: v3 order
+static bool g_switchLoadFirst = true;                       // load the new world, then drop the old (cfg DLC_SWITCH_UNLOAD_FIRST = old order)
 
 static void PostWorldUnload() {
     __try {
@@ -8821,6 +8821,67 @@ static void PatchDistortionEntryGuard() {
     Log("[world] distortion guard installed: the pass's cached texture-cache entry is cleared when the cache frees it");
 }
 
+// ---- Epilogue load mute ------------------------------------------------------------------------
+// The base game's level sounds already start behind its loading screen but stay silent until the
+// white fade-in; the Epilogue's world-switch flow lets its ambience and rule-driven sounds through
+// while the loading screen is still up. So while a load INTO DLCWorld is running, the four mixer
+// buses are held at -96 dB (silence), and at the hand-over to gameplay (pregame key 4, where the
+// white fade-in starts) they ramp back to the player's own levels over ~1 s.
+//
+// Mixer = *dword_F381A4 (sub_8A4E50, the Sound options' bus setter): +0x0C bus handles[4],
+// +0x1C per-bus "do not apply" bytes, +0x28 gains in dB[4]. The stored gains are never touched --
+// only the live bus volume, via sub_C6F610(handle, dB) -- so the options stay exactly as set.
+// cfg opt-out: DLC_NO_LOAD_MUTE.
+static const uintptr_t ADDR_MIXER_PTR   = 0x00F381A4;
+static const uintptr_t ADDR_SOUND_ON    = 0x00E9DA51;
+static const uintptr_t ADDR_SET_BUS_VOL = 0x00C6F610;   // cdecl(int handle, float dB)
+static bool  g_noLoadMute   = false;
+static int   g_loadMute     = 0;       // 0 off, 1 muted (loading), 2 ramping back
+static DWORD g_loadMuteRamp = 0;       // ramp start tick
+static void SetBusesDb(bool silent, float frac) {
+    __try {
+        if (!*reinterpret_cast<uint8_t*>(ADDR_SOUND_ON)) return;
+        uint8_t* mx = *reinterpret_cast<uint8_t**>(ADDR_MIXER_PTR);
+        if (!mx || IsBadReadPtr(mx, 0x38)) return;
+        for (int bus = 0; bus < 4; ++bus) {
+            if (mx[0x1C + bus]) continue;                        // the engine suppresses this bus itself
+            int   h    = *reinterpret_cast<int*>(mx + 0x0C + 4 * bus);
+            float gain = *reinterpret_cast<float*>(mx + 0x28 + 4 * bus);
+            if (!h) continue;
+            float db = gain;
+            if (silent) db = -96.0f;
+            else if (frac < 1.0f) {
+                // ramp in amplitude, not dB: from silence up to the player's level
+                float amp = powf(10.0f, gain / 20.0f) * frac;
+                db = amp <= 0.0000158f ? -96.0f : 20.0f * log10f(amp);
+                if (db < -96.0f) db = -96.0f;
+            }
+            reinterpret_cast<void (__cdecl*)(int, float)>(ADDR_SET_BUS_VOL)(h, db);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void LoadMuteBegin(const char* why) {
+    if (g_noLoadMute) return;
+    if (g_loadMute != 1) Log("[audio] load mute ON (%s)", why);
+    g_loadMute = 1;
+    SetBusesDb(true, 0.0f);
+}
+static void LoadMuteRelease(bool ramp) {
+    if (!g_loadMute) return;
+    if (ramp && g_loadMute == 1) { g_loadMute = 2; g_loadMuteRamp = GetTickCount(); Log("[audio] load mute: gameplay started -- ramping back in"); return; }
+    if (!ramp) { g_loadMute = 0; SetBusesDb(false, 1.0f); Log("[audio] load mute OFF"); }
+}
+// Every frame: keep the buses silent while loading (the engine may re-apply volumes mid-load), or
+// advance the ramp.
+static void LoadMuteTick() {
+    if (g_loadMute == 1) { SetBusesDb(true, 0.0f); return; }
+    if (g_loadMute == 2) {
+        DWORD t = GetTickCount() - g_loadMuteRamp;
+        if (t >= 1000) { g_loadMute = 0; SetBusesDb(false, 1.0f); Log("[audio] load mute OFF (ramp done)"); }
+        else SetBusesDb(false, t / 1000.0f);
+    }
+}
+
 static bool LeaveEpilogueGate(void* sm, uint32_t key) {
     const uint32_t want = WORLD_UID_POP0;
     if (g_pwt.active && g_pwt.leaving && g_pwt.key == key) {
@@ -8872,6 +8933,7 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
         key == static_cast<uint32_t>(MAIN_MENU_STATE_KEY))
         g_sessionInGame = false;                         // loading or back in the menus
     if (key == IN_GAME_STATE_KEY) {                      // a game session has started
+        LoadMuteRelease(true);
         g_mstateDumpAt = GetTickCount() + 5000;           // MISSION STATE SNAPSHOT (diagnostic)
         g_sessionInGame = true;
         g_epilogueLaunch = false;
@@ -8887,6 +8949,7 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
     }
     if (key == static_cast<uint32_t>(MAIN_MENU_STATE_KEY)) {
         g_epilogueLaunch = false; g_loadSaveWorld = 0;
+        LoadMuteRelease(false);
         InterlockedExchange(&g_alertChoice, 0);           // a fresh menu has no answer pending
     }
     if (g_leaveEpilogue &&
@@ -8910,6 +8973,7 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
         g_loadSaveWorld = want;
     }
 
+    if (want == WORLD_UID_DLC) LoadMuteBegin(key == NEW_GAME_STATE_KEY ? "Epilogue new game" : "Epilogue save load");
     uint32_t cur = CurrentWorldUid();
     if (g_pwt.active && !g_pwt.leaving && g_pwt.key == key && g_pwt.world == want) {
         if (!WorldReady(want)) return false;             // still switching
@@ -25083,6 +25147,7 @@ static void MissionWatchTick() {
     MissionStateSnapshotTick();
     (void)&WorldFxReport;   // disabled: diagnostic only, called RtClassName on a vtable pointer
     LoadingWatchTick();
+    LoadMuteTick();
     LodDlcQueueTick();
     MourningKingProbe();
     KingPackTick();
@@ -30318,8 +30383,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         if (g_noHoldDlcBooks) Log("[world] DLC_NO_HOLD_RULEBOOKS set: DLC rule books are not held across the load");
         g_switchNoBootRefMode = disabled("DLC_SWITCH_NO_BOOT_REFMODE");
         if (g_switchNoBootRefMode) Log("[world] DLC_SWITCH_NO_BOOT_REFMODE set: runtime world loads in mode 0");
-        g_switchLoadFirst = disabled("DLC_SWITCH_LOAD_FIRST");
-        if (g_switchLoadFirst) Log("[world] DLC_SWITCH_LOAD_FIRST set: new world loads before the old one unloads (v3)");
+        // Load-first is the default (2026-09-27): unloading POP0WORLD first left a frame with NO world,
+        // and DLCWorld's synchronous load then froze the screen on it for ~0.4 s -- the black flash on
+        // New Game / save load. With the old world still resident, the held frame is the loading
+        // screen. The mission breakage that once ruled this order out was the ref-mode bug (v5).
+        if (disabled("DLC_SWITCH_UNLOAD_FIRST")) {
+            g_switchLoadFirst = false;
+            Log("[world] DLC_SWITCH_UNLOAD_FIRST set: the old world unloads before the new one loads");
+        }
         g_noRootRestart = disabled("DLC_NO_ROOT_RESTART");
         if (g_noRootRestart) Log("[mission] DLC_NO_ROOT_RESTART set: the base mission root is not restarted after a switch");
         g_noQuitUnload = disabled("DLC_NO_QUIT_UNLOAD");
