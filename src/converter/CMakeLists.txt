@@ -1,0 +1,76 @@
+cmake_minimum_required(VERSION 3.20)
+project(pop2k8conv C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(MSVC)
+    # static CRT: one self-contained exe
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# ---- third party: libogg 1.3.5 + libvorbis 1.3.7 (the versions inside libsndfile 1.2.2, which
+# encoded the shipped streamed audio), static -------------------------------------------------
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(INSTALL_DOCS OFF CACHE BOOL "" FORCE)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)   # libogg 1.3.5 declares an old minimum; CMake 4 refuses it
+FetchContent_Declare(ogg GIT_REPOSITORY https://github.com/xiph/ogg.git GIT_TAG v1.3.5 GIT_SHALLOW TRUE)
+# vorbis: sources only (SOURCE_SUBDIR without a CMakeLists) -- compiled below against our ogg target
+FetchContent_Declare(vorbis GIT_REPOSITORY https://github.com/xiph/vorbis.git GIT_TAG v1.3.7 GIT_SHALLOW TRUE
+                     SOURCE_SUBDIR _no_cmake_)
+FetchContent_MakeAvailable(ogg vorbis)
+set(VORBIS_SRC ${vorbis_SOURCE_DIR}/lib)
+add_library(vorbis_static STATIC
+    ${VORBIS_SRC}/mdct.c ${VORBIS_SRC}/smallft.c ${VORBIS_SRC}/block.c ${VORBIS_SRC}/envelope.c
+    ${VORBIS_SRC}/window.c ${VORBIS_SRC}/lsp.c ${VORBIS_SRC}/lpc.c ${VORBIS_SRC}/analysis.c
+    ${VORBIS_SRC}/synthesis.c ${VORBIS_SRC}/psy.c ${VORBIS_SRC}/info.c ${VORBIS_SRC}/floor1.c
+    ${VORBIS_SRC}/floor0.c ${VORBIS_SRC}/res0.c ${VORBIS_SRC}/mapping0.c ${VORBIS_SRC}/registry.c
+    ${VORBIS_SRC}/codebook.c ${VORBIS_SRC}/sharedbook.c ${VORBIS_SRC}/bitrate.c ${VORBIS_SRC}/vorbisenc.c)
+target_include_directories(vorbis_static PUBLIC ${vorbis_SOURCE_DIR}/include PRIVATE ${VORBIS_SRC})
+target_link_libraries(vorbis_static PUBLIC ogg)
+if(MSVC)
+    target_compile_options(vorbis_static PRIVATE /wd4244 /wd4267 /wd4305 /wd4996 /wd4018 /wd4101)
+    target_compile_definitions(vorbis_static PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# ---- converter ------------------------------------------------------------------------------
+add_library(pop2k8core STATIC
+    core/bytes.cpp
+    core/codecs.cpp
+    core/forge.cpp
+    core/bundle.cpp
+    core/schema.cpp
+    core/converter.cpp
+    core/resources.cpp
+    core/forge_write.cpp
+    audio/atrac3.cpp
+    audio/resample.cpp
+    audio/vorbis.cpp
+    audio/adpcm.cpp
+    sb/util.cpp
+    sb/retail.cpp
+    sb/build.cpp
+    sb/products.cpp
+)
+if(MSVC)
+    target_compile_options(pop2k8core PRIVATE /W4 /permissive- /utf-8 /MP /wd4244)
+    target_compile_definitions(pop2k8core PRIVATE _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(core/schema.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+endif()
+target_include_directories(pop2k8core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(pop2k8core PUBLIC vorbis_static psapi)
+
+# end-user tool
+add_executable(pop2k8conv tools/main.cpp)
+# developer tool: validation commands against the Python pipeline, codec tests
+add_executable(pop2k8dev tools/dev.cpp)
+foreach(t pop2k8conv pop2k8dev)
+    if(MSVC)
+        target_compile_options(${t} PRIVATE /W4 /permissive- /utf-8 /wd4244)
+        target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
+        # 64 MB stack reserve for every thread (std::thread inherits it): libvorbis's first
+        # analysis pass alloca()s the whole first write (a 30 s silent track = 3.8 MB)
+        target_link_options(${t} PRIVATE /STACK:67108864)
+    endif()
+    target_link_libraries(${t} PRIVATE pop2k8core)
+endforeach()
