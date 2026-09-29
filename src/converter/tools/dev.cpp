@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <string>
 
 #include <algorithm>
@@ -341,6 +342,77 @@ int main(int argc, char** argv) {
                 write_file(std::string(argv[4]) + std::to_string(k) + ".pcm",
                            Bytes(reinterpret_cast<uint8_t*>(layers[k].data()), reinterpret_cast<uint8_t*>(layers[k].data()) + layers[k].size() * 2));
             std::printf("%zu layers\n", layers.size());
+        } else if (cmd == "grep" && argc >= 4) {
+            // grep <text> <forge or folder>...: every resource containing the text (ASCII,
+            // UTF-16LE, UTF-16BE), decoded bundles searched in parallel
+            std::string text = argv[2];
+            std::vector<std::pair<std::string, Bytes>> pats;
+            pats.push_back({"ascii", Bytes(text.begin(), text.end())});
+            Bytes le, bev;
+            for (char ch : text) { le.push_back(static_cast<uint8_t>(ch)); le.push_back(0); bev.push_back(0); bev.push_back(static_cast<uint8_t>(ch)); }
+            pats.push_back({"utf16le", le});
+            pats.push_back({"utf16be", bev});
+            std::vector<std::string> files;
+            for (int i = 3; i < argc; ++i) {
+                std::filesystem::path p(argv[i]);
+                if (std::filesystem::is_directory(p)) {
+                    for (auto& de : std::filesystem::directory_iterator(p))
+                        if (de.path().extension() == ".forge") files.push_back(de.path().string());
+                } else {
+                    files.push_back(p.string());
+                }
+            }
+            std::sort(files.begin(), files.end());
+            std::mutex mu;
+            size_t hits = 0;
+            for (auto& fn : files) {
+                ForgeFile fo(fn, true);
+                bool be = is_be(fn);
+                std::vector<const ForgeEntry*> ents;
+                for (auto& e : fo.entries()) if (e.has_name && e.offset) ents.push_back(&e);
+                std::atomic<size_t> next{0};
+                auto work = [&]() {
+                    for (;;) {
+                        size_t j = next++;
+                        if (j >= ents.size()) return;
+                        const ForgeEntry& e = *ents[j];
+                        Bytes raw = fo.read_resource(e);
+                        Bundle b;
+                        try { b = parse_bundle(raw, be); } catch (...) {
+                            for (auto& [kind, pat] : pats) {
+                                auto it = std::search(raw.begin(), raw.end(), pat.begin(), pat.end());
+                                if (it != raw.end()) {
+                                    std::lock_guard<std::mutex> lk(mu);
+                                    ++hits;
+                                    std::printf("%s | %s | (raw entry) +%#zx | %s\n", std::filesystem::path(fn).filename().string().c_str(),
+                                                e.name.c_str(), static_cast<size_t>(it - raw.begin()), kind.c_str());
+                                }
+                            }
+                            continue;
+                        }
+                        const Bytes& body = b.body.data;
+                        auto rs = list_resources(b, be);
+                        for (auto& [kind, pat] : pats) {
+                            auto it = body.begin();
+                            while ((it = std::search(it, body.end(), pat.begin(), pat.end())) != body.end()) {
+                                size_t off = static_cast<size_t>(it - body.begin());
+                                const ResInfo* r = nullptr;
+                                for (auto& x : rs) if (x.body_off <= off && off < x.body_off + x.size) { r = &x; break; }
+                                std::lock_guard<std::mutex> lk(mu);
+                                ++hits;
+                                std::printf("%s | %s | %s th=%08x +%#zx size %u | %s\n", std::filesystem::path(fn).filename().string().c_str(),
+                                            e.name.c_str(), r ? r->name.c_str() : "?", r ? r->typehash.value_or(0) : 0,
+                                            r ? off - r->body_off : off, r ? r->size : 0, kind.c_str());
+                                it = r ? body.begin() + r->body_off + r->size : it + 1;   // one hit per resource
+                            }
+                        }
+                    }
+                };
+                std::vector<std::thread> th;
+                for (unsigned i = 0; i < std::max(1u, std::thread::hardware_concurrency()); ++i) th.emplace_back(work);
+                for (auto& t : th) t.join();
+            }
+            std::printf("%zu hits in %zu forges\n", hits, files.size());
         } else if (cmd == "dumpres" && argc >= 6) {
             // dumpres <ps3forge> <bundle> <resource index> <out>
             ForgeFile ps(argv[2]);
