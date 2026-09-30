@@ -20021,9 +20021,11 @@ static bool             g_ssTried  = false;
 
 static bool __cdecl SsDlcWorldLoaded(void) { return g_dlcWorldComponentSeen; }
 
+static uint8_t* __cdecl SsDuelAddonFor(uint32_t entity);   // defined with the weak-state addon lookup
+
 static ShapeShiftHost g_ssHost = {
     sizeof(ShapeShiftHost), SHAPESHIFT_ABI_VERSION,
-    &CcLogV, &CcCfgHas, &CcGetDlcActionBlock, g_fmDlcBytes, &SsDlcWorldLoaded
+    &CcLogV, &CcCfgHas, &CcGetDlcActionBlock, g_fmDlcBytes, &SsDlcWorldLoaded, &SsDuelAddonFor
 };
 
 static void ShapeShiftHostTick() {
@@ -24031,6 +24033,11 @@ static uint8_t* WeakStateAddonFor(void* entity) {
         Log("[weak] entity %p uses DuelPack %08x -- no DLCBehaviorAddon owns that pack",
             entity, packUid);
     return nullptr;
+}
+
+// shapeshift.dll host call (ABI 2): the entity's GoDuelDataAddon, for the shapeshifter revert timer.
+static uint8_t* __cdecl SsDuelAddonFor(uint32_t entity) {
+    return WeakStateAddonFor(reinterpret_cast<void*>(entity));
 }
 
 static uint32_t WeakStateDifficulty() {

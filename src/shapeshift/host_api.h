@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <stdarg.h>
 
-#define SHAPESHIFT_ABI_VERSION 1
+#define SHAPESHIFT_ABI_VERSION 2
 
 extern "C" {
 
@@ -30,6 +30,9 @@ struct ShapeShiftHost {
     bool     (*GetDlcActionBlock)(uint32_t duelPack, uint32_t* blockOut);
     uint8_t*   fmDlcBytes;
     bool     (*DlcWorldLoaded)(void);
+    // ABI 2: the GoDuelDataAddon (X360 GoDuelData+96, a field PC lacks) of a fighting entity, or null.
+    // dinput8 resolves it by the entity's DuelPack uid (see [[pop2008-dueldata-addon-map]]).
+    uint8_t* (*DuelAddonFor)(uint32_t entity);
 };
 
 __declspec(dllexport) bool ShapeShiftInit(const ShapeShiftHost* host);
