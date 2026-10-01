@@ -13727,6 +13727,56 @@ static void KingPackHandlesTick() {
 // +128 rather than PS3's +112 -- sub_86B320 shows the PC offsets). Rather than call a guessed
 // vtable slot, dump the component list and the CharacterBehavior's raw words once, and read the
 // answer off the log.
+// DIAG (read-only, 2026-10-01): which shader permutation keys the material effects request.
+// DLC_01_LAM_Corridors_Elika renders black when its material's UseVertexOcclusion is on (the authored
+// value) and fine when it is off, which only changes the permutation key (USEVERTEXAMBIENTOCCLUSION is
+// a compile-time switch in ekgeneric.fx). Logs every FIRST-SEEN key of every effect (EKFramejob* excepted) at the entry
+// of the shader lookup sub_4E70A0 (key object = arg 2, u64 at +0), with a timestamp, so the keys that
+// appear when the corridor comes into view can be checked against EKShadersPC.BIN offline.
+// cfg DLC_NO_SHADER_KEY_PROBE.
+static bool g_noKeyProbe = false;
+static const uintptr_t ADDR_SHADER_LOOKUP = 0x004E70A0;     // A1 48 07 F3 00  mov eax, [F30748h]
+static uintptr_t g_shaderLookupResume = ADDR_SHADER_LOOKUP + 5;
+static uint64_t g_keySeen[4096];
+static volatile LONG g_keySeenN = 0;
+
+extern "C" void __stdcall ShaderKeyProbe(const uint32_t* keyObj) {
+    __try {
+        const uint64_t key = (static_cast<uint64_t>(keyObj[1]) << 32) | keyObj[0];
+        const uint32_t eff = static_cast<uint32_t>(key & 0xFF);
+        if (eff >= 26 && eff <= 39) return;          // EKFramejob* (startup only, engine-internal)
+        const LONG n = g_keySeenN;
+        for (LONG k = 0; k < n; ++k) if (g_keySeen[k] == key) return;
+        if (n >= 4096) return;
+        g_keySeen[n] = key;
+        g_keySeenN = n + 1;
+        Log("[shkey] t=%llu effect %u key %016llX (#%ld)", GetTickCount64(), eff, key, n + 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) void ShaderLookupHook() {
+    __asm {
+        pushad
+        pushfd
+        push dword ptr [esp + 36 + 8]       // arg 2 (key object), past pushad + pushfd + return address
+        call ShaderKeyProbe
+        popfd
+        popad
+        mov  eax, dword ptr ds:[0x00F30748]   // displaced
+        jmp  dword ptr [g_shaderLookupResume]
+    }
+}
+
+static void InstallShaderKeyProbe() {
+    if (g_noKeyProbe) return;
+    static const uint8_t kWant[5] = { 0xA1, 0x48, 0x07, 0xF3, 0x00 };
+    if (memcmp(reinterpret_cast<void*>(ADDR_SHADER_LOOKUP), kWant, 5) != 0) {
+        Log("[shkey] sub_4E70A0 entry bytes differ -- shader key probe NOT installed");
+        return;
+    }
+    PatchJmp(ADDR_SHADER_LOOKUP, reinterpret_cast<void*>(&ShaderLookupHook), 5, "[shkey] shader key probe (read-only)");
+}
+
 static void DuelProbeTick() {
     static bool done = false;
     if (done) return;
@@ -29814,6 +29864,15 @@ static void DumpAllEffects(void* sys) {
             char raw[76 * 3 + 1]; raw[0] = 0;
             for (int b = 0; b < 76; ++b) { char t[4]; sprintf(t, "%02X", rec[b]); strcat(raw, t); }
             Log("[dlc] EFF %3u '%s' nlen=%u descIdx=%u rec=%s", e, nm, nlen, descIdx, raw);
+            // key canonicalization rules read by sub_48F3F0: {maskLo, maskHi, valLo, valHi} at
+            // rec+68, count rec+72 & 0x3FFF. A key matching (key & mask) == val keeps only val's bits.
+            {
+                const uint32_t* rules = *reinterpret_cast<uint32_t**>(rec + 68);
+                const uint32_t nrules = *reinterpret_cast<uint32_t*>(rec + 72) & 0x3FFF;
+                for (uint32_t k = 0; rules && k < nrules && k < 512; ++k)
+                    Log("[dlc]     canon %3u mask=%08X%08X val=%08X%08X", k,
+                        rules[4 * k + 1], rules[4 * k], rules[4 * k + 3], rules[4 * k + 2]);
+            }
 
             uint8_t* dsc = reinterpret_cast<uint8_t*>(dscArr + 24 * descIdx);
             char draw[24 * 3 + 1]; draw[0] = 0;
@@ -30387,6 +30446,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             g_suppressHudInHold = true;
             Log("[world] DLC_SUPPRESS_HUD_IN_HOLD set: mid-hold P_HUD activations will be suppressed");
         }
+        g_noKeyProbe = disabled("DLC_NO_SHADER_KEY_PROBE");
+        InstallShaderKeyProbe();
         if (disabled("DLC_NO_TUTORIAL_TEXT")) {
             g_noTutText = true;
             Log("[tut] DLC_NO_TUTORIAL_TEXT set: DLC tutorial prompts show the localization error");

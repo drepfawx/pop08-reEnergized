@@ -1,0 +1,28 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "dlls",
+      "displayName": "Game DLLs (Win32)",
+      "description": "dinput8, shapeshift, chargeclash, dlcworldcomponent, saveload -- 32-bit, like the game",
+      "binaryDir": "${sourceDir}/build/dlls",
+      "architecture": { "value": "Win32", "strategy": "set" }
+    },
+    {
+      "name": "converter",
+      "displayName": "Converter (x64)",
+      "description": "pop2k8conv + pop2k8dev -- 64-bit (the forge build needs more than 4 GB)",
+      "binaryDir": "${sourceDir}/build/converter",
+      "architecture": { "value": "x64", "strategy": "set" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dlls", "configurePreset": "dlls", "configuration": "Release" },
+    { "name": "converter", "configurePreset": "converter", "configuration": "Release" }
+  ],
+  "workflowPresets": [
+    { "name": "dlls", "steps": [ { "type": "configure", "name": "dlls" }, { "type": "build", "name": "dlls" } ] },
+    { "name": "converter", "steps": [ { "type": "configure", "name": "converter" }, { "type": "build", "name": "converter" } ] }
+  ]
+}
