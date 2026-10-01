@@ -42,11 +42,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         if(A_LIBS)
             target_link_libraries(${name} PRIVATE ${A_LIBS})
         endif()
-        if(POP_GAME_DIR)
-            add_custom_command(TARGET ${name} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${name}>" "${POP_GAME_DIR}/$<TARGET_FILE_NAME:${name}>"
-                COMMENT "deploying ${name} to ${POP_GAME_DIR}")
-        endif()
+        set_property(GLOBAL APPEND PROPERTY POP_DLLS ${name})
     endfunction()
 
     pop_dll(dinput8
@@ -59,6 +55,16 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     pop_dll(saveload          SOURCES src/saveload/saveload.cpp)
 
     if(POP_GAME_DIR)
+        # Deploy as its own step that runs on EVERY build and copies all DLLs (copy_if_different).
+        # A per-target POST_BUILD copy only runs when that DLL is re-linked, so an up-to-date DLL
+        # missing from the game folder was never put back (dlcworldcomponent.dll, 2026-10-02:
+        # LoadLibrary error 126, DLC missions dead).
+        get_property(dlls GLOBAL PROPERTY POP_DLLS)
+        set(copies "")
+        foreach(d ${dlls})
+            list(APPEND copies COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${d}>" "${POP_GAME_DIR}/$<TARGET_FILE_NAME:${d}>")
+        endforeach()
+        add_custom_target(deploy ALL ${copies} DEPENDS ${dlls} COMMENT "deploying the game DLLs to ${POP_GAME_DIR}" VERBATIM)
         # a fresh dinput8 starts a fresh log (what build.bat did)
         add_custom_command(TARGET dinput8 POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E rm -f "${POP_GAME_DIR}/dlc_dll_log.txt")
