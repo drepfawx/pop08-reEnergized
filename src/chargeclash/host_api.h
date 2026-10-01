@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdarg.h>
 
-#define CHARGECLASH_ABI_VERSION 5
+#define CHARGECLASH_ABI_VERSION 6
 
 extern "C" {
 
@@ -39,6 +39,7 @@ struct ChargeClashHost {
     bool     (*GetDlcActionBlock)(uint32_t duelPack, uint32_t* blockOut);
     bool     (*TakeAttackPress)(void);      // sword attack button edge
     uint32_t (*GetDuelDataAddon)(uint32_t entity);   // GoDuelDataAddon*, or 0 (non-DLC enemy)
+    uint8_t*  fmDlcBytes;                  // ABI 6: X360 FM+2978..2985 (host-owned; [3] = StartWithClash)
 };
 
 // Exported by chargeclash.dll.

@@ -19960,7 +19960,7 @@ static uint32_t __cdecl CcGetDuelDataAddon(uint32_t entity) {
 static ChargeClashHost g_ccHost = {
     sizeof(ChargeClashHost), CHARGECLASH_ABI_VERSION,
     &CcLogV, &CcGetDuellists, &CcTakeJumpPress, &CcCfgHas,
-    &CcGetDlcActionBlock, &CcTakeAttackPress, &CcGetDuelDataAddon
+    &CcGetDlcActionBlock, &CcTakeAttackPress, &CcGetDuelDataAddon, g_fmDlcBytes
 };
 
 static void ChargeClashHostTick() {
