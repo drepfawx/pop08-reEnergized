@@ -3,6 +3,7 @@
 // DataPC_StreamedSounds*_dlc forges. Port of repack_dlc_native.py + soundbao_v2/s5_build.py,
 // building straight from the PS3 forges (the Python pipeline patched an intermediate "base" build;
 // every value that base contributed is reproduced here -- see gemini_* below).
+#include "shaders/shadergen.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -1078,6 +1079,22 @@ int build_all(const Inputs& in) {
     std::printf("[6/6] writing forges\n");
     for (int f = 0; f < 2; ++f) build_dlc_forge(c, f);
     build_streamed(c);
+    {
+        // the PC shader bank: the user's retail bank + every DLC permutation it lacks, compiled natively
+        // from the bank's own HLSL (shaders/shadergen.hpp). Nothing of the retail bank is shipped.
+        std::printf("[+] shader bank\n");
+        // after an install the game's own bank is ours; the original is kept as *.retail_bak
+        fs::path retailBank = fs::path(in.retail_dir) / "ekshaderspccompress.bin.retail_bak";
+        if (!fs::exists(retailBank)) retailBank = fs::path(in.retail_dir) / "ekshaderspccompress.bin";
+        const fs::path dlcBank = fs::path(in.ps3_dlc_dir) / "ekshadersps3compress_dlc.bin";
+        auto R = pop::shaders::build_shader_bank(retailBank.string(), fs::exists(dlcBank) ? dlcBank.string() : "",
+                                                 (fs::path(in.out_dir) / "ekshaderspccompress.bin").string());
+        std::printf("      %d retail + %d generated permutations, %d failed (%.1f s)\n", R.retail, R.generated, R.failed, el());
+        if (R.retail != 8732) std::printf("      note: the input bank has %d permutations, retail has 8732\n", R.retail);
+        for (auto& e : R.errors) c.L.log("  shader: %s", e.c_str());
+        c.L.stat("shader_generated", R.generated);
+        c.L.stat("shader_failed", R.failed);
+    }
     for (auto& [k, v] : c.L.st) c.L.log("  %-40s %lld", k.c_str(), v);
     if (c.L.f) std::fclose(c.L.f);
     for (auto& [k, v] : c.L.st) std::printf("  %-40s %lld\n", k.c_str(), v);

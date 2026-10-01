@@ -51,6 +51,10 @@ add_library(pop2k8core STATIC
     sb/retail.cpp
     sb/build.cpp
     sb/products.cpp
+    shaders/bank.cpp
+    shaders/d3dbc.cpp
+    shaders/shadergen.cpp
+    shaders/lzss_opt.cpp
 )
 if(MSVC)
     target_compile_options(pop2k8core PRIVATE /W4 /permissive- /utf-8 /MP /wd4244)

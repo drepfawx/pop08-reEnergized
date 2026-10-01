@@ -1,5 +1,7 @@
 // pop2k8dev -- developer commands used to validate the C++ converter against the Python tools
 // (byte-exact comparisons, codec tests). End users run pop2k8conv (tools/main.cpp).
+#include "shaders/shadergen.hpp"
+#include <chrono>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -425,6 +427,15 @@ int main(int argc, char** argv) {
             write_file(argv[5], conv ? *conv : Bytes());
             std::printf("%s th=%08x size=%u -> %s %zu\n", r.name.c_str(), r.typehash.value_or(0), r.size,
                         conv ? "converted" : "None", conv ? conv->size() : 0);
+        } else if (cmd == "shaders" && argc >= 5) {
+            // shaders <retail ekshaderspccompress.bin> <console dlc bank|-> <out .bin> [logical out] [d3dcompiler dll]
+            auto ts = std::chrono::steady_clock::now();
+            auto r = pop::shaders::build_shader_bank(argv[2], std::string(argv[3]) == "-" ? "" : argv[3], argv[4],
+                                                     argc >= 7 ? argv[6] : "", argc >= 6 ? argv[5] : "");
+            double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
+            std::printf("shader bank: %d retail + %d generated, %d failed (%.1f s)\n", r.retail, r.generated, r.failed, s);
+            for (auto& e : r.errors) std::printf("  %s\n", e.c_str());
+            return r.failed ? 1 : 0;
         } else if (cmd == "encode" && argc >= 4) {
             Bytes in = read_file(argv[2]);
             write_file(argv[3], lzss_encode(in.data(), in.size()));

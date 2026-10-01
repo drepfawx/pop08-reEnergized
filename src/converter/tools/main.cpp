@@ -1,16 +1,24 @@
-// pop2k8conv -- converts the Prince of Persia (2008) "Epilogue" DLC from its PS3 files to PC.
+// pop2k8conv -- converts the Prince of Persia (2008) "Epilogue" DLC from its PS3 files to PC and
+// installs it.
 //
-//   pop2k8conv <PS3 DLC folder> <PC game folder> [output folder] [options]
+//   pop2k8conv <PS3 DLC folder> <PC game folder>                  convert + install into the game
+//   pop2k8conv <PS3 DLC folder> <PC game folder> <output folder>  convert only, write elsewhere
 //
-// Inputs are only read. The PS3 DLC folder must hold dataps3_dlcworld.forge,
-// dataps3_lod_dlc.forge and the six dataps3_streamedsounds*_dlc.forge; the PC game folder is a
-// retail install (its forges supply every shared sound). Output: DataPC_DLCWorld.forge,
-// DataPC_lod_dlc.forge and six DataPC_StreamedSounds*_dlc.forge, ready to copy into the game.
+// One run builds everything: DataPC_DLCWorld.forge, DataPC_lod_dlc.forge, the six
+// DataPC_StreamedSounds*_dlc.forge, and ekshaderspccompress.bin (the user's retail shader bank plus the
+// DLC permutations it lacks, compiled from the bank's own sources). Nothing of Ubisoft's ships with
+// this tool: every output is built from the user's own files.
+//
+// Install: everything is built into a temporary folder first; only a fully successful build touches
+// the game. The one retail file replaced (ekshaderspccompress.bin) is kept once as *.retail_bak, and
+// later runs read the retail inputs from that backup.
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <vector>
+#include <windows.h>
 
 #include "sb/sb.hpp"
 
@@ -22,14 +30,56 @@ static int usage() {
         "usage: pop2k8conv <PS3 DLC folder> <PC game folder> [output folder] [options]\n\n"
         "  PS3 DLC folder   holds dataps3_dlcworld.forge, dataps3_lod_dlc.forge and the\n"
         "                   dataps3_streamedsounds*_dlc.forge files\n"
-        "  PC game folder   your retail PC install (read only)\n"
-        "  output folder    where the PC forges are written (default: <PS3 DLC folder>\\PC)\n\n"
+        "  PC game folder   your PC install. Without an output folder the DLC is installed\n"
+        "                   straight into it (the one replaced file is backed up)\n"
+        "  output folder    optional: only write the converted files there, install nothing\n\n"
         "options:\n"
         "  --ps3-base <dir> the PS3 base game's folder (dataps3_streamedsounds*.forge). Optional:\n"
         "                   453 DLC voice lines / sounds exist only there; without it they stay\n"
         "                   silent, exactly like the retail PC game already is for most of them.\n"
         "  --threads <n>    worker threads (default: all cores)\n");
     return 2;
+}
+
+// started by double-click (no parent console): keep the window open so the result can be read
+static void pause_if_own_console() {
+    DWORD ids[2];
+    if (GetConsoleProcessList(ids, 2) <= 1) {
+        std::printf("\npress Enter to close\n");
+        (void)std::getchar();
+    }
+}
+
+// files a build produces; the ones that exist in a retail install get a one-time *.retail_bak
+static const char* const kOutputs[] = {
+    "DataPC_DLCWorld.forge", "DataPC_lod_dlc.forge", "DataPC_StreamedSounds_dlc.forge",
+    "DataPC_StreamedSoundsEng_dlc.forge", "DataPC_StreamedSoundsFre_dlc.forge", "DataPC_StreamedSoundsGer_dlc.forge",
+    "DataPC_StreamedSoundsIta_dlc.forge", "DataPC_StreamedSoundsSpa_dlc.forge", "ekshaderspccompress.bin"};
+static const char* const kRetailReplaced[] = {"ekshaderspccompress.bin"};
+
+static bool install(const fs::path& staging, const fs::path& game) {
+    std::printf("\ninstalling into %s\n", game.string().c_str());
+    for (const char* f : kOutputs)
+        if (!fs::exists(staging / f)) { std::fprintf(stderr, "error: the build did not produce %s\n", f); return false; }
+    for (const char* f : kRetailReplaced) {
+        const fs::path cur = game / f, bak = game / (std::string(f) + ".retail_bak");
+        if (fs::exists(cur) && !fs::exists(bak)) {
+            fs::copy_file(cur, bak);
+            std::printf("  backed up the original %s -> %s\n", f, bak.filename().string().c_str());
+        }
+    }
+    for (const char* f : kOutputs) {
+        std::error_code ec;
+        fs::rename(staging / f, game / f, ec);           // same volume: instant
+        if (ec) {
+            fs::copy_file(staging / f, game / f, fs::copy_options::overwrite_existing, ec);
+            if (ec) { std::fprintf(stderr, "error: cannot write %s (%s). Is the game running?\n", f, ec.message().c_str()); return false; }
+        }
+        std::printf("  %s\n", f);
+    }
+    std::error_code ec;
+    fs::remove_all(staging, ec);
+    return true;
 }
 
 int main(int argc, char** argv) {
@@ -44,10 +94,12 @@ int main(int argc, char** argv) {
         else if (!a.empty() && a[0] == '-') return usage();
         else pos.push_back(a);
     }
-    if (pos.size() < 2 || pos.size() > 3) return usage();
+    if (pos.size() < 2 || pos.size() > 3) { int r = usage(); pause_if_own_console(); return r; }
     in.ps3_dlc_dir = pos[0];
     in.retail_dir = pos[1];
-    in.out_dir = pos.size() == 3 ? pos[2] : (fs::path(pos[0]) / "PC").string();
+    const bool installMode = pos.size() == 2;
+    const fs::path staging = fs::path(in.retail_dir) / "_pop2k8conv_build";
+    in.out_dir = installMode ? staging.string() : pos[2];
 
     // check the inputs up front, with a clear message
     auto need = [](const fs::path& p) {
@@ -64,18 +116,28 @@ int main(int argc, char** argv) {
                           "DataPC_StreamedSoundsFre.forge", "DataPC_StreamedSoundsGer.forge",
                           "DataPC_StreamedSoundsIta.forge", "DataPC_StreamedSoundsSpa.forge"})
         ok &= need(fs::path(in.retail_dir) / f);
+    if (!fs::exists(fs::path(in.retail_dir) / "ekshaderspccompress.bin") &&
+        !fs::exists(fs::path(in.retail_dir) / "ekshaderspccompress.bin.retail_bak"))
+        ok &= need(fs::path(in.retail_dir) / "ekshaderspccompress.bin");
     if (in.ps3_base_dir)
         for (const char* f : {"dataps3_streamedsounds.forge", "dataps3_streamedsoundseng.forge"})
             ok &= need(fs::path(*in.ps3_base_dir) / f);
-    if (!ok) return 1;
-    if (fs::exists(in.out_dir) && fs::equivalent(in.out_dir, in.retail_dir)) {
-        std::fprintf(stderr, "refusing to write into the game folder; pick another output folder\n");
+    if (!ok) { pause_if_own_console(); return 1; }
+    if (!installMode && fs::exists(in.out_dir) && fs::equivalent(in.out_dir, in.retail_dir)) {
+        std::fprintf(stderr, "to install into the game folder, leave the output folder out\n");
         return 1;
     }
+    int rc = 1;
     try {
-        return pop::sb::build_all(in);
+        if (installMode) { std::error_code ec; fs::remove_all(staging, ec); }
+        rc = pop::sb::build_all(in);
+        if (rc == 0 && installMode) rc = install(staging, in.retail_dir) ? 0 : 1;
+        if (rc == 0) std::printf("\n%s\n", installMode ? "done -- the Epilogue DLC is installed" : "done");
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "error: %s\n", ex.what());
-        return 1;
+        if (installMode) std::fprintf(stderr, "nothing in the game folder was changed\n");
+        rc = 1;
     }
+    pause_if_own_console();
+    return rc;
 }
