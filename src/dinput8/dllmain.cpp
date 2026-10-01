@@ -20010,7 +20010,7 @@ static uint32_t __cdecl CcGetDuelDataAddon(uint32_t entity) {
 static ChargeClashHost g_ccHost = {
     sizeof(ChargeClashHost), CHARGECLASH_ABI_VERSION,
     &CcLogV, &CcGetDuellists, &CcTakeJumpPress, &CcCfgHas,
-    &CcGetDlcActionBlock, &CcTakeAttackPress, &CcGetDuelDataAddon
+    &CcGetDlcActionBlock, &CcTakeAttackPress, &CcGetDuelDataAddon, g_fmDlcBytes
 };
 
 static void ChargeClashHostTick() {
@@ -20071,9 +20071,11 @@ static bool             g_ssTried  = false;
 
 static bool __cdecl SsDlcWorldLoaded(void) { return g_dlcWorldComponentSeen; }
 
+static uint8_t* __cdecl SsDuelAddonFor(uint32_t entity);   // defined with the weak-state addon lookup
+
 static ShapeShiftHost g_ssHost = {
     sizeof(ShapeShiftHost), SHAPESHIFT_ABI_VERSION,
-    &CcLogV, &CcCfgHas, &CcGetDlcActionBlock, g_fmDlcBytes, &SsDlcWorldLoaded
+    &CcLogV, &CcCfgHas, &CcGetDlcActionBlock, g_fmDlcBytes, &SsDlcWorldLoaded, &SsDuelAddonFor
 };
 
 static void ShapeShiftHostTick() {
@@ -24083,6 +24085,11 @@ static uint8_t* WeakStateAddonFor(void* entity) {
     return nullptr;
 }
 
+// shapeshift.dll host call (ABI 2): the entity's GoDuelDataAddon, for the shapeshifter revert timer.
+static uint8_t* __cdecl SsDuelAddonFor(uint32_t entity) {
+    return WeakStateAddonFor(reinterpret_cast<void*>(entity));
+}
+
 static uint32_t WeakStateDifficulty() {
     uint32_t g = *reinterpret_cast<uint32_t*>(ADDR_GAME_GLOBALS_PTR);
     if (!g || IsBadReadPtr(reinterpret_cast<void*>(g + WS_DIFFICULTY_OFF), 4)) return 0xFFFFFFFFu;
@@ -24799,6 +24806,118 @@ static bool LocMergeStrings(uint32_t live, uint32_t pkg) {
     Log("[subs] MERGED %u DLC strings into the live LocalizationPackage %08x (%u -> %u)",
         srcN, live, dstN, total);
     return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// DLC tutorial prompt text ("***TUTORIAL LOCALIZATION ERROR:(DLC_TUT_SPRINT)")
+//
+// TutorialMenuHandler::StartTutorial (PC sub_7B6FB0, X360 sub_8280F828) puts the tutorial's key into
+// a Magma text field; Magma resolves it through the base game's LocMagma*_MGB tables. The DLC's keys
+// are in none of them. Console has a FALLBACK PC lacks: when the Magma text comes back empty it calls
+// sub_82432460(&out, dword_82E09858, key) -- the key is looked up in the enum at 0x82D30860
+// (24 entries {name, index, crc32(name)}: DLCTitle ... DLC_TUT_SPRINT=9, DLC_TUT_SPRINT_EXIT=10,
+// DLC_TUT_MK_WEAK=11, DLC_TUT_MK_WEAK_EXIT=12, DLC_DIVISION_*=13..23) and the index + current language
+// in a string table HARD-CODED in the executable (sub_824466C8, 8 languages). The table is reproduced
+// in dlc_strings.inc; this hook is the fallback. Text goes through the same path as a Magma hit:
+// sub_879670 (button glyphs: U+012B etc. -> the player's bindings) then sub_6B3B30 (set text).
+#include "dlc_strings.inc"
+
+static bool g_noTutText = false;         // cfg DLC_NO_TUTORIAL_TEXT
+static volatile LONG g_tutHandled = 0;
+
+static const wchar_t* DlcStringFor(const char* key) {
+    if (!key || !*key) return nullptr;
+    int lang = 1;
+    __try { lang = reinterpret_cast<int (__cdecl*)()>(0x0051F1F0)(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    const wchar_t* english = nullptr;
+    for (const auto& r : kDlcStrings) {
+        if (_stricmp(r.key, key) != 0) continue;
+        if (r.lang == lang && r.text[0]) return r.text;
+        if (r.lang == 1) english = r.text;
+    }
+    return english;
+}
+
+// which: 0 = the tutorial's title field (+0x84, key at data+4), 1 = its exit line (+0x88, key at data+8)
+static void __cdecl TutorialFallback(uint8_t* handler, int which) {
+    g_tutHandled = 0;
+    if (g_noTutText) return;
+    __try {
+        uint8_t* data = *reinterpret_cast<uint8_t**>(handler + 0x54);
+        const char* key = data ? *reinterpret_cast<const char**>(data + (which ? 8 : 4)) : nullptr;
+        void* field = *reinterpret_cast<void**>(handler + (which ? 0x88 : 0x84));
+        const wchar_t* text = DlcStringFor(key);
+        if (!text || !field) return;
+        const wchar_t* shown = text;
+        void* glyphs = reinterpret_cast<void* (__cdecl*)()>(0x0083FFC0)();
+        if (glyphs)
+            shown = reinterpret_cast<const wchar_t* (__thiscall*)(void*, const wchar_t*)>(0x00879670)(glyphs, text);
+        reinterpret_cast<int (__thiscall*)(void*, const wchar_t*)>(0x006B3B30)(field, shown);
+        g_tutHandled = 1;
+        static char lastKey[64];
+        if (strncmp(lastKey, key, sizeof lastKey - 1) != 0) {
+            strncpy_s(lastKey, key, _TRUNCATE);
+            Log("[tut] %s -> DLC string (console table)", key);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_tutHandled = 0;
+        Log("[tut] fallback faulted; the original error text is shown");
+    }
+}
+
+// 0x7B7142: mov eax,[esi+54h] / add eax,4 / mov eax,[eax]   (8 bytes)  -> title fallback
+__declspec(naked) void TutorialTitleHook() {
+    __asm {
+        pushad
+        push 0
+        push esi
+        call TutorialFallback
+        add esp, 8
+        popad
+        cmp dword ptr [g_tutHandled], 0
+        jne handled
+        mov eax, [esi+54h]
+        add eax, 4
+        mov eax, [eax]
+        push 0x007B7148
+        ret
+    handled:
+        push 0x007B7181
+        ret
+    }
+}
+
+// 0x7B722E: mov eax,[esi+54h] / add eax,8 / mov eax,[eax]   (8 bytes)  -> exit-line fallback
+__declspec(naked) void TutorialExitHook() {
+    __asm {
+        pushad
+        push 1
+        push esi
+        call TutorialFallback
+        add esp, 8
+        popad
+        cmp dword ptr [g_tutHandled], 0
+        jne handled
+        mov eax, [esi+54h]
+        add eax, 8
+        mov eax, [eax]
+        push 0x007B7234
+        ret
+    handled:
+        push 0x007B726D
+        ret
+    }
+}
+
+static void PatchTutorialText() {
+    static const uint8_t kA[8] = {0x8B, 0x46, 0x54, 0x83, 0xC0, 0x04, 0x8B, 0x00};
+    static const uint8_t kB[8] = {0x8B, 0x46, 0x54, 0x83, 0xC0, 0x08, 0x8B, 0x00};
+    if (memcmp(reinterpret_cast<void*>(0x007B7142), kA, 8) != 0 || memcmp(reinterpret_cast<void*>(0x007B722E), kB, 8) != 0) {
+        Log("[tut] StartTutorial bytes differ from the expected build: tutorial text fallback NOT installed");
+        return;
+    }
+    PatchJmp(0x007B7142, reinterpret_cast<void*>(&TutorialTitleHook), 8, "[tut] tutorial title fallback");
+    PatchJmp(0x007B722E, reinterpret_cast<void*>(&TutorialExitHook), 8, "[tut] tutorial exit-line fallback");
 }
 
 static void DlcLocalizationTick() {
@@ -30329,6 +30448,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         }
         g_noKeyProbe = disabled("DLC_NO_SHADER_KEY_PROBE");
         InstallShaderKeyProbe();
+        if (disabled("DLC_NO_TUTORIAL_TEXT")) {
+            g_noTutText = true;
+            Log("[tut] DLC_NO_TUTORIAL_TEXT set: DLC tutorial prompts show the localization error");
+        }
+        PatchTutorialText();
         if (disabled("DLC_NO_SUBTITLES")) {
             g_noSubs = true;
             Log("[subs] DLC_NO_SUBTITLES set: the DLC LocalizationPackage is not merged");

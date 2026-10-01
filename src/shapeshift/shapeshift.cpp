@@ -131,8 +131,8 @@ static void StackTrace(const char* tag) {
 // [S8] sub_826CCA50's sub-type 8 test asks sub_826C7C68(mgr, 1), whose PC key has not been mapped.
 //      PC's own arena pick (sub_7194C0) accepts sub-type 8 unconditionally; that is used.
 //
-// [S9] NOT PORTED YET, all gated on FM bytes: the other IsShapeShifter readers (sub_826E5550,
-//      sub_826F1D68, sub_8261C858, sub_82675368, sub_82742D28), sub_826ED480's FM[2978]&&FM[2985]
+// [S9] NOT PORTED YET, all gated on FM bytes: the other IsShapeShifter readers (sub_826F1D68,
+//      sub_8261C858, sub_82675368; sub_826E5550 + sub_82742D28 = the revert, ported), sub_826ED480's FM[2978]&&FM[2985]
 //      positioning gate, and the StruggleWithoutElika / ElikaDoesNotActivateWeakState /
 //      InvulnerableEnemy consumers (all three flags are 0 in the shipped DLC_03 data).
 
@@ -1665,10 +1665,151 @@ __declspec(naked) static void Hook82D8F6() {
 }
 
 // =============================================================================================
+// Shapeshifter revert: the Hunter turns back into the Warrior.
+//
+// A. Timer -- X360 sub_826E5550(goal), a link in the NPC decision chain sub_8273E540 between
+//    sub_82719B48 and sub_826CB508 (PC chain loc_824440: sub_806230 then sub_7D33A0). Per goal:
+//    first call arms start = now, end = now + A * 30000 (A = addon[diff].f0, seconds); once expired,
+//    with the duel in sub-state 6/7 and the pair farther apart than B (addon[diff].f4), slot 112
+//    (sub_826D1230) gates slot 113 = ControllerSlot113. Returns 1 once expired+in range even when
+//    112 refuses, which ends the chain for that tick.
+// B. Event 27 -- X360 sub_82742D28 case 27 (health/regen recompute), tail: timer reset + slot 113.
+//    PC twin sub_8290A0 case 0x1B.
+// Both require the GoDuelDataAddon (dinput8 host, ABI 2), FM IsShapeShifter and sub-type != 9.
+// PC lacks controller slots 112/113; both are implemented here. The goal layout matches X360
+// (+20 entity, +948 controller). The timer lives in a side table (PC goal has no +1944..+1960).
+// cfg DLC_NO_SS_REVERT disables both.
+// =============================================================================================
+enum : uint32_t { GOAL_ENTITY = 20, GOAL_CTRL = 948, FM_DIFFICULTY = 0x880, SUBTYPE_BIG_DEFENSE = 9 };
+struct RevertTimer { uint32_t goal; uint64_t start, end; };
+static RevertTimer g_revert[8] = {};
+static bool g_noRevert = false;
+
+static RevertTimer& RevertFor(uint32_t goal) {
+    for (auto& r : g_revert) if (r.goal == goal) return r;
+    for (auto& r : g_revert) if (!r.goal) { r.goal = goal; r.start = r.end = 0; return r; }
+    static int next = 0;
+    RevertTimer& r = g_revert[next++ & 7];
+    r.goal = goal; r.start = r.end = 0;
+    return r;
+}
+
+static uint8_t* RevertAddon(uint32_t goal, uint32_t* entOut) {
+    uint32_t ent = 0;
+    if (!RdU32(goal + GOAL_ENTITY, &ent) || !ent) return nullptr;
+    if (entOut) *entOut = ent;
+    if (!g_host || g_host->size < sizeof(ShapeShiftHost) || !g_host->DuelAddonFor) return nullptr;
+    return g_host->DuelAddonFor(ent);
+}
+
+static uint32_t CtrlSubState(uint32_t ctrl) { uint32_t v = 0; RdU32(ctrl - 104 + 140, &v); return v; }
+
+// X360 sub_826D1230 -- controller slot 112.
+static bool ControllerSlot112(uint32_t ctrl, uint32_t fm) {
+    uint32_t link = 0, runT = 1, penT = 1;
+    RdU32(ctrl + 12, &link);                                          // X360 ctrl+16 (unverified twin)
+    RdU32(fm + FM_RUNNING_TYPE, &runT); RdU32(fm + FM_PENDING_TYPE, &penT);
+    const uint32_t sub = CtrlSubState(ctrl);
+    const bool ok = (sub == 6 || sub == 7) && runT == 0 && penT == 0;
+    static bool warned = false;
+    if (!link && !warned && (warned = true)) Log("[ss] REVERT slot 112: ctrl+12 is null (X360 ctrl+16 twin unverified) -- not gating on it");
+    return ok;
+}
+
+// X360 sub_826E5550. Returns true = stop the decision chain.
+static bool __fastcall SsRevertTimer(uint32_t goal) {
+    if (g_noRevert || !goal || !FmByte(FMB_IS_SHAPESHIFTER)) return false;
+    __try {
+        uint32_t ent = 0;
+        uint8_t* addon = RevertAddon(goal, &ent);
+        if (!addon || SubtypeRaw(ent) == SUBTYPE_BIG_DEFENSE) return false;
+        const uint32_t fm = FightManager();
+        if (!fm) return false;
+        uint32_t diff = 0;
+        RdU32(fm + FM_DIFFICULTY, &diff);
+        if (diff > 4) diff = 0;
+        const float a = *reinterpret_cast<float*>(addon + 52 * diff + 4);
+        const float b = *reinterpret_cast<float*>(addon + 52 * diff + 8);
+        const uint64_t now = GameClock();
+        RevertTimer& t = RevertFor(goal);
+        if (t.end == t.start) {
+            t.start = now;
+            t.end = now + static_cast<uint64_t>(a > 0.0f ? a * 30000.0f : 0.0f);
+            Log("[ss] REVERT timer armed: goal %08x diff %u, %.1f s, min distance %.2f", goal, diff, a, b);
+            return false;
+        }
+        if (now < t.end) return false;
+        uint32_t ctrl = 0;
+        RdU32(goal + GOAL_CTRL, &ctrl);
+        if (!ctrl) return false;
+        const uint32_t sub = CtrlSubState(ctrl);
+        if (sub != 6 && sub != 7) return false;
+        float d2 = 0.0f;
+        RdF32(fm + FM_PAIRDISTSQ, &d2);
+        if (d2 < b * b) return false;
+        if (ControllerSlot112(ctrl, fm)) {
+            t.start = t.end = now;
+            Log("[ss] REVERT (timer): goal %08x, dist^2 %.2f -> slot 113", goal, d2);
+            ControllerSlot113(ctrl);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[ss] REVERT timer faulted; skipped");
+        return false;
+    }
+}
+
+// X360 sub_82742D28 case 27 tail.
+static void __cdecl SsRevertOnEvent27(uint32_t goal) {
+    if (g_noRevert || !goal || !FmByte(FMB_IS_SHAPESHIFTER)) return;
+    __try {
+        uint32_t ent = 0, ctrl = 0;
+        RdU32(goal + GOAL_CTRL, &ctrl);
+        if (!ctrl || !RdU32(goal + GOAL_ENTITY, &ent) || !ent || SubtypeRaw(ent) == SUBTYPE_BIG_DEFENSE) return;
+        RevertTimer& t = RevertFor(goal);
+        t.start = t.end = GameClock();
+        Log("[ss] REVERT (event 27): goal %08x -> slot 113", goal);
+        ControllerSlot113(ctrl);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[ss] REVERT event 27 faulted; skipped");
+    }
+}
+
+// 0x8244A7: `call sub_7D33A0` (ecx = esi = goal) in the decision chain. al = 1 -> caller returns 1.
+static const uint32_t g_sub7D33A0 = 0x007D33A0;
+__declspec(naked) void HookRevertChain() {
+    __asm {
+        push ecx
+        call SsRevertTimer                  ; fastcall(ecx = goal)
+        pop  ecx
+        test al, al
+        jz   chain
+        mov  al, 1
+        ret
+    chain:
+        jmp  dword ptr [g_sub7D33A0]
+    }
+}
+
+// 0x82930E: `mov byte ptr [esi+5B8h], 1` (7 bytes) at the end of sub_8290A0 case 0x1B.
+static const uint32_t g_resume829315 = 0x00829315;
+__declspec(naked) void HookRevertEvent27() {
+    __asm {
+        mov  byte ptr [esi+5B8h], 1
+        pushad
+        push esi
+        call SsRevertOnEvent27
+        add  esp, 4
+        popad
+        jmp  dword ptr [g_resume829315]
+    }
+}
+
+// =============================================================================================
 // Patching
 // =============================================================================================
 struct Patch { uint32_t at; uint8_t saved[16]; uint32_t n; bool on; };
-static Patch g_patches[16] = {};
+static Patch g_patches[32] = {};
 static int   g_patchN = 0;
 
 static bool WriteCode(uint32_t at, const uint8_t* bytes, uint32_t n) {
@@ -1686,7 +1827,7 @@ static bool PatchBranch(uint8_t op, uint32_t at, const uint8_t* want, uint32_t w
         Log("[ss] %s: bytes at %08x do not match the analysed code -- NOT installed", what, at);
         return false;
     }
-    if (g_patchN >= 16) return false;
+    if (g_patchN >= 32) { Log("[ss] %s: patch table full", what); return false; }
     Patch& p = g_patches[g_patchN];
     p.at = at; p.n = 5;
     memcpy(p.saved, reinterpret_cast<void*>(at), 5);
@@ -1869,6 +2010,14 @@ static void InstallHooks() {
     static const uint8_t k7D140B[] = { 0x85, 0xFF, 0x74, 0xF1, 0xA1, 0x30, 0x81, 0xF3, 0x00 };
     PatchBranch(0xE9, 0x007D140B, k7D140B, sizeof(k7D140B), reinterpret_cast<void*>(&Hook7D140B),
                 "enemy health bar kept while record B is replaced (sub_7D1380 <- X360 sub_826D50E0) [S12]");
+    g_noRevert = g_host->CfgHas && g_host->CfgHas("DLC_NO_SS_REVERT");
+    if (g_noRevert) Log("[ss] DLC_NO_SS_REVERT set: the Hunter never reverts to the Warrior");
+    static const uint8_t k8244A7[] = { 0xE8, 0xF4, 0xEE, 0xFA, 0xFF };
+    PatchBranch(0xE8, 0x008244A7, k8244A7, sizeof(k8244A7), reinterpret_cast<void*>(&HookRevertChain),
+                "shapeshifter revert timer in the NPC decision chain (loc_824440 <- X360 sub_826E5550)");
+    static const uint8_t k82930E[] = { 0xC6, 0x86, 0xB8, 0x05, 0x00, 0x00, 0x01 };
+    PatchBranch(0xE9, 0x0082930E, k82930E, sizeof(k82930E), reinterpret_cast<void*>(&HookRevertEvent27),
+                "shapeshifter revert on event 27 (sub_8290A0 <- X360 sub_82742D28 case 27)");
 }
 
 static void RemoveHooks() {

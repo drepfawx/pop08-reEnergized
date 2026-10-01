@@ -189,9 +189,12 @@ static void Log(const char* fmt, ...) {
 //          at +1912), so the arm flag and timer are kept here, keyed by goal.
 //        * HOW event 72 arrives. Console sends it through the entity (sub_8218BD40) and the goal's
 //          dispatcher routes it to case 70; the branch calls the handler directly with the goal.
-//        * WHICH reasons fire. Only reason 5 (the re-arm timer) is sent. Reason 0 (StartWithClash,
-//          X360 sub_82746980) is already handled by the host's own StartWithClash path; reasons 3 and
-//          6 come from sub_8273F5B0 and sub_8270A648, neither of which PC has.
+//        * WHICH reasons fire. Reason 5 (the re-arm timer) and reason 0: X360 sub_82746980 (the join,
+//          PC sub_82CD30) sends event 72 reason 0 to the joining enemy when StartWithClash (FM+2981)
+//          is set, and clears it. p = 1.0, so the fight opens armed: the enemy charges as soon as he is
+//          out of MinDist with a clear path, the approach timer being reset too. Here the join notes
+//          the entity and both are applied on that enemy's first approach-link call (see SwcDeliver). Reasons 3 and 6 come from sub_8273F5B0 and
+//          sub_8270A648, neither of which PC has.
 //        * The clock. Console's timer runs on qword_82E33D18 with a freeze field for pauses; this one
 //          runs on PC's game clock qword_F33320 (30000/s, and it stops while paused), which gives the
 //          same behaviour without a registered timer.
@@ -3173,6 +3176,87 @@ static void AiChargeEvent72(uint32_t goal, AiChargeState* st, uint32_t reason) {
     st->rolls = 0;
 }
 
+// X360 sub_82746980's StartWithClash tail, at the front of its PC twin sub_82CD30 (the join).
+static const uintptr_t ADDR_FM_JOIN = 0x0082CD30;
+static uintptr_t g_joinResume = ADDR_FM_JOIN + 10;
+static volatile uint32_t g_swcPendingEnt = 0;               // the enemy that joined with StartWithClash
+static uint64_t g_swcJoinMs = 0;                            // DIAG: when he joined (GetTickCount64)
+enum : uint32_t { FM_JOIN_REC = 672 };                      // X360 FM+944
+
+extern "C" void __stdcall AiJoinStartWithClash(uint32_t mgr) {
+    __try {
+        uint8_t* b = (g_host && g_host->size >= sizeof(ChargeClashHost)) ? g_host->fmDlcBytes : nullptr;
+        if (!b || !b[3]) return;
+        uint32_t ref = 0, ent = 0, fl = 0;
+        if (RdU32(mgr + FM_JOIN_REC, &ref) && ref && RdU32(ref + 8, &fl) && (fl & 0x10000000u))
+            RdU32(ref, &ent);
+        if (!ent) return;                                   // console: no event, and the byte stays set
+        b[3] = 0;
+        g_swcPendingEnt = ent;
+        g_swcJoinMs = GetTickCount64();
+        Log("[cc] [D7] StartWithClash: enemy %08x joins -> event 72 reason 0 (charge armed on his first "
+            "approach tick) -- X360 sub_82746980", ent);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) static void AiJoinStub() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call AiJoinStartWithClash
+        popfd
+        popad
+        push ebx                                // displaced: 53
+        push esi                                // displaced: 56
+        mov  esi, ecx                           // displaced: 8B F1
+        mov  eax, [esi+7A4h]                    // displaced: 8B 86 A4 07 00 00
+        jmp  dword ptr [g_joinResume]
+    }
+}
+
+// Event 72 reason 0 is delivered at the approach-link call (chain call at 0x8244E2, PC sub_81E7C0 <-
+// X360 sub_82739E20), the first point where the joined enemy's goal is in hand, every tick, before the
+// gates. Console's case 70, reason 0, does two things (sub_82742D28):
+//     goal+1264 timer = now .. now + 0 s, pause 0      -- the approach timer, expired at once
+//     roll p = 1.0 -> armed (+1911), +1912 timer = now .. now + Delay
+// The first was missing at first: PC's join starts the same timer (goal+0x4F0) at 3 s, and the charge
+// branch sits behind it (SWC-PROBE 2026-10-01: branch reached 3000 ms after the join).
+static const uintptr_t ADDR_APPROACH_CALL = 0x008244E2;     // E8 D9 A2 FF FF  call sub_81E7C0
+static uintptr_t g_approachFn = 0x0081E7C0;
+enum : uint32_t { GOAL_APPROACH_TIMER = 0x4F0 };            // X360 +1264: {start, end, pause} qwords
+static const uintptr_t ADDR_TIMER_CLOCK = 0x00F33318;       // the clock sub_402F30 compares with
+
+extern "C" void __stdcall SwcDeliver(uint32_t goal) {
+    const uint32_t pend = g_swcPendingEnt;
+    if (!pend || !goal) return;
+    __try {
+        uint32_t ent = 0;
+        if (!RdU32(goal + GOAL_ENTITY, &ent) || ent != pend) return;
+        g_swcPendingEnt = 0;
+        uint32_t lo = 0, hi = 0;
+        RdU32(ADDR_TIMER_CLOCK, &lo); RdU32(ADDR_TIMER_CLOCK + 4, &hi);
+        WrU32(goal + GOAL_APPROACH_TIMER,      lo); WrU32(goal + GOAL_APPROACH_TIMER + 4,  hi);   // start
+        WrU32(goal + GOAL_APPROACH_TIMER + 8,  lo); WrU32(goal + GOAL_APPROACH_TIMER + 12, hi);   // end
+        WrU32(goal + GOAL_APPROACH_TIMER + 16, 0);  WrU32(goal + GOAL_APPROACH_TIMER + 20, 0);    // pause
+        AiChargeEvent72(goal, AiState(goal, true), 0);      // p = 1.0
+        Log("[cc] [D7] StartWithClash delivered to goal %08x %llu ms after the join: approach timer "
+            "expired + charge armed -- X360 sub_82742D28 case 70 reason 0", goal, GetTickCount64() - g_swcJoinMs);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) static void SwcDeliverStub() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call SwcDeliver
+        popfd
+        popad
+        jmp  dword ptr [g_approachFn]
+    }
+}
+
 // X360 sub_82739E20's charge branch. Reached from PC sub_81E7C0 only on the path where console
 // runs it: slot 188 false, the +1264 timer expired, sub_7C89E0(FM) true, and the pair out of the
 // goal's engage range.
@@ -3313,6 +3397,26 @@ static void InstallAiChargeHooks() {
         *reinterpret_cast<int32_t*>(ja + 2) = static_cast<int32_t>(
             reinterpret_cast<uintptr_t>(&AiApproachChargeStub) - (ADDR_AI_APPROACH_JA + 6));
         VirtualProtect(ja, 6, old, &old);
+    }
+    static const uint8_t kJoin[10] = { 0x53, 0x56, 0x8B, 0xF1, 0x8B, 0x86, 0xA4, 0x07, 0x00, 0x00 };
+    uint8_t* jn = reinterpret_cast<uint8_t*>(ADDR_FM_JOIN);
+    if (memcmp(jn, kJoin, 10) != 0) {
+        Log("[cc] [D7] sub_82CD30 prologue is not the expected bytes -- StartWithClash charge NOT installed");
+    } else if (VirtualProtect(jn, 10, PAGE_EXECUTE_READWRITE, &old)) {
+        jn[0] = 0xE9;
+        *reinterpret_cast<int32_t*>(jn + 1) =
+            static_cast<int32_t>(reinterpret_cast<uintptr_t>(&AiJoinStub) - (ADDR_FM_JOIN + 5));
+        memset(jn + 5, 0x90, 5);
+        VirtualProtect(jn, 10, old, &old);
+        Log("[cc] [D7] StartWithClash join hook installed at sub_82CD30 (X360 sub_82746980)");
+    }
+    static const uint8_t kApproach[5] = { 0xE8, 0xD9, 0xA2, 0xFF, 0xFF };
+    uint8_t* ap = reinterpret_cast<uint8_t*>(ADDR_APPROACH_CALL);
+    if (memcmp(ap, kApproach, 5) == 0 && VirtualProtect(ap, 5, PAGE_EXECUTE_READWRITE, &old)) {
+        *reinterpret_cast<int32_t*>(ap + 1) =
+            static_cast<int32_t>(reinterpret_cast<uintptr_t>(&SwcDeliverStub) - (ADDR_APPROACH_CALL + 5));
+        VirtualProtect(ap, 5, old, &old);
+        Log("[cc] [D7] StartWithClash delivery on the approach-link call at %08x", ADDR_APPROACH_CALL);
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
     Log("[cc] [D7] enemy charge installed: sub_81E7C0 `ja` %08x -> charge branch, sub_8143E0 -> reset "
