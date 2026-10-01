@@ -25262,6 +25262,7 @@ static void DlcExtraOasisInfoTick() {
 // then diffed item by item. Memory reads only. MissionItemList (vt 0x00D99E18) is recursed through
 // its Items (+156 array / +160 packed).
 DWORD g_mstateDumpAt = 0;
+static bool g_mstateDumpEnabled = false;      // OPT-IN: dlc_dll.cfg DLC_MISSION_STATE_DUMP
 
 static void MStateWalk(FILE* f, uint32_t h, int depth, int* n) {
     if (*n >= 6000 || depth > 24) return;
@@ -25285,6 +25286,7 @@ static void MStateWalk(FILE* f, uint32_t h, int depth, int* n) {
 }
 
 static void MissionStateSnapshotTick() {
+    if (!g_mstateDumpEnabled) return;
     static DWORD s_second = 0;                    // a second snapshot 25 s after the first
     if (s_second && GetTickCount() >= s_second) { s_second = 0; }
     else if (!g_mstateDumpAt || GetTickCount() < g_mstateDumpAt) return;
@@ -30446,6 +30448,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             g_suppressHudInHold = true;
             Log("[world] DLC_SUPPRESS_HUD_IN_HOLD set: mid-hold P_HUD activations will be suppressed");
         }
+        g_mstateDumpEnabled = disabled("DLC_MISSION_STATE_DUMP");   // diagnostic, off unless asked for
         g_noKeyProbe = disabled("DLC_NO_SHADER_KEY_PROBE");
         InstallShaderKeyProbe();
         if (disabled("DLC_NO_TUTORIAL_TEXT")) {
