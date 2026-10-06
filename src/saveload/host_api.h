@@ -21,7 +21,7 @@
 #include <stdint.h>
 #include <stdarg.h>
 
-#define SAVELOAD_ABI_VERSION 2
+#define SAVELOAD_ABI_VERSION 3
 
 extern "C" {
 
@@ -39,6 +39,9 @@ struct SaveLoadHost {
     // saveload compares component vtable POINTERS against it instead of calling GetTypeHash
     // through the world's component list, which walked into bad/freed vtables and crashed.
     void*    (*DlcWorldComponentVtable)(void);
+    // ABI 3: the Epilogue's display name in the game's current language, from the DLC's own
+    // WorldContentElement2.WorldDisplayName list (English, then L"Epilogue", as fallbacks).
+    const wchar_t* (*DlcDisplayName)(void);
 };
 
 __declspec(dllexport) bool SaveLoadInit(const SaveLoadHost* host);

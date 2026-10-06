@@ -9678,12 +9678,62 @@ static void OverrideOne(int slot, uintptr_t keyPtr, const wchar_t* text, size_t 
     *reinterpret_cast<uint32_t*>(b + 0x20) = 15;    // > 7 so the string is read as a pointer
 }
 
+// Localized text, the console's way (X360 sub_826BBD88, the Epilogue alert builder):
+//   body     = DLC string table index 2, "LoadOptionsString" (sub_82432410(dword_82E09858, 2)),
+//              compiled into the X360 exe -> dlc_strings.inc. Its U+012A is the cancel-button glyph
+//              token, mapped to the player's binding by the same glyph mapper the tutorials use.
+//   button 0 = loc key {0xBAEF29D8, 0xD16DDCB9} -- the main menu's own "Start Game" row label,
+//              which PC has at 0xE655E4
+//   button 1 = loc key {0xBAEF29D8, 0x00C9A377} -- the main menu's "Load Game" row label, 0xE655EC
+// English constants above stay as the fallback when a lookup comes back empty.
+static const wchar_t* DlcStringFor(const char* key);   // with the tutorial fallback, below
+static bool __cdecl CcCfgHas(const char* key);         // cfg lookup, defined with the helper-DLL hosts
+static const uintptr_t LOC_MENU_START_GAME = 0x00E655E4;
+static const uintptr_t LOC_MENU_LOAD_GAME  = 0x00E655EC;
+static wchar_t g_alertBodyBuf[512];
+static wchar_t g_alertBtnBuf[2][128];
+
+// Copies a resolved loc object's text (MSVC wstring at +0x0C, inline below capacity 8).
+static bool CopyLocText(uintptr_t keyPtr, wchar_t* out, size_t cap) {
+    out[0] = 0;
+    __try {
+        uint8_t* b = reinterpret_cast<uint8_t*>(ResolveLoc(keyPtr));
+        if (!b) return false;
+        const uint32_t len = *reinterpret_cast<uint32_t*>(b + 0x1C);
+        const uint32_t c   = *reinterpret_cast<uint32_t*>(b + 0x20);
+        const wchar_t* t = c >= 8 ? *reinterpret_cast<const wchar_t**>(b + 0x0C)
+                                  : reinterpret_cast<const wchar_t*>(b + 0x0C);
+        if (!t || len == 0 || len >= cap) return false;
+        memcpy(out, t, len * sizeof(wchar_t)); out[len] = 0;
+        return wcscmp(out, L"NAME_ERROR") != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; return false; }
+}
+
+static const wchar_t* LocalizedAlertBody() {
+    const wchar_t* raw = DlcStringFor("LoadOptionsString");
+    if (!raw) return nullptr;
+    const wchar_t* shown = raw;
+    if (!CcCfgHas("DLC_ALERT_NO_GLYPHS")) __try {
+        void* glyphs = reinterpret_cast<void* (__cdecl*)()>(0x0083FFC0)();
+        if (glyphs) {
+            const wchar_t* m = reinterpret_cast<const wchar_t* (__thiscall*)(void*, const wchar_t*)>(0x00879670)(glyphs, raw);
+            if (m && *m) shown = m;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { shown = raw; }
+    wcsncpy_s(g_alertBodyBuf, shown, _TRUNCATE);
+    return g_alertBodyBuf;
+}
+
 static void OverrideAlertText() {
     __try {
-        OverrideOne(0, LOC_ALERT_BODY, kAlertBody, wcslen(kAlertBody));
-        OverrideOne(1, LOC_ALERT_BTN0, kAlertBtn0, wcslen(kAlertBtn0));
-        OverrideOne(2, LOC_ALERT_BTN1, kAlertBtn1, wcslen(kAlertBtn1));
-        Log("[dlc] alert text: overridden (body/New game/Load game)");
+        const wchar_t* body = LocalizedAlertBody();
+        const wchar_t* b0 = CopyLocText(LOC_MENU_START_GAME, g_alertBtnBuf[0], 128) ? g_alertBtnBuf[0] : kAlertBtn0;
+        const wchar_t* b1 = CopyLocText(LOC_MENU_LOAD_GAME,  g_alertBtnBuf[1], 128) ? g_alertBtnBuf[1] : kAlertBtn1;
+        if (!body) body = kAlertBody;
+        OverrideOne(0, LOC_ALERT_BODY, body, wcslen(body));
+        OverrideOne(1, LOC_ALERT_BTN0, b0, wcslen(b0));
+        OverrideOne(2, LOC_ALERT_BTN1, b1, wcslen(b1));
+        Log("[dlc] alert text: overridden body=\"%S\" buttons=\"%S\" / \"%S\"", body, b0, b1);
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("[dlc] alert text: override threw"); }
 }
 
@@ -9984,11 +10034,13 @@ static uint32_t AlertEventInput(void* event) {
     return *reinterpret_cast<uint32_t*>(event);
 }
 
-// the table: A -> New game, Y -> Load game, B -> cancel (X too, the console's own second button)
+// the table: A -> New game, Y -> Load game, B -> cancel, X -> swallowed (does nothing here)
+static const int ALERT_INPUT_IGNORE = -2;
 static int AlertIndexForInput(void* event) {
     const uint32_t id = AlertEventInput(event);
     if (id == ALERT_INPUT_A) return 0;
-    if (id == ALERT_INPUT_Y || id == ALERT_INPUT_X) return 1;
+    if (id == ALERT_INPUT_Y) return 1;
+    if (id == ALERT_INPUT_X) return ALERT_INPUT_IGNORE;   // neither load game nor the retail button default
     if (id == ALERT_INPUT_B) return ALERT_PRESS_CANCEL;
     if (id && g_alertInputDiag > 0) {
         --g_alertInputDiag;
@@ -10025,6 +10077,13 @@ static uint32_t PadDevice(uint32_t idx);
 static const int PAD_BUTTON_ELIKA = 2;              // Pad::PadButton::Button3 (Elika / Y / E)
 
 static bool  g_alertElikaDown   = false;   // our own edge: the engine's +0x10 previous may be stale here
+// Back/cancel has the same problem as Elika: the menu mapping raises B (0x201) only for its own
+// keys, so a keyboard Back bound in the controls (e.g. R) never reaches the alert. Same remedy:
+// read the pad button through the gameplay mapping. The Back binding is Button4 (index 3) --
+// DLC_ALERT_BACK_BUTTON=<0..16> overrides it if the log shows the binding on another index.
+static int   g_alertBackButton  = 3;   // log-confirmed: the Back binding (R) reports Button4, index 3
+static bool  g_alertBackDown    = false;
+static uint32_t g_alertHeldMask = 0;       // diagnostic: gameplay-mapping buttons held
 static DWORD g_alertPadDiagAt   = 0;
 static int   g_alertPadDiagLeft = 0;       // armed when the alert is shown
 
@@ -10057,7 +10116,7 @@ static bool PadGameplayMappingDown(int button) {
 // called from MenuStateProbe, i.e. once per menu tick while the alert is up
 static void AlertPadTick() {
     uint8_t* page = AlertOurPage();
-    if (!page) { g_alertElikaDown = false; return; }
+    if (!page) { g_alertElikaDown = false; g_alertBackDown = false; g_alertHeldMask = 0; return; }
     bool down = false;
     __try { down = PadAnyDown(PAD_BUTTON_ELIKA) || PadGameplayMappingDown(PAD_BUTTON_ELIKA); }
     __except (EXCEPTION_EXECUTE_HANDLER) { down = false; }
@@ -10089,8 +10148,34 @@ static void AlertPadTick() {
             (GetAsyncKeyState('E') & 0x8000) ? 1 : 0, (GetAsyncKeyState('Y') & 0x8000) ? 1 : 0);
     }
 
+    // which gameplay-mapping buttons are held -- names the index of whatever key the player pressed
+    uint32_t held = 0;
+    __try {
+        for (int b = 0; b < 17; ++b)
+            if (PadGameplayMappingDown(b)) held |= 1u << b;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { held = 0; }
+    if (held != g_alertHeldMask) {
+        Log("[dlc] alert pad: gameplay-mapping buttons held = %05X (back watches index %d)", held, g_alertBackButton);
+        g_alertHeldMask = held;
+    }
+
+    bool back = false;
+    // Keyboard only. Button4 is also the controller's X, which must do nothing on this alert; the
+    // controller shows in the engine's device bytes (the keyboard never does there), so a press that
+    // the device bytes also report is the pad's X and is ignored.
+    __try { back = PadGameplayMappingDown(g_alertBackButton) && !PadAnyDown(g_alertBackButton); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { back = false; }
+    const bool backEdge = back && !g_alertBackDown;
+    g_alertBackDown = back;
+
     const bool edge = down && !g_alertElikaDown;
     g_alertElikaDown = down;
+    if (backEdge && !edge) {
+        Log("[dlc] alert: Back button (pad index %d) -> cancel", g_alertBackButton);
+        page[24] = 0;
+        AlertPress(page, ALERT_PRESS_CANCEL);
+        return;
+    }
     if (!edge) return;
     Log("[dlc] alert: Elika button (Button3) -> Load game");
     page[24] = 0;   // sub_ABF160's back latch: the page is closing
@@ -10105,6 +10190,7 @@ extern "C" char __fastcall AlertWidgetKeyDown(void* widget, void* /*edx*/, void*
         __try { index = AlertIndexForInput(input); }
         __except (EXCEPTION_EXECUTE_HANDLER) { index = -1; }
     }
+    if (index == ALERT_INPUT_IGNORE) return 1;
     if (index < 0)
         return reinterpret_cast<char (__thiscall*)(void*, void*, void*, void*)>(ADDR_WIDGET_KEYDOWN)(widget, a1, input, event);
     Log("[dlc] alert: input %08X on a button -> %s", AlertEventInput(input), AlertIndexName(index));
@@ -10121,6 +10207,7 @@ extern "C" char __fastcall AlertPageKeyDown(uint8_t* page, void* /*edx*/, void* 
         if (page && menus && !menus[128] && AlertDescriptorIsOurs(AlertTopDescriptor(page)))
             index = AlertIndexForInput(event);
     } __except (EXCEPTION_EXECUTE_HANDLER) { index = -1; }
+    if (index == ALERT_INPUT_IGNORE) return 1;
     if (index < 0)
         return reinterpret_cast<char (__thiscall*)(uint8_t*, void*, void*)>(ADDR_ALERT_PAGE_KEYDOWN)(page, root, event);
     Log("[dlc] alert: input %08X on the page -> %s", AlertEventInput(event), AlertIndexName(index));
@@ -20125,11 +20212,12 @@ static bool __cdecl SlMarkDlcElement(void)  { return MarkDlcWorldElement(); }
 static bool __cdecl SlSelectBaseWorld(void) { return SelectBaseGameWorld(); }
 static bool __cdecl SlUnmarkDlcElement(void){ return UnmarkDlcWorldElement(); }
 static void* __cdecl SlDlcWorldComponentVtable(void) { return g_dlcWorldComponentVtable; }
+static const wchar_t* __cdecl SlDlcDisplayName(void) { return DlcDisplayName(); }
 
 static SaveLoadHost g_slHost = {
     sizeof(SaveLoadHost), SAVELOAD_ABI_VERSION,
     &CcLogV, &CcCfgHas, &SlSelectDlcWorld, &SlMarkDlcElement, &SlSelectBaseWorld, &SlUnmarkDlcElement,
-    &SlDlcWorldComponentVtable
+    &SlDlcWorldComponentVtable, &SlDlcDisplayName
 };
 
 static void SaveLoadEnsureLoaded() {
@@ -30470,6 +30558,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         // Both stand in for console's shape test until the PC Entity volume offset is confirmed.
         g_energizeMargin  = cfgFloat("DLC_ENERGIZE_MARGIN", g_energizeMargin);
         g_energizeCrossMs = (uint32_t)cfgFloat("DLC_ENERGIZE_CROSS_MS", (float)g_energizeCrossMs);
+        g_alertBackButton = (int)cfgFloat("DLC_ALERT_BACK_BUTTON", (float)g_alertBackButton);
+        if (g_alertBackButton < 0 || g_alertBackButton > 16) g_alertBackButton = 3;
         Log("[dlc] energize: actor poll margin=%.2f units, both-crossed hold capped at %u ms",
             g_energizeMargin, g_energizeCrossMs);
         if (disabled("DLC_NO_OASISINFO")) {

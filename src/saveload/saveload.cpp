@@ -453,8 +453,11 @@ __declspec(naked) void LoadFromFileCall() {
 //                             load / save lists (sub_82676B58 / sub_82679CE8, flag 0): region
 // PC's twins of those callers: sub_8F8AA0 / sub_8F8E10 / sub_6E09A0 / sub_6EA840 (naming) and
 // sub_6ECD80 / sub_6EE5D0 (lists). The content title is the Epilogue's display name, "Epilogue".
-// English only (the user's language). X360 sub_824466C8, language 1, indices 13..23.
-static const wchar_t* const kEpilogueRegion[11] = {
+// Both parts are localized like the console: the content title is the DLC's own WorldDisplayName
+// for the current language (from dinput8, ABI 3), and the region comes from X360 sub_824466C8's
+// table (indices 13..23, DLC_DIVISION_*), which dinput8 already ships as dlc_strings.inc.
+#include "../dinput8/dlc_strings.inc"
+static const wchar_t* const kEpilogueRegionEnglish[11] = {
     L"Entrance", L"Alleyway", L"Water Tank", L"Chimney", L"Hammam", L"Avenue",
     L"Garden", L"Tunnel", L"Tomb", L"Promenade", L"Ballroom",
 };
@@ -481,24 +484,74 @@ static uint32_t Crc32(const char* s) {   // == PC sub_C403C0 (poly 0xEDB88320, i
     return ~c;
 }
 
-static uint32_t g_codeCrc[11];
-static wchar_t  g_titleBuf[11][2][96];     // [code][0 = list form, 1 = naming form]
-static FakeLocEntry g_titleEntry[11][2];
-static void*    g_trampTitle = nullptr;
+static int CurrentLanguage() {
+    __try { return reinterpret_cast<int (__cdecl*)()>(PC_CUR_LANGUAGE)(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
+}
 
-static void BuildTitles() {
-    for (int i = 0; i < 11; ++i) {
-        swprintf_s(g_titleBuf[i][0], L"%ls", kEpilogueRegion[i]);
-        swprintf_s(g_titleBuf[i][1], L"%ls - %ls", L"Epilogue", kEpilogueRegion[i]);
-        for (int f = 0; f < 2; ++f) {
-            FakeLocEntry& e = g_titleEntry[i][f];
-            memset(&e, 0, sizeof(e));
-            e.text = g_titleBuf[i][f];
-            e.size = static_cast<uint32_t>(wcslen(g_titleBuf[i][f]));
-            e.capacity = 95;
+// The Epilogue's localized display name; L"Epilogue" when the host has none (yet).
+static const wchar_t* EpilogueDisplayName() {
+    const wchar_t* n = nullptr;
+    if (g_host && g_host->DlcDisplayName) {
+        __try { n = g_host->DlcDisplayName(); } __except (EXCEPTION_EXECUTE_HANDLER) { n = nullptr; }
+    }
+    return (n && *n) ? n : L"Epilogue";
+}
+
+// Region i (0 = X01 Entrance .. 10 = X0B Ballroom) in `lang`, English as the fallback.
+static const wchar_t* EpilogueRegion(int i, int lang) {
+    const wchar_t* eng = nullptr;
+    for (const auto& r : kDlcStrings) {
+        if (r.index != 13 + i) continue;
+        if (r.lang == lang) return r.text;
+        if (r.lang == 1) eng = r.text;
+    }
+    return eng ? eng : kEpilogueRegionEnglish[i];
+}
+
+// One immutable set of 22 titles per (language, display name). A new set is built when either
+// changes and the old one is left alive: the save worker thread may still hold an entry from it.
+struct TitleSet {
+    int lang;
+    const wchar_t* name;
+    wchar_t buf[11][2][128];       // [code][0 = list form, 1 = naming form]
+    FakeLocEntry entry[11][2];
+};
+static uint32_t g_codeCrc[11];
+static TitleSet* volatile g_titles = nullptr;
+static CRITICAL_SECTION g_titleLock;
+
+static TitleSet* CurrentTitles() {
+    const int lang = CurrentLanguage();
+    const wchar_t* name = EpilogueDisplayName();
+    TitleSet* t = g_titles;
+    if (t && t->lang == lang && t->name == name) return t;
+    EnterCriticalSection(&g_titleLock);
+    t = g_titles;
+    if (!t || t->lang != lang || t->name != name) {
+        TitleSet* n = static_cast<TitleSet*>(calloc(1, sizeof(TitleSet)));
+        if (n) {
+            n->lang = lang; n->name = name;
+            for (int i = 0; i < 11; ++i) {
+                const wchar_t* region = EpilogueRegion(i, lang);
+                swprintf_s(n->buf[i][0], L"%ls", region);
+                swprintf_s(n->buf[i][1], L"%ls - %ls", name, region);
+                for (int f = 0; f < 2; ++f) {
+                    n->entry[i][f].text = n->buf[i][f];
+                    n->entry[i][f].size = static_cast<uint32_t>(wcslen(n->buf[i][f]));
+                    n->entry[i][f].capacity = 127;
+                }
+            }
+            Log("titles: language %d, \"%S\" -> e.g. \"%S\"", lang, name, n->buf[0][1]);
+            g_titles = n;          // the previous set is deliberately leaked (a few KB per change)
+            t = n;
         }
     }
+    LeaveCriticalSection(&g_titleLock);
+    return t;
 }
+
+static void*    g_trampTitle = nullptr;
 
 static bool InRange(uintptr_t a, uintptr_t lo, uintptr_t hi) { return a >= lo && a < hi; }
 
@@ -508,11 +561,13 @@ extern "C" void* __cdecl EpilogueTitleLookup(const uint32_t* key, uintptr_t ret)
     for (; i < 11; ++i) if (key[1] == g_codeCrc[i]) break;
     if (i == 11) return nullptr;
     const bool list = InRange(ret, 0x006ECD80, 0x006ED5D3) || InRange(ret, 0x006EE5D0, 0x006EED00);
+    TitleSet* t = CurrentTitles();
+    if (!t) return nullptr;
     static int n = 0;
     if (n++ < 12)
         Log("title: X%02X -> \"%S\" (%s form, caller %08X)", i + 1,
-            g_titleBuf[i][list ? 0 : 1], list ? "list" : "save name", ret);
-    return &g_titleEntry[i][list ? 0 : 1];
+            t->buf[i][list ? 0 : 1], list ? "list" : "save name", ret);
+    return &t->entry[i][list ? 0 : 1];
 }
 
 __declspec(naked) void TitleLookupEntry() {
@@ -534,7 +589,6 @@ __declspec(naked) void TitleLookupEntry() {
 static void InstallTitles() {
     static const char* codes[11] = { "X01","X02","X03","X04","X05","X06","X07","X08","X09","X0A","X0B" };
     for (int i = 0; i < 11; ++i) g_codeCrc[i] = Crc32(codes[i]);
-    BuildTitles();
     static const uint8_t pro[6] = { 0x53, 0x55, 0x56, 0x8B, 0x71, 0x08 };
     if (memcmp(reinterpret_cast<void*>(PC_TITLE_LOOKUP), pro, 6) != 0) {
         Log("Epilogue titles: unexpected bytes at %08X -- NOT installed", PC_TITLE_LOOKUP);
@@ -726,8 +780,9 @@ struct EngineWideString {
     uint32_t       size;
     uint32_t       capacity;
 };
-static const wchar_t kEpilogueDisplayName[] = L"Epilogue";
-static EngineWideString g_epilogueDisplayName = { 0, kEpilogueDisplayName, { 0, 0, 0 }, 8, 15 };
+// Refilled on every use from the localized display name (game thread). Capacity is kept >= 8 so
+// the engine reads +4 as a pointer, not as an inline buffer.
+static EngineWideString g_epilogueDisplayName = { 0, L"Epilogue", { 0, 0, 0 }, 8, 15 };
 
 extern "C" void __fastcall LoadingSetupWrap(uint8_t* self, void* /*edx*/) {
     uint32_t* titleSlot = reinterpret_cast<uint32_t*>(self + 84);
@@ -737,10 +792,17 @@ extern "C" void __fastcall LoadingSetupWrap(uint8_t* self, void* /*edx*/) {
     reinterpret_cast<void (__thiscall*)(uint8_t*)>(g_trampLoadingSetup)(self);
     if (!mounted) return;
     *titleSlot = widget;
+    {
+        const wchar_t* name = EpilogueDisplayName();
+        const uint32_t len = static_cast<uint32_t>(wcslen(name));
+        g_epilogueDisplayName.ptr = name;
+        g_epilogueDisplayName.size = len;
+        g_epilogueDisplayName.capacity = len < 15 ? 15 : len;
+    }
     __try {
         reinterpret_cast<void (__thiscall*)(uint32_t, EngineWideString*)>(PC_WIDGET_SET_TEXT)(widget, &g_epilogueDisplayName);
         static int n = 0;
-        if (n++ < 6) Log("loading screen title: Epilogue mounted -> \"Epilogue\" (widget %08X)", widget);
+        if (n++ < 6) Log("loading screen title: Epilogue mounted -> \"%S\" (widget %08X)", g_epilogueDisplayName.ptr, widget);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("loading screen title: set text FAULTED (%08X)", GetExceptionCode());
     }
@@ -793,6 +855,7 @@ extern "C" __declspec(dllexport) bool SaveLoadInit(const SaveLoadHost* host) {
     if (!host || host->abiVersion != SAVELOAD_ABI_VERSION || host->size < sizeof(SaveLoadHost))
         return false;
     g_host = host;
+    InitializeCriticalSection(&g_titleLock);
     Log("saveload.dll init (ABI %u)", SAVELOAD_ABI_VERSION);
 
     static const uint8_t proSaveCode[9] = { 0x53, 0x8B, 0xD9, 0x8B, 0x83, 0x50, 0x01, 0x00, 0x00 };
