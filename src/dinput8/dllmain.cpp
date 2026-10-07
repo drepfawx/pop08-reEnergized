@@ -10422,6 +10422,229 @@ static void AlertPatchSlot(uintptr_t at, uintptr_t expect, void* to, const char*
     Log("[dlc] alert: %s -> %p", what, to);
 }
 
+// ---- DIAGNOSTIC (read-only): pause-menu list build / clear  (issue #25, the console "Option" rows) --
+// The main pause page's Init (vtable 0xD544A0 slot 38, sub_6A5780) APPENDS its four rows and labels them
+// by index 0..3; its Uninit (slot 39, sub_68E530) is the only thing that empties the list (this+88).
+// If an Init ever runs without the matching Uninit, the list holds 8 rows: 4..7 stay unlabelled
+// ("Option") and row 4 is the leftover case that opens DebugMenuHandler_m (pause state 4). These
+// wrappers only log -- the original functions run unchanged.
+static const uintptr_t VT_PAUSE_INIT_SLOT   = 0x00D54538;   // -> sub_6A5780
+static const uintptr_t VT_PAUSE_UNINIT_SLOT = 0x00D5453C;   // -> sub_68E530
+static const uintptr_t ADDR_PAUSE_INIT      = 0x006A5780;
+static const uintptr_t ADDR_PAUSE_UNINIT    = 0x0068E530;
+static LONG g_pauseInits = 0, g_pauseUninits = 0;
+
+static int PauseListRows(uint8_t* handler) {
+    __try {
+        uint8_t* list = handler ? *reinterpret_cast<uint8_t**>(handler + 88) : nullptr;
+        if (!list || IsBadReadPtr(list, 0x90)) return -1;
+        const uint32_t b = *reinterpret_cast<uint32_t*>(list + 0x80);
+        const uint32_t e = *reinterpret_cast<uint32_t*>(list + 0x84);
+        if (!b || e < b) return -1;
+        return static_cast<int>((e - b) / 84);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -2; }
+}
+
+extern "C" char __fastcall PauseInitLog(uint8_t* self, void* /*edx*/, void* a2) {
+    const int before = PauseListRows(self);
+    const char r = reinterpret_cast<char (__thiscall*)(uint8_t*, void*)>(ADDR_PAUSE_INIT)(self, a2);
+    const LONG n = InterlockedIncrement(&g_pauseInits);
+    const int after = PauseListRows(self);
+    void* debugMenu = nullptr;
+    __try { debugMenu = reinterpret_cast<void* (__stdcall*)(uint32_t)>(0x00AB99D0)(0x5345255Fu); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { debugMenu = nullptr; }
+    Log("[pause] list BUILD #%ld handler=%p ret=%d rows %d -> %d (builds %ld / clears %ld)%s  DebugMenuHandler_m=%p  caller=%p",
+        n, self, r, before, after, n, g_pauseUninits,
+        after > 4 ? "  <-- EXTRA ROWS: the console 'Option' rows / debug menu state" : "", debugMenu,
+        _ReturnAddress());
+    return r;
+}
+
+extern "C" int __fastcall PauseUninitLog(uint8_t* self, void* /*edx*/) {
+    const int before = PauseListRows(self);
+    const int r = reinterpret_cast<int (__thiscall*)(uint8_t*)>(ADDR_PAUSE_UNINIT)(self);
+    const LONG n = InterlockedIncrement(&g_pauseUninits);
+    Log("[pause] list CLEAR #%ld handler=%p rows %d -> %d (builds %ld / clears %ld)  caller=%p",
+        n, self, before, PauseListRows(self), g_pauseInits, n, _ReturnAddress());
+    return r;
+}
+
+// ---- DIAGNOSTIC (read-only): the menu manager's world-change pass (issue #25) ---------------------
+// PC sub_ABA440 (X360 sub_82A24800) is the ONLY caller of every menu handler's Uninit (+0xC4, the pause
+// list clear). It runs from the world manager's "current world changed" signal (sub_894BD0 case 2 ->
+// sub_6C7340(F382E8+84), registered by MagmaMenuManager::Step via sub_ABA770) -- X360 calls it directly
+// at the same point. It reads the world-stack top (sub_84D8D0 -> mgr+132) and Uninits ONLY handlers whose
+// page's world (page+116) equals it. This logs that comparison for every handler; nothing is changed.
+static const uintptr_t ADDR_MENU_WORLD_PASS = 0x00ABA440;
+static const uint32_t  VT_PAUSE_MAIN_HANDLER = 0x00D54478;
+
+extern "C" void __cdecl OnMenuWorldPass(uint8_t* mgr) {
+    __try {
+        const uint32_t top = reinterpret_cast<uint32_t (__cdecl*)()>(0x0084D8D0)();
+        uint8_t** list = *reinterpret_cast<uint8_t***>(mgr + 188);
+        const uint32_t n = *reinterpret_cast<uint32_t*>(mgr + 192) & 0x3FFF;
+        Log("[pause] menu world pass: world top=%08X (mgr+132 was %08X), %u handler(s), InterfaceManager=%08X", top,
+            *reinterpret_cast<uint32_t*>(mgr + 132), n, *reinterpret_cast<uint32_t*>(0x00F3819C));
+        for (uint32_t i = 0; list && i < n && i < 64; ++i) {
+            uint8_t* h = list[i];
+            if (!h || IsBadReadPtr(h, 16)) continue;
+            uint8_t* page = *reinterpret_cast<uint8_t**>(h + 8);
+            const uint32_t pageWorld = (page && !IsBadReadPtr(page, 120)) ? *reinterpret_cast<uint32_t*>(page + 116) : 0;
+            const uint32_t vt = *reinterpret_cast<uint32_t*>(h);
+            Log("[pause]   handler %p vt=%08X page=%p pageWorld=%08X -> %s%s", h, vt, page, pageWorld,
+                (page && pageWorld == top) ? "WILL UNINIT (clear)" : "skipped",
+                vt == VT_PAUSE_MAIN_HANDLER ? "   <-- MAIN PAUSE MENU" : "");
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("[pause] menu world pass: probe faulted"); }
+}
+
+__declspec(naked) void MenuWorldPassHook() {
+    __asm {
+        pushad
+        pushfd
+        push ecx
+        call OnMenuWorldPass
+        add  esp, 4
+        popfd
+        popad
+        push ecx                 // displaced prologue: 51 53 55 56 57 8B F9
+        push ebx
+        push ebp
+        push esi
+        push edi
+        mov  edi, ecx
+        push 0x00ABA447
+        ret
+    }
+}
+
+// ---- DIAGNOSTIC (read-only): main pause handler activate / deactivate (issue #25) ----------------
+// MainPauseMenuHandler_m (vtable 0xD54478) keeps an activation counter at +101. Slot 13 (sub_6AD150,
+// called when the counter goes 0 -> 1) re-fetches the page object into +0x74 (swapping it if different)
+// and ends in sub_ABC630, which runs the page's list build. Slot 15 (sub_6FD670 -> sub_ABC710, called
+// when the counter returns to 0) clears through whatever page object +0x74 holds THEN; that object only
+// clears the list it built itself (its +88). A page swap between a build and the next deactivate leaves
+// the old rows in the Flash list -> the next build appends ("Option" rows). Logging only.
+static const uintptr_t VT_MAINPAUSE_SLOT13 = 0x00D544AC;   // -> sub_6AD150
+static const uintptr_t VT_MAINPAUSE_SLOT15 = 0x00D544B4;   // -> sub_6FD670 (jmp sub_ABC710)
+static const uintptr_t ADDR_MAINPAUSE_ACTIVATE   = 0x006AD150;
+static const uintptr_t ADDR_MAINPAUSE_DEACTIVATE = 0x006FD670;
+
+static void PausePageState(uint8_t* h, uint8_t** page, uint8_t** list, int* counter) {
+    *page = nullptr; *list = nullptr; *counter = -1;
+    __try {
+        *counter = h[101];
+        *page = *reinterpret_cast<uint8_t**>(h + 0x74);
+        if (*page && !IsBadReadPtr(*page, 92)) *list = *reinterpret_cast<uint8_t**>(*page + 88);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+extern "C" int __fastcall MainPauseActivateLog(uint8_t* self, void* /*edx*/) {
+    uint8_t *p0, *l0, *p1, *l1; int c0, c1;
+    PausePageState(self, &p0, &l0, &c0);
+    const int r = reinterpret_cast<int (__thiscall*)(uint8_t*)>(ADDR_MAINPAUSE_ACTIVATE)(self);
+    PausePageState(self, &p1, &l1, &c1);
+    Log("[pause] ACTIVATE handler=%p counter %d->%d page %p(list %p) -> %p(list %p)%s  caller=%p",
+        self, c0, c1, p0, l0, p1, l1,
+        (p0 && p1 && p0 != p1) ? (l0 ? "  <-- PAGE SWAPPED, the old page had BUILT (stale rows risk)"
+                                     : "  <-- page swapped") : "",
+        _ReturnAddress());
+    return r;
+}
+
+extern "C" int __fastcall MainPauseDeactivateLog(uint8_t* self, void* /*edx*/) {
+    uint8_t *p0, *l0, *p1, *l1; int c0, c1;
+    PausePageState(self, &p0, &l0, &c0);
+    const int r = reinterpret_cast<int (__thiscall*)(uint8_t*)>(ADDR_MAINPAUSE_DEACTIVATE)(self);
+    PausePageState(self, &p1, &l1, &c1);
+    Log("[pause] DEACTIVATE handler=%p counter %d->%d page %p(list %p)%s  caller=%p",
+        self, c0, c1, p0, l0,
+        !p0 ? "  <-- NO PAGE: the clear cannot run" : !l0 ? "  <-- page never built: the clear does nothing" : "",
+        _ReturnAddress());
+    return r;
+}
+
+// InterfaceManager (0x4BC9474F, vtable 0xD9CE00, global dword_F3819C) slot 8 = sub_AC44F0: its teardown,
+// which runs the registry unload passes (sub_AC4000 / sub_AC4230) that lower each menu handler's
+// activation counter and deactivate (clear) at 0. Logging only.
+static const uintptr_t VT_IFMGR_SLOT8 = 0x00D9CE20;
+static const uintptr_t ADDR_IFMGR_TEARDOWN = 0x00AC44F0;
+extern "C" void __fastcall IfMgrTeardownLog(uint8_t* self, void* /*edx*/) {
+    Log("[pause] InterfaceManager %p TEARDOWN (slot 8) begin, global=%08X  caller=%p", self,
+        *reinterpret_cast<uint32_t*>(0x00F3819C), _ReturnAddress());
+    reinterpret_cast<void (__thiscall*)(uint8_t*)>(ADDR_IFMGR_TEARDOWN)(self);
+    Log("[pause] InterfaceManager %p TEARDOWN end", self);
+}
+
+// PauseMenuHandler_m (the parent pause menu, 0xDD0C5F3A) slot 13 = sub_6952C0: resets the pause state
+// machine (sub_93D790(0)) and runs the same activate + build routine (sub_ABC630) on ITS page object.
+// If that page object is the main pause page, the builder runs twice into one list. Logging only.
+static const uintptr_t VT_PAUSEPARENT_SLOT13 = 0x00D56F14;
+static const uintptr_t ADDR_PAUSEPARENT_ACTIVATE = 0x006952C0;
+extern "C" int __fastcall PauseParentActivateLog(uint8_t* self, void* /*edx*/) {
+    uint8_t *p0, *l0, *p1, *l1; int c0, c1;
+    PausePageState(self, &p0, &l0, &c0);
+    const int r = reinterpret_cast<int (__thiscall*)(uint8_t*)>(ADDR_PAUSEPARENT_ACTIVATE)(self);
+    PausePageState(self, &p1, &l1, &c1);
+    Log("[pause] PARENT ACTIVATE (PauseMenuHandler_m) handler=%p counter %d->%d page %p(list %p) -> %p(list %p)  caller=%p",
+        self, c0, c1, p0, l0, p1, l1, _ReturnAddress());
+    return r;
+}
+
+// ---- X360 parity: set-current-world calls the menu manager's world pass directly (issue #25) -------
+// X360 world command 2 (sub_821FB790, 0x821FBE54) makes the new world current and then calls
+// MagmaMenuManager's world pass (sub_82A24800) DIRECTLY, right before a nullsub(world) call; at
+// 0x821FC068 it then fires the world-changed signal, which ALSO runs the pass through the callback
+// MagmaMenuManager::Step registered. PC's twin (sub_894BD0 case 2) dropped the direct call and kept
+// the nullsub (call nullsub_3 at 0x8950FA, cdecl, arg = the new world object) and the signal, so the
+// pass ran once per world change instead of twice. Each pass bumps every per-world menu handler's
+// byte activation counter (+101); on 256 it wraps, the pause menu is activated again and appends a
+// second set of rows (the console's "Option" rows / debug menu). Restoring the call restores the
+// console's rate. Kill switch: DLC_NO_MENU_PASS_DIRECT.
+static const uintptr_t ADDR_WORLDSET_NULLSUB_CALL = 0x008950FA;   // E8 -> nullsub_3 (0x00A60A60)
+static const uintptr_t ADDR_NULLSUB_3             = 0x00A60A60;
+static LONG g_directMenuPasses = 0;
+
+extern "C" void __cdecl WorldSetDirectMenuPass(void* /*world*/) {
+    __try {
+        uint8_t* mgr = *reinterpret_cast<uint8_t**>(ADDR_DWORD_F0E808);   // MagmaMenuManager
+        if (!mgr) return;
+        const LONG n = InterlockedIncrement(&g_directMenuPasses);
+        if (n <= 8) Log("[pause] set-current-world: direct menu world pass #%ld (X360 sub_82A24800 call)", n);
+        reinterpret_cast<void (__thiscall*)(uint8_t*)>(ADDR_MENU_WORLD_PASS)(mgr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[pause] set-current-world: direct menu world pass FAULTED (%08X)", GetExceptionCode());
+    }
+}
+
+static void PatchWorldSetDirectMenuPass() {
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_WORLDSET_NULLSUB_CALL);
+    const int32_t want = static_cast<int32_t>(ADDR_NULLSUB_3 - (ADDR_WORLDSET_NULLSUB_CALL + 5));
+    if (p[0] != 0xE8 || *reinterpret_cast<int32_t*>(p + 1) != want) {
+        Log("[pause] direct menu world pass: unexpected bytes at 0x%08X -- NOT installed", ADDR_WORLDSET_NULLSUB_CALL);
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    *reinterpret_cast<int32_t*>(p + 1) = static_cast<int32_t>(
+        reinterpret_cast<uintptr_t>(&WorldSetDirectMenuPass) - (ADDR_WORLDSET_NULLSUB_CALL + 5));
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    Log("[pause] set-current-world now calls the menu world pass directly (X360 parity, 0x8950FA)");
+}
+
+static void PatchPauseListProbe() {
+    AlertPatchSlot(VT_PAUSE_INIT_SLOT,   ADDR_PAUSE_INIT,   &PauseInitLog,   "pause list build probe (slot 38)");
+    AlertPatchSlot(VT_PAUSE_UNINIT_SLOT, ADDR_PAUSE_UNINIT, &PauseUninitLog, "pause list clear probe (slot 39)");
+    AlertPatchSlot(VT_MAINPAUSE_SLOT13, ADDR_MAINPAUSE_ACTIVATE,   &MainPauseActivateLog,   "main pause activate probe (slot 13)");
+    AlertPatchSlot(VT_MAINPAUSE_SLOT15, ADDR_MAINPAUSE_DEACTIVATE, &MainPauseDeactivateLog, "main pause deactivate probe (slot 15)");
+    AlertPatchSlot(VT_IFMGR_SLOT8, ADDR_IFMGR_TEARDOWN, &IfMgrTeardownLog, "InterfaceManager teardown probe (slot 8)");
+    AlertPatchSlot(VT_PAUSEPARENT_SLOT13, ADDR_PAUSEPARENT_ACTIVATE, &PauseParentActivateLog, "parent pause activate probe (slot 13)");
+    static const uint8_t kPass[7] = { 0x51, 0x53, 0x55, 0x56, 0x57, 0x8B, 0xF9 };
+    if (PatchEntryJump(ADDR_MENU_WORLD_PASS, kPass, 7, &MenuWorldPassHook, "menu world-change pass probe (sub_ABA440)"))
+        Log("[pause] menu world-change pass probe installed (sub_ABA440)");
+}
+
 static void PatchAlertConsoleInputs() {
     AlertPatchSlot(VT_ALERT_PAGE_SLOT14,     ADDR_ALERT_PAGE_KEYDOWN,  &AlertPageKeyDown,    "P_AlertTCR input down (page slot 14)");
     AlertPatchSlot(VT_ALERT_LISTENER_SLOT9,  ADDR_ALERT_LISTENER_OK,   &AlertListenerAccept, "alert button accept (listener slot 9)");
@@ -30678,6 +30901,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         if (!g_noQuitUnload) PatchLeaveSessionProbe();
         PatchLoadSaveFinishGuard();
         if (g_epilogueAlert) PatchAlertConsoleInputs();
+        if (!disabled("DLC_NO_PAUSE_PROBE")) PatchPauseListProbe();   // read-only, issue #25
+        if (!disabled("DLC_NO_MENU_PASS_DIRECT")) PatchWorldSetDirectMenuPass();   // X360 parity, issue #25
 
         g_forcePlainBank = disabled("DLC_PLAIN_SHADER_BANK");   // token present == opt in
         if (g_forcePlainBank) Log("[dlc] DLC_PLAIN_SHADER_BANK set: will force the uncompressed bank");
