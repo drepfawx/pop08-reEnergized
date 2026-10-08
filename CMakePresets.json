@@ -5,7 +5,7 @@
     {
       "name": "dlls",
       "displayName": "Game DLLs (Win32)",
-      "description": "dinput8, shapeshift, chargeclash, dlcworldcomponent, saveload -- 32-bit, like the game",
+      "description": "dinput8, shapeshift, chargeclash, dlcworldcomponent, saveload, energize -- 32-bit, like the game",
       "binaryDir": "${sourceDir}/build/dlls",
       "architecture": { "value": "Win32", "strategy": "set" }
     },

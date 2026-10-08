@@ -885,6 +885,7 @@ static bool g_noMkStream = false;
 // dispatch
 static uint32_t g_pendingLod[16] = {0};
 static int      g_pendingLodN = 0;
+static int PendingLodRequests() { return g_pendingLodN; }
 static void QueueLodDlcRequest(uint32_t uid) {
     for (int i = 0; i < g_pendingLodN; ++i) if (g_pendingLod[i] == uid) return;
     if (g_pendingLodN >= 16) return;

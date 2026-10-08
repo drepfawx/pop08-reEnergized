@@ -86,10 +86,7 @@ static void ChargeClashHostTick() {
         char* sl = strrchr(cfgPath, '\\');
         if (sl) strcpy_s(sl + 1, MAX_PATH - (sl + 1 - cfgPath), "dlc_dll.cfg");
         char dllPath[MAX_PATH];
-        GetModuleFileNameA(nullptr, dllPath, MAX_PATH);
-        char* s2 = strrchr(dllPath, '\\');
-        if (s2) strcpy_s(s2 + 1, MAX_PATH - (s2 + 1 - dllPath), "chargeclash.dll");
-        g_ccModule = LoadLibraryA(dllPath);
+        g_ccModule = LoadHelperDll("chargeclash.dll", dllPath);
         if (!g_ccModule) {
             Log("[cc] LoadLibrary(\"%s\") FAILED (%lu)", dllPath, GetLastError());
             return;
@@ -135,10 +132,7 @@ static void ShapeShiftHostTick() {
         g_ssTried = true;
         if (CcCfgHas("DLC_NO_SHAPESHIFT")) { Log("[ss] DLC_NO_SHAPESHIFT: shapeshift.dll NOT loaded"); return; }
         char dllPath[MAX_PATH];
-        GetModuleFileNameA(nullptr, dllPath, MAX_PATH);
-        char* s2 = strrchr(dllPath, '\\');
-        if (s2) strcpy_s(s2 + 1, MAX_PATH - (s2 + 1 - dllPath), "shapeshift.dll");
-        g_ssModule = LoadLibraryA(dllPath);
+        g_ssModule = LoadHelperDll("shapeshift.dll", dllPath);
         if (!g_ssModule) { Log("[ss] LoadLibrary(\"%s\") FAILED (%lu)", dllPath, GetLastError()); return; }
         ShapeShiftInitFn init =
             reinterpret_cast<ShapeShiftInitFn>(GetProcAddress(g_ssModule, "ShapeShiftInit"));
@@ -184,10 +178,7 @@ static void SaveLoadEnsureLoaded() {
     g_slTried = true;
     if (CcCfgHas("DLC_NO_SAVELOAD")) { Log("[sl] DLC_NO_SAVELOAD: saveload.dll NOT loaded"); return; }
     char dllPath[MAX_PATH];
-    GetModuleFileNameA(nullptr, dllPath, MAX_PATH);
-    char* s2 = strrchr(dllPath, '\\');
-    if (s2) strcpy_s(s2 + 1, MAX_PATH - (s2 + 1 - dllPath), "saveload.dll");
-    g_slModule = LoadLibraryA(dllPath);
+    g_slModule = LoadHelperDll("saveload.dll", dllPath);
     if (!g_slModule) { Log("[sl] LoadLibrary(\"%s\") FAILED (%lu)", dllPath, GetLastError()); return; }
     SaveLoadInitFn init = reinterpret_cast<SaveLoadInitFn>(GetProcAddress(g_slModule, "SaveLoadInit"));
     g_slSetCtx = reinterpret_cast<SaveLoadSetDlcMenuContextFn>(
@@ -238,10 +229,7 @@ static void DwcEnsureLoaded() {
     g_dwcTried = true;
     if (CcCfgHas("DLC_NO_DWC")) { Log("[dwc] DLC_NO_DWC: dlcworldcomponent.dll NOT loaded"); return; }
     char dllPath[MAX_PATH];
-    GetModuleFileNameA(nullptr, dllPath, MAX_PATH);
-    char* s2 = strrchr(dllPath, '\\');
-    if (s2) strcpy_s(s2 + 1, MAX_PATH - (s2 + 1 - dllPath), "dlcworldcomponent.dll");
-    g_dwcModule = LoadLibraryA(dllPath);
+    g_dwcModule = LoadHelperDll("dlcworldcomponent.dll", dllPath);
     if (!g_dwcModule) { Log("[dwc] LoadLibrary(\"%s\") FAILED (%lu)", dllPath, GetLastError()); return; }
     DwcInitFn init = reinterpret_cast<DwcInitFn>(GetProcAddress(g_dwcModule, "DwcInit"));
     if (!init) { Log("[dwc] dlcworldcomponent.dll is missing DwcInit"); return; }
@@ -279,10 +267,7 @@ static void EnergizeHostTick() {
         g_enTried = true;
         if (CfgHas("DLC_NO_ENERGIZE_DLL")) { Log("[dlc] DLC_NO_ENERGIZE_DLL: energize.dll NOT loaded"); return; }
         char dllPath[MAX_PATH];
-        GetModuleFileNameA(nullptr, dllPath, MAX_PATH);
-        char* s2 = strrchr(dllPath, '\\');
-        if (s2) strcpy_s(s2 + 1, MAX_PATH - (s2 + 1 - dllPath), "energize.dll");
-        HMODULE m = LoadLibraryA(dllPath);
+        HMODULE m = LoadHelperDll("energize.dll", dllPath);
         if (!m) { Log("[dlc] LoadLibrary(\"%s\") FAILED (%lu)", dllPath, GetLastError()); return; }
         EnergizeInitFn init = reinterpret_cast<EnergizeInitFn>(GetProcAddress(m, "EnergizeInit"));
         g_enTick  = reinterpret_cast<EnergizeTickFn>(GetProcAddress(m, "EnergizeTick"));

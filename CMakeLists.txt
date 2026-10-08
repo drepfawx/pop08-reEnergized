@@ -1,15 +1,16 @@
 # Prince of Persia (2008) -- Epilogue DLC port: the game-side DLLs and the PS3 -> PC converter.
 #
 # Two architectures, so two build trees (see CMakePresets.json):
-#   preset "dlls"       Win32  dinput8, shapeshift, chargeclash, dlcworldcomponent, saveload
+#   preset "dlls"       Win32  dinput8, shapeshift, chargeclash, dlcworldcomponent, saveload, energize
 #                              (the game is 32-bit and the DLLs use x86 inline asm)
 #   preset "converter"  x64    pop2k8conv, pop2k8dev (the forge build needs > 4 GB)
 #
 #   cmake --workflow --preset dlls
 #   cmake --workflow --preset converter
 #
-# POP_GAME_DIR (optional, set it in CMakeUserPresets.json -- never in this repo): every DLL is copied
-# into that game folder after it builds, and dinput8 also clears the previous dlc_dll_log.txt.
+# POP_GAME_DIR (optional, set it in CMakeUserPresets.json -- never in this repo): dinput8.dll is copied
+# into that game folder after it builds (and clears the previous dlc_dll_log.txt); the helper DLLs go
+# to its dlc/ subfolder, next to the DLC forges.
 cmake_minimum_required(VERSION 3.21)
 project(pop08_reEnergized C CXX)
 
@@ -53,6 +54,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     pop_dll(chargeclash       SOURCES src/chargeclash/chargeclash.cpp)
     pop_dll(dlcworldcomponent SOURCES src/dlcworldcomponent/dlcworldcomponent.cpp)
     pop_dll(saveload          SOURCES src/saveload/saveload.cpp)
+    pop_dll(energize          SOURCES src/energize/energize.cpp)
 
     if(POP_GAME_DIR)
         # Deploy as its own step that runs on EVERY build and copies all DLLs (copy_if_different).
@@ -62,7 +64,13 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         get_property(dlls GLOBAL PROPERTY POP_DLLS)
         set(copies "")
         foreach(d ${dlls})
-            list(APPEND copies COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${d}>" "${POP_GAME_DIR}/$<TARGET_FILE_NAME:${d}>")
+            if(d STREQUAL "dinput8")
+                set(dst "${POP_GAME_DIR}")
+            else()
+                set(dst "${POP_GAME_DIR}/dlc")
+            endif()
+            list(APPEND copies COMMAND ${CMAKE_COMMAND} -E make_directory "${dst}"
+                               COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${d}>" "${dst}/$<TARGET_FILE_NAME:${d}>")
         endforeach()
         add_custom_target(deploy ALL ${copies} DEPENDS ${dlls} COMMENT "deploying the game DLLs to ${POP_GAME_DIR}" VERBATIM)
         # a fresh dinput8 starts a fresh log (what build.bat did)

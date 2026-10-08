@@ -1539,6 +1539,49 @@ __declspec(naked) void Sub6E94E0Entry() {
     }
 }
 
+// Loading-screen gate for the DLC world. The loading state's update sub_6E77A0 leaves the loading
+// screen once sub_6CBF40 (called only at 0x6E7835, __thiscall, no stack args) holds: no deferred
+// on-demand request (F0E82C+48), no pending bundle job (sub_4EDAA0, F312E0+504), the world's load
+// tasks done and the handler's game-time minimum elapsed. The base world queues all of its loads
+// before that check; the DLC requests more a few frames later (the Mourning King template, the
+// DLC localization package, on-demand actors, our own queued lod_dlc requests), so the gate can pass
+// with those still in flight -- reliably so under a speedhack, which shortens the game-time minimum
+// but not the disk. While DLCWorld is current the gate also requires no bundle job and an empty
+// request queue of ours, continuously for DLC_LOAD_SETTLE_MS of wall time (capped at 20 s).
+// DLC_NO_LOAD_SETTLE disables it.
+static int PendingLodRequests();     // our queued lod_dlc requests (bundle_loading.inc)
+static uint32_t g_loadSettleMs   = 1000;
+static DWORD    g_settleQuietAt  = 0;      // wall time the load last looked busy
+static DWORD    g_settleFirstAt  = 0;      // wall time the engine's own gate first passed
+
+typedef char (__thiscall* LoadGateFn)(void* self);
+extern "C" char __fastcall LoadGateEntry(void* self, void* /*edx*/) {
+    const char ok = reinterpret_cast<LoadGateFn>(0x006CBF40)(self);
+    const DWORD now = GetTickCount();
+    if (!ok || CurrentWorldUid() != WORLD_UID_DLC) { g_settleFirstAt = 0; return ok; }
+    if (!g_settleFirstAt) { g_settleFirstAt = now; g_settleQuietAt = now; }
+    const uint32_t jobs = PendingBundleJobs();
+    if (jobs || PendingLodRequests()) g_settleQuietAt = now;
+    if (now - g_settleFirstAt >= 20000) {
+        g_settleFirstAt = 0;
+        return ok;
+    }
+    if (now - g_settleQuietAt < g_loadSettleMs) return 0;
+    g_settleFirstAt = 0;
+    return ok;
+}
+
+static void PatchLoadGate() {
+    uint8_t* at = reinterpret_cast<uint8_t*>(0x006E7835);
+    if (at[0] != 0xE8 || static_cast<uintptr_t>(0x006E783A + *reinterpret_cast<int32_t*>(at + 1)) != 0x006CBF40) {
+        Log("[world] load gate: unexpected bytes at 0x6E7835 -- not installed"); return;
+    }
+    DWORD old;
+    if (!VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    *reinterpret_cast<int32_t*>(at + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&LoadGateEntry) - 0x006E783A);
+    VirtualProtect(at, 5, old, &old);
+}
+
 static void PatchNewGamePrep() {
     uint8_t* at = reinterpret_cast<uint8_t*>(ADDR_SUB_6E94E0_HK);
     static const uint8_t expect[10] = { 0x56, 0x8B, 0xF1, 0xC6, 0x86, 0x1C, 0x02, 0x00, 0x00, 0x01 };

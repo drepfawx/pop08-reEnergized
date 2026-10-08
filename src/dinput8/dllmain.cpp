@@ -124,6 +124,7 @@ static const uintptr_t MIN_PLAUSIBLE_POINTER = 0x10000;   // first 64KB of addre
 static uint32_t g_lastQ = 0;
 static uint32_t g_lastResolved = 0;
 static uint32_t g_lastReason = 0;
+#include "dlc_folder.inc"
 #include "boot_guards.inc"
 #include "class_objects.inc"
 #include "log.inc"
@@ -173,6 +174,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             Log("[dlc] dlc_dll.cfg: %s", g_cfg);
         }
         auto disabled = [](const char* v) -> bool { return CfgHas(v); };
+        if (!disabled("DLC_NO_DLC_FOLDER")) PatchDlcFolderImports();   // DLC forges may live in dlc/
         char* cfg = g_cfg;
 
         // PatchWorldRegistry only adds "DLCWorld" to the name->id table (SelectDlcWorld uses it).
@@ -357,6 +359,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         // PatchNewGamePrep always installs: it restores the retail world when the menu's own New Game runs.
         // The other two only serve the alert.
         PatchNewGamePrep();
+        g_loadSettleMs = static_cast<uint32_t>(CfgFloat("DLC_LOAD_SETTLE_MS", static_cast<float>(g_loadSettleMs)));
+        if (!disabled("DLC_NO_LOAD_SETTLE")) PatchLoadGate();
         // the main-menu and Load Game entry hooks also carry the runtime world switch
         g_noWorldSwitch = disabled("DLC_NO_WORLD_SWITCH");
         g_noOptionsCarry = disabled("DLC_NO_OPTIONS_CARRY");

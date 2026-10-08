@@ -14,8 +14,24 @@ This is a work in progress.
 
 ## Building
 
-MSVC, 32-bit. Each folder under `src/` has a `build.bat` that compiles it and copies the DLL next to
-the game executable. Edit that copy path for your own install, and close the game first.
+MSVC, 32-bit. Each folder under `src/` has a `build.bat` that compiles it and copies the DLL into the
+game folder: `dinput8.dll` next to the game executable, the others into its `dlc` subfolder. Edit
+that copy path for your own install, and close the game first.
+
+## Game folder layout
+
+```
+Prince of Persia/
+  dinput8.dll            loaded by the game itself, so it stays next to the exe
+  dlc_dll.cfg            optional switches (below)
+  dlc/
+    chargeclash.dll  dlcworldcomponent.dll  energize.dll  saveload.dll  shapeshift.dll
+    DataPC_DLCWorld.forge  DataPC_lod_dlc.forge
+    DataPC_StreamedSounds_dlc.forge  DataPC_StreamedSounds<Lang>_dlc.forge
+```
+
+The game only looks in its own folder; `dinput8.dll` makes it also find forges in `dlc/`. Files left
+in the game folder still work.
 
 ```
 cd src\dinput8 && build.bat
@@ -30,6 +46,7 @@ cd src\dinput8 && build.bat
 | `src/shapeshift/` | enemies shapeshifting mid-fight |
 | `src/saveload/` | Epilogue saves and the loading screen |
 | `src/dlcworldcomponent/` | applying the DLC's changes when a level loads |
+| `src/energize/` | the Energize magic plate and its walls |
 
 Briefly: the PC build has no DLC support at all, so these register the classes it's missing,
 implement how the DLC's data is read, and port the combat and level behaviour from the console

@@ -1,5 +1,7 @@
 static void MountSlotArchive(int slot, const char* filename, void*& outReader, uint8_t* outBigFileMem, bool& outInit) {
-    if (GetFileAttributesA(filename) == INVALID_FILE_ATTRIBUTES) {
+    char inDlc[MAX_PATH];
+    if (GetFileAttributesA(filename) == INVALID_FILE_ATTRIBUTES &&
+        (!DlcSiblingA(filename, inDlc, MAX_PATH) || GetFileAttributesA(inDlc) == INVALID_FILE_ATTRIBUTES)) {
         Log("[dlc] streamed mount: %s not present, slot %d left unmounted", filename, slot);
         return;
     }
