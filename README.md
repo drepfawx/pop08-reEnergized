@@ -1,63 +1,118 @@
-# pop08-reEnergized
+# Prince of Persia 2008: reEnergized
 
-The **Epilogue** DLC for *Prince of Persia* (2008) never came to PC. This makes it work.
+A complete PC port of the Epilogue DLC for *Prince of Persia* (2008).
 
-It's a set of DLLs that patch the game in memory while it runs. The game's own files are left
-alone — nothing is modified on disk.
+## What is this?
 
-This is a work in progress.
+In March 2009, Ubisoft released the Epilogue for the PS3 and Xbox 360, picking up right after the main game's ending. It brought new areas, the Energize plate, new combat mechanics, a Warrior/Hunter shapeshifter boss, and an extended conclusion to the Prince and Elika's story.
+
+**reEnergized** aims to port the entire DLC to the PC version and keep everything as faithful as possible to its real console counterpart.
 
 ## Requirements
 
-- *Prince of Persia* (2008), PC retail
-- The converted Epilogue data (not included — see below)
+1. A retail PC copy of *Prince of Persia* (2008) on Steam
+2. The Epilogue files from a PS3 copy you own:
 
-## Building
+   * `dataps3_dlcworld.forge`
+   * `dataps3_lod_dlc.forge`
+   * the `dataps3_streamedsounds*_dlc.forge` files (dialogue and music)
 
-MSVC, 32-bit. Each folder under `src/` has a `build.bat` that compiles it and copies the DLL into the
-game folder: `dinput8.dll` next to the game executable, the others into its `dlc` subfolder. Edit
-that copy path for your own install, and close the game first.
+> **Note: No Ubisoft game files come with this project. The converter builds everything on your own machine from files you already own.**
 
-## Game folder layout
+## Installation
 
-```
-Prince of Persia/
-  dinput8.dll            loaded by the game itself, so it stays next to the exe
-  dlc_dll.cfg            optional switches (below)
-  dlc/
-    chargeclash.dll  dlcworldcomponent.dll  energize.dll  saveload.dll  shapeshift.dll
-    DataPC_DLCWorld.forge  DataPC_lod_dlc.forge
-    DataPC_StreamedSounds_dlc.forge  DataPC_StreamedSounds<Lang>_dlc.forge
+### Step 1: Convert the DLC
+
+Run `pop2k8conv.exe` from a command prompt with your PS3 DLC folder and your PC game folder:
+
+```cmd
+pop2k8conv.exe "C:\Path\To\PS3_DLC" "C:\Program Files (x86)\Steam\steamapps\common\Prince of Persia"
 ```
 
-The game only looks in its own folder; `dinput8.dll` makes it also find forges in `dlc/`. Files left
-in the game folder still work.
+The converter backs up your original shader bank as `ekshaderspccompress.bin.retail_bak` and places the converted files into a new `dlc\` folder inside your game folder.
 
+### Step 2: Install the DLLs
+
+1. Copy `dinput8.dll` into your game folder, next to `PrinceOfPersia_Launcher.exe`.
+2. Copy the other DLLs (`chargeclash.dll`, `shapeshift.dll`, `dlcworldcomponent.dll`, `saveload.dll`, `energize.dll`) into the `dlc\` folder.
+
+### Step 3: Play
+
+Start the game as usual. Epilogue will be available in the main menu.
+
+### Uninstalling
+
+To return your game to its original state:
+
+1. Delete `dinput8.dll` from the game folder.
+2. Delete the `dlc\` folder.
+3. Rename `ekshaderspccompress.bin.retail_bak` back to `ekshaderspccompress.bin`.
+
+## How It Works
+
+Porting the DLC wasn't just a matter of copying archives over. When Ubisoft built the PC version, the code for the DLC wasn't included at all:
+
+* The PC engine doesn't recognize DLC classes—dropping console levels directly into the game results in immediate crashes.
+* None of the DLC's gameplay logic exists in the PC executable.
+* Console archives are big-endian with different alignment and layouts.
+* Audio streams on PS3 use Sony's ATRAC3 and custom ADPCM variants that the PC engine cannot decode.
+* The DLC requires specific shader variants missing from the PC game's shader bank.
+
+The project is split into two components to bridge that gap:
+
+1. **`pop2k8conv` (The Converter)**: An offline 64-bit tool that converts big-endian console archives into little-endian PC `.forge` files, decodes PS3 ATRAC3 audio into Ogg Vorbis and PCM, and rebuilds the shader bank (`ekshaderspccompress.bin`) with the required DLC shader variants.
+2. **The Runtime DLLs**:
+   * `dinput8.dll`: Bootstraps at startup, registers missing DLC classes with the Scimitar engine, adds Epilogue to the main menu, mounts the audio streams, and loads the remaining modules.
+   * `chargeclash.dll`: Implements the sprint attack, charge-and-clash QTEs, stuns, and fight cameras.
+   * `shapeshift.dll`: Handles the shapeshifter logic for Hunter and Warrior.
+   * `energize.dll`: Manages Energize plates, constructing walls with physical collision and tearing them down when the timer expires.
+   * `saveload.dll`: Isolates Epilogue saves into a dedicated folder, so base game saves remain untouched.
+   * `dlcworldcomponent.dll`: Manages DLC world levels, missions, and map transitions.
+
+## Building from source
+
+You'll need CMake 3.25 or newer and Microsoft's C++ compiler, either from Visual Studio (with C++ desktop development) or the free Build Tools for Visual Studio. The DLLs use MSVC's inline assembly, so other compilers won't work.
+
+Because the game is 32-bit and the converter is 64-bit, there are two CMake presets:
+
+```cmd
+# The 32-bit runtime DLLs
+cmake --workflow --preset dlls
+
+# The 64-bit asset converter
+cmake --workflow --preset converter
 ```
-cd src\dinput8 && build.bat
+
+The DLLs will be built in `build/dlls/Release/` and the converter in `build/converter/src/converter/Release/`.
+
+To have every build copied straight into your game, set `POP_GAME_DIR` in a `CMakeUserPresets.json` (it's ignored by git). `dinput8.dll` goes next to the exe and the other DLLs into `dlc\`. Close the game before building, or the copy fails.
+
+```json
+{
+  "version": 6,
+  "configurePresets": [
+    { "name": "dlls-deploy", "inherits": "dlls",
+      "cacheVariables": { "POP_GAME_DIR": "C:/Games/Prince of Persia" } }
+  ],
+  "buildPresets": [ { "name": "dlls-deploy", "configurePreset": "dlls-deploy", "configuration": "Release" } ],
+  "workflowPresets": [ { "name": "dlls-deploy", "steps": [
+    { "type": "configure", "name": "dlls-deploy" }, { "type": "build", "name": "dlls-deploy" } ] } ]
+}
 ```
 
-## What's in here
+Then build with `cmake --workflow --preset dlls-deploy`.
 
-| | |
-|---|---|
-| `src/dinput8/` | the main DLL — loads the others and does most of the work |
-| `src/chargeclash/` | the charge-and-clash move |
-| `src/shapeshift/` | enemies shapeshifting mid-fight |
-| `src/saveload/` | Epilogue saves and the loading screen |
-| `src/dlcworldcomponent/` | applying the DLC's changes when a level loads |
-| `src/energize/` | the Energize magic plate and its walls |
+## Thanks & Credits
 
-Briefly: the PC build has no DLC support at all, so these register the classes it's missing,
-implement how the DLC's data is read, and port the combat and level behaviour from the console
-versions.
+* **Ubisoft Montreal**, for making *Prince of Persia* (2008) and the Epilogue.
+* **forgemaster**, for ACViewer and pioneering reverse-engineering of Scimitar `.forge` archives.
+* **The vgmstream team**, for their documentation and open-source work on Ubisoft's DARE audio.
+* **The FFmpeg team**, for the ATRAC3 audio decoder.
+* **Xiph.Org**, for `libogg` and `libvorbis`.
+* **GMP**, for putting up with me for the whole duration of the project and keeping my sanity intact.
+* **Prince of Persia Speedrunning Discord** - being a part of this community has completely changed my life. This genuinely would've never been possible without your support. Thank you guys. 
 
-Individual pieces can be switched off with a `dlc_dll.cfg` file next to the executable, one key per
-line — `DLC_NO_MK_DUEL` (duel packs), `DLC_NO_SUBTITLES`, `DLC_NO_WEAKSTATE_ADDON`, `cc_no_stun`.
-Useful for narrowing down what's misbehaving.
+## License & Legal
 
-## Game data
-
-None of the game's own data is in this repository, and it shouldn't be added — no archives, assets,
-audio or text. This is the code only. Converting the Epilogue's data into PC format is a separate
-step that isn't part of this repo.
+* The project source code is released under the [MIT License](LICENSE), except for the ATRAC3 decoder adapted from FFmpeg, which is licensed under the LGPL.
+* *Prince of Persia* and *Prince of Persia: Epilogue* are trademarks and copyrights of Ubisoft Entertainment. This is an unofficial, non-commercial fan project created for compatibility and digital preservation. No copyrighted game assets are included in this repository.
