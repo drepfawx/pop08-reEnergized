@@ -1,6 +1,8 @@
-# Prince of Persia 2008: reEnergized
+<p align="center">
+  <img src="docs/logo.png" alt="Prince of Persia 2008: reEnergized" width="520">
+</p>
 
-A complete PC port of the Epilogue DLC for *Prince of Persia* (2008).
+<p align="center">A complete PC port of the Epilogue DLC for <i>Prince of Persia</i> (2008).</p>
 
 ## What is this?
 
