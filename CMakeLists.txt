@@ -22,7 +22,7 @@ set(POP_GAME_DIR "" CACHE PATH "Prince of Persia install: built DLLs are copied 
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     # ---- game DLLs (32-bit) ---------------------------------------------------------------------
-    # The flags of the old per-DLL build.bat:  cl /LD /O2 /EHa /MT /Zi  +  link /MAP /OPT:NOICF
+    # Compiler and linker flags:  cl /O2 /EHa /MT /Zi  +  link /DEBUG /MAP /OPT:NOICF
     #   /EHa   the __try / SEH blocks rely on asynchronous exceptions
     #   /MT    static CRT: each DLL stands alone next to the game
     #   /MAP   map files, used with IDA
@@ -73,7 +73,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
                                COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${d}>" "${dst}/$<TARGET_FILE_NAME:${d}>")
         endforeach()
         add_custom_target(deploy ALL ${copies} DEPENDS ${dlls} COMMENT "deploying the game DLLs to ${POP_GAME_DIR}" VERBATIM)
-        # a fresh dinput8 starts a fresh log (what build.bat did)
+        # a fresh dinput8 starts a fresh log
         add_custom_command(TARGET dinput8 POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E rm -f "${POP_GAME_DIR}/dlc_dll_log.txt")
     endif()

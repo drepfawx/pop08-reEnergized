@@ -17,6 +17,7 @@
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <cstring>
 #include <vector>
 #include <windows.h>
 
@@ -31,7 +32,8 @@ static int usage() {
         "  PS3 DLC folder   holds dataps3_dlcworld.forge, dataps3_lod_dlc.forge and the\n"
         "                   dataps3_streamedsounds*_dlc.forge files\n"
         "  PC game folder   your PC install. Without an output folder the DLC is installed\n"
-        "                   straight into it (the one replaced file is backed up)\n"
+        "                   into it: the forges go to its dlc subfolder, the shader bank\n"
+        "                   replaces the retail one (backed up first)\n"
         "  output folder    optional: only write the converted files there, install nothing\n\n"
         "options:\n"
         "  --ps3-base <dir> the PS3 base game's folder (dataps3_streamedsounds*.forge). Optional:\n"
@@ -68,14 +70,21 @@ static bool install(const fs::path& staging, const fs::path& game) {
             std::printf("  backed up the original %s -> %s\n", f, bak.filename().string().c_str());
         }
     }
+    // the DLC forges go into <game>/dlc (dinput8.dll finds them there); replaced retail files stay put
+    const fs::path dlcDir = game / "dlc";
+    std::error_code mk;
+    fs::create_directories(dlcDir, mk);
     for (const char* f : kOutputs) {
+        bool replacesRetail = false;
+        for (const char* r : kRetailReplaced) replacesRetail |= std::strcmp(r, f) == 0;
+        const fs::path dst = (replacesRetail ? game : dlcDir) / f;
         std::error_code ec;
-        fs::rename(staging / f, game / f, ec);           // same volume: instant
+        fs::rename(staging / f, dst, ec);                // same volume: instant
         if (ec) {
-            fs::copy_file(staging / f, game / f, fs::copy_options::overwrite_existing, ec);
+            fs::copy_file(staging / f, dst, fs::copy_options::overwrite_existing, ec);
             if (ec) { std::fprintf(stderr, "error: cannot write %s (%s). Is the game running?\n", f, ec.message().c_str()); return false; }
         }
-        std::printf("  %s\n", f);
+        std::printf("  %s\n", fs::relative(dst, game).string().c_str());
     }
     std::error_code ec;
     fs::remove_all(staging, ec);
