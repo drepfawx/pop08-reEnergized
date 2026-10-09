@@ -156,11 +156,318 @@ static uint32_t g_lastReason = 0;
 #include "main_loop.inc"
 #include "shaders.inc"
 
+// Everything that writes into the exe's code. On the Steam DRM exe the code section is still
+// encrypted while DllMain runs (the .bind wrapper decrypts it afterwards), so this waits for that.
+static void InstallPatches() {
+    auto disabled = [](const char* v) -> bool { return CfgHas(v); };
+    char* cfg = g_cfg;
+
+    // PatchWorldRegistry only adds "DLCWorld" to the name->id table (SelectDlcWorld uses it).
+    // DLC_BOOT_WORLD separately rewrites the default command line to boot straight into the DLC.
+    PatchWorldRegistry();
+    PatchMissionVtables();
+    // DLC_MK_LOD (opt-in): request the load-on-demand uids synchronously from SetRootMission (hangs the
+    // boot). The DuelPack swap is on by default: the reference already in CharacterBehaviorData is an
+    // unresolved object with the same uid, and the swap replaces it with the addon's live one.
+    if (disabled("DLC_NO_CLASH")) {
+        g_noClash = true;
+        Log("[dlc] DLC_NO_CLASH set -- EnemySpawnEvent.StartWithClash will be cleared "
+            "(the old pre-charge workaround)");
+    }
+    if (disabled("DLC_NO_MK_DUEL")) {
+        g_noMkDuel = true;
+        Log("[duel] DLC_NO_MK_DUEL set -- DuelPack swap DISABLED");
+    }
+    if (disabled("DLC_NO_MK_STREAM")) {
+        g_noMkStream = true;
+        Log("[mk] DLC_NO_MK_STREAM set -- lod_dlc streaming fix DISABLED (observe only)");
+    }
+    if (disabled("DLC_MK_LOD")) {
+        g_mkLodEnabled = true;
+        Log("[mk] DLC_MK_LOD set -- load-on-demand requests ENABLED (may hang the boot)");
+    }
+    if (disabled("DLC_NO_RULE_BOOKS")) {
+        g_graphBooksEnabled = false;
+        Log("[dlc] DLC_NO_RULE_BOOKS set -- GraphRuleBook load requests disabled");
+    }
+    if (disabled("DLC_FORCE_RULES")) {
+        g_forceRuleRuntime = true;
+        Log("[dlc] DLC_FORCE_RULES: RuntimeEnabled forced on every merged rule -- "
+            "EnableGraphRuleExecution2's gating will have no effect");
+    }
+    {   // numeric overrides: DLC_CHARGE_DIST=<f> / DLC_CLASH_DIST=<f>
+        const char* p = strstr(cfg, "DLC_CHARGE_DIST=");
+        if (p) { g_chargeDistOverride = static_cast<float>(atof(p + 16));
+                 Log("[charge] DLC_CHARGE_DIST=%.2f (overriding the authored band)",
+                     g_chargeDistOverride); }
+        p = strstr(cfg, "DLC_CLASH_DIST=");
+        if (p) { g_clashDistOverride = static_cast<float>(atof(p + 15));
+                 Log("[charge] DLC_CLASH_DIST=%.2f (overriding TriggerClashDistance)",
+                     g_clashDistOverride); }
+    }
+    if (disabled("DLC_MERGE_CLASH_BOOKS")) {
+        g_clashBooksMerge = true;
+        Log("[clash] DLC_MERGE_CLASH_BOOKS set -- clash books merged into every root book (old behaviour)");
+    }
+    if (disabled("DLC_NO_CLASH_BOOKS")) {
+        g_clashBooksEnabled = false;
+        Log("[clash] DLC_NO_CLASH_BOOKS set -- level-bundle clash books will NOT be requested");
+    }
+    PatchRuleProbes();
+    Log("[cc] charge/clash engine hooks NOT installed -- the mechanic is chargeclash.dll's");
+    PatchSetRootMission();
+    PatchLoadBundle();
+    PatchLoaderBundleCallSite();
+    PatchCreateByUidProbe();
+    PatchDeserSlotProbe();
+    if (AddVectoredExceptionHandler(1, &LogFlushOnAccessViolation))
+        Log("[dlc] log flush-on-access-violation handler installed");
+    PatchReqLoad();
+    PatchSendEventClipGuard();
+    PatchClipWalkProbe();
+    if (!disabled("DLC_LEAK_PROBE")) PatchStackLeakProbes();
+    if (!disabled("DLC_NO_WEAKSTATE_ADDON")) PatchDuelWeakStateAddon();
+    else Log("[weak] DLC_NO_WEAKSTATE_ADDON set: DLC enemies keep the base-game weak states (PC default)");
+    PatchFmResetHook();
+    if (!disabled("DLC_NO_STRUGGLE_NO_ELIKA")) PatchStruggleNoElika();
+    else Log("[struggle] DLC_NO_STRUGGLE_NO_ELIKA set: StruggleWithoutElika not ported this run");
+    if (!disabled("DLC_NO_ABILITYCLIP_GUARD")) PatchAbilityClipGuard();
+    else Log("[ability] DLC_NO_ABILITYCLIP_GUARD set: AbilitySetClip teardown guard off");
+    if (!disabled("DLC_NO_FX_KEEPRUNNING")) PatchFxKeepRunning();
+    else Log("[fxkeep] DLC_NO_FX_KEEPRUNNING set: FX instances die when a target operator loses its target (PC default)");
+    if (disabled("DLC_NO_FIELD_SEED")) {
+        g_dlcFieldSeed = false;
+        Log("[dlc] DLC_NO_FIELD_SEED set: DLC objects keep zeroed reference/embedded fields (old behaviour)");
+    }
+    PatchPageShowGate();
+    g_noComponentDetach = disabled("DLC_NO_COMPONENT_DETACH");
+    g_noUnitReload      = disabled("DLC_NO_GLOBAL_UNIT_RELOAD");
+    PatchLoadExitGlobalEntities();
+    PatchDistortionEntryGuard();
+    if (disabled("DLC_SUPPRESS_HUD_IN_HOLD")) {
+        g_suppressHudInHold = true;
+        Log("[world] DLC_SUPPRESS_HUD_IN_HOLD set: mid-hold P_HUD activations will be suppressed");
+    }
+    g_mstateDumpEnabled = disabled("DLC_MISSION_STATE_DUMP");   // diagnostic, off unless asked for
+    g_noKeyProbe = disabled("DLC_NO_SHADER_KEY_PROBE");
+    InstallShaderKeyProbe();
+    if (disabled("DLC_NO_TUTORIAL_TEXT")) {
+        g_noTutText = true;
+        Log("[tut] DLC_NO_TUTORIAL_TEXT set: DLC tutorial prompts show the localization error");
+    }
+    PatchTutorialText();
+    if (disabled("DLC_NO_SUBTITLES")) {
+        g_noSubs = true;
+        Log("[subs] DLC_NO_SUBTITLES set: the DLC LocalizationPackage is not merged");
+    }
+    if (disabled("DLC_NO_GLYPH_FIX")) {
+        g_noGlyphFix = true;
+        Log("[subs] DLC_NO_GLYPH_FIX set: DLC strings keep U+2018/U+2019/U+2026, which the "
+            "subtitle font draws as empty boxes");
+    }
+    g_alertBackButton = (int)CfgFloat("DLC_ALERT_BACK_BUTTON", (float)g_alertBackButton);
+    if (g_alertBackButton < 0 || g_alertBackButton > 16) g_alertBackButton = 3;
+    if (disabled("DLC_NO_OASISINFO")) {
+        g_noOasis = true;
+        Log("[oasis] DLC_NO_OASISINFO set: DLC ExtraOasisInfo records are not registered, so "
+            "spoken DLC lines resolve no subtitle");
+    }
+    if (disabled("DLC_NO_HOLD_LOADSCREEN")) {
+        g_holdKeepLoadScreen = false;
+        Log("[world] DLC_NO_HOLD_LOADSCREEN set: the menu manager keeps whatever handler it has "
+            "during a held transition (the black flash comes back)");
+    }
+    if (disabled("DLC_EARLY_LOADSCREEN")) {
+        g_earlyLoadScreen = true;
+        Log("[world] DLC_EARLY_LOADSCREEN set: the loading screen is adopted early on the "
+            "save-load path too (re-enables the 2026-09-20 experiment)");
+    }
+    if (disabled("DLC_NO_UID_LOCK_GUARD")) {
+        g_uidLockGuardRelease = false;
+        Log("[dlc] DLC_NO_UID_LOCK_GUARD set: uid-map lock leaks are logged but not released");
+    }
+    if (disabled("DLC_NO_UID_TEARDOWN")) {
+        g_dlcUidTeardown = false;
+        Log("[dlc] DLC_NO_UID_TEARDOWN set: DLC class slot 8 stays a no-op (registrations are never erased)");
+    }
+    if (disabled("DLC_NO_UID_REGISTER")) {
+        g_dlcUidRegister = false;
+        Log("[dlc] DLC_NO_UID_REGISTER set: DLC objects are not registered by uid (old behaviour)");
+    }
+    PatchGraphTreeBuild();
+    PatchClipListProbe();
+    PatchBhvTickGuard();
+    PatchSpawnProbes();
+    if (disabled("DLC_BOOT_WORLD")) {
+        Log("[dlc] boot world: DLC_BOOT_WORLD set -- the DEFAULT world is redirected to "
+            "DLCWorld, so the main menu's New Game will start the Epilogue too");
+        PatchBootWorld();
+    }
+
+    // always on, so a run without DLC_BOOT_WORLD gives a comparable baseline
+    PatchBootProbes();
+    PatchArchiveLookup();
+
+    if (disabled("DLC_NO_REGISTER")) {
+        Log("[dlc] BISECT: class registration hook DISABLED via DLC_NO_REGISTER");
+    } else if (!PatchCallSite()) {
+        Log("[dlc] WARNING: class registration hook NOT installed, DLC classes will NOT be registered");
+    }
+    if (disabled("DLC_NO_KIND1")) {
+        Log("[dlc] BISECT: kind=1 allocator fallback DISABLED via DLC_NO_KIND1");
+    } else if (!PatchKind1Fallback()) {
+        Log("[dlc] WARNING: kind=1 allocator fallback NOT installed");
+    }
+    if (disabled("DLC_NO_AE8C30")) {
+        Log("[dlc] BISECT: sub_AE8C30 guard DISABLED via DLC_NO_AE8C30");
+    } else if (!PatchSubAE8C30()) {
+        Log("[dlc] WARNING: sub_AE8C30 guard NOT installed");
+    }
+    if (disabled("DLC_NO_STREAMED_AUDIO")) {
+        Log("[dlc] BISECT: DLC streamed-audio mount DISABLED via DLC_NO_STREAMED_AUDIO");
+    } else if (!PatchStreamedMount()) {
+        Log("[dlc] WARNING: DLC streamed audio NOT mounted, DLC-only dialogue will be silent");
+    }
+    // Opt-in (DLC_SHUTDOWN_DEFER_OFF), kept for bisection only: changes retail teardown. The crash it
+    // was written for (0x50E415) was VtableNoOpStub's arity.
+    if (disabled("DLC_SHUTDOWN_DEFER_OFF")) {   // token present == opt in
+        PatchShutdownDeferredDelete();
+    }
+    // (the null-audio guard lives inside SubCB1330Hook, see PatchBootProbes)
+    if (disabled("DLC_NO_SHADER_PROBE")) {
+        Log("[dlc] BISECT: shader-miss probe DISABLED via DLC_NO_SHADER_PROBE");
+    } else {
+        PatchShaderMissProbe();
+    }
+    g_epilogueAlert = disabled("DLC_EPILOGUE_ALERT");   // token present == opt in
+    if (g_epilogueAlert) Log("[dlc] DLC_EPILOGUE_ALERT set: Epilogue opens the two-button alert");
+    // PatchNewGamePrep always installs: it restores the retail world when the menu's own New Game runs.
+    // The other two only serve the alert.
+    PatchNewGamePrep();
+    g_loadSettleMs = static_cast<uint32_t>(CfgFloat("DLC_LOAD_SETTLE_MS", static_cast<float>(g_loadSettleMs)));
+    if (!disabled("DLC_NO_LOAD_SETTLE")) PatchLoadGate();
+    // the main-menu and Load Game entry hooks also carry the runtime world switch
+    g_noWorldSwitch = disabled("DLC_NO_WORLD_SWITCH");
+    g_noOptionsCarry = disabled("DLC_NO_OPTIONS_CARRY");
+    if (g_noWorldSwitch) Log("[world] DLC_NO_WORLD_SWITCH set: transitions are never held");
+    g_noPreloadModels = disabled("DLC_NO_PRELOAD_MODELS");
+    g_noForcedReload  = disabled("DLC_NO_FORCED_RELOAD");
+    if (g_noPreloadModels) Log("[world] DLC_NO_PRELOAD_MODELS set: Epilogue save loads do not preload the DLC enemy models");
+    if (g_noForcedReload)  Log("[world] DLC_NO_FORCED_RELOAD set: Epilogue save loads reuse a current DLCWorld");
+    g_noHoldDlcBooks = disabled("DLC_NO_HOLD_RULEBOOKS");
+    if (g_noHoldDlcBooks) Log("[world] DLC_NO_HOLD_RULEBOOKS set: DLC rule books are not held across the load");
+    g_switchNoBootRefMode = disabled("DLC_SWITCH_NO_BOOT_REFMODE");
+    if (g_switchNoBootRefMode) Log("[world] DLC_SWITCH_NO_BOOT_REFMODE set: runtime world loads in mode 0");
+    // Load first by default: unloading POP0WORLD first leaves a frame with no world, and DLCWorld's
+    // synchronous load freezes the screen on it (black flash). DLC_SWITCH_UNLOAD_FIRST restores it.
+    if (disabled("DLC_SWITCH_UNLOAD_FIRST")) {
+        g_switchLoadFirst = false;
+        Log("[world] DLC_SWITCH_UNLOAD_FIRST set: the old world unloads before the new one loads");
+    }
+    g_noRootRestart = disabled("DLC_NO_ROOT_RESTART");
+    if (g_noRootRestart) Log("[mission] DLC_NO_ROOT_RESTART set: the base mission root is not restarted after a switch");
+    g_noQuitUnload = disabled("DLC_NO_QUIT_UNLOAD");
+    if (g_noQuitUnload) Log("[world] DLC_NO_QUIT_UNLOAD set: quitting the Epilogue keeps DLCWorld current");
+    PatchMenuStateProbe();
+    PatchLoadGameProbe();
+    if (!g_noQuitUnload) PatchLeaveSessionProbe();
+    PatchLoadSaveFinishGuard();
+    if (g_epilogueAlert) PatchAlertConsoleInputs();
+    if (!disabled("DLC_NO_PAUSE_PROBE")) PatchPauseListProbe();   // read-only, issue #25
+    if (!disabled("DLC_NO_MENU_PASS_DIRECT")) PatchWorldSetDirectMenuPass();   // X360 parity, issue #25
+
+    g_forcePlainBank = disabled("DLC_PLAIN_SHADER_BANK");   // token present == opt in
+    if (g_forcePlainBank) Log("[dlc] DLC_PLAIN_SHADER_BANK set: will force the uncompressed bank");
+    PatchBankOpenProbe();
+    if (!disabled("DLC_NO_UNLOAD_PROBE")) {
+        PatchUnloadProbe();
+    }
+    if (!disabled("DLC_NO_CATALOG_PROBE")) {
+        CloseHandle(CreateThread(nullptr, 0, CatalogProbeThread, nullptr, 0, nullptr));
+    }
+    if (disabled("DLC_TRACE_NESTED")) { g_traceNested = true; Log("[dlc] nested-object trace ENABLED"); }
+    if (!disabled("DLC_NO_CP_HOOK")) {
+        PatchContentPackageCtor();
+    }
+    if (disabled("DLC_NO_MENU")) {
+        Log("[dlc] BISECT: bonus content menu entry DISABLED via DLC_NO_MENU");
+    } else if (!PatchBonusContentMenu()) {
+        Log("[dlc] WARNING: bonus content menu entry NOT installed");
+    }
+    if (disabled("DLC_NO_MENU_PROBE")) {
+        Log("[dlc] BISECT: menu item probe DISABLED via DLC_NO_MENU_PROBE");
+    } else {
+        PatchMenuInputProbe();
+        g_dumpEntries = disabled("DLC_DUMP_ENTRIES");   // same cfg/env mechanism, used as an opt-IN
+        g_noPopulate = disabled("DLC_NO_POPULATE");
+        g_noPageBuild = disabled("DLC_NO_PAGEBUILD");
+        // superseded by PatchMainMenuBuilder; DLC_INSERT_ITEM keeps the old insertion for comparison
+        g_insertItem = disabled("DLC_INSERT_ITEM");
+        if (!disabled("DLC_NO_ADDITEM_PROBE")) PatchAddItemProbe();
+        if (!disabled("DLC_NO_PAGE_PROBE")) PatchPageActivateProbe();
+        if (!disabled("DLC_NO_CLOSE_PROBE")) PatchMenuCloseProbe();
+        if (!disabled("DLC_NO_PAGESHOW_PROBE")) PatchPageShowProbe();
+        if (!disabled("DLC_NO_TRANS_PROBE")) PatchTransitionProbe();
+        if (!disabled("DLC_NO_EVENT_PROBE")) PatchMenuEventProbe();
+        if (!PatchMainMenuBuilder()) Log("[dlc] WARNING: main menu Epilogue entry NOT installed");
+        CloseHandle(CreateThread(nullptr, 0, MenuWatchThread, nullptr, 0, nullptr));
+    }
+    // Not installed: saveload.dll ports the X360 save rules (X01..X0B codes, AUTODLC, content-key list
+    // filter, world by save code) and owns the LoadFromFile call at 0x6DF654.
+    (void)&PatchNameErrorString;
+    (void)&PatchLoadFromFile;
+}
+
+// Steam DRM: the wrapper at the .bind entry point decrypts .text and jumps to the real entry point
+// (0xB076BD), whose first call, in __security_init_cookie, goes through the import slot 0xD25274
+// (GetSystemTimeAsFileTime). .rdata is not encrypted, so that slot can be hooked from DllMain; its
+// first call with the code decrypted installs the patches before any game code runs.
+static const uintptr_t ADDR_IAT_GETSYSTEMTIMEASFILETIME = 0x00D25274;
+static const uintptr_t ADDR_CODE_PROBE = 0x00855477;   // `call sub_50F0B0`, E8 once decrypted
+typedef void (WINAPI* GetSystemTimeAsFileTime_t)(LPFILETIME);
+static GetSystemTimeAsFileTime_t g_realGetSystemTimeAsFileTime = nullptr;
+static volatile LONG g_patchesInstalled = 0;
+
+static bool CodeDecrypted() {
+    __try { return *reinterpret_cast<volatile uint8_t*>(ADDR_CODE_PROBE) == 0xE8; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+static void SetImportSlot(void* value) {
+    void** slot = reinterpret_cast<void**>(ADDR_IAT_GETSYSTEMTIMEASFILETIME);
+    DWORD old;
+    if (VirtualProtect(slot, 4, PAGE_READWRITE, &old)) { *slot = value; VirtualProtect(slot, 4, old, &old); }
+}
+
+static void WINAPI DrmEntryHook(LPFILETIME ft) {
+    if (CodeDecrypted() && InterlockedExchange(&g_patchesInstalled, 1) == 0) {
+        SetImportSlot(reinterpret_cast<void*>(g_realGetSystemTimeAsFileTime));
+        Log("[dlc] Steam DRM exe: code decrypted, installing patches");
+        InstallPatches();
+    }
+    g_realGetSystemTimeAsFileTime(ft);
+}
+
+static bool DeferPatchesUntilDecrypted() {
+    void* real = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetSystemTimeAsFileTime"));
+    void* cur = *reinterpret_cast<void**>(ADDR_IAT_GETSYSTEMTIMEASFILETIME);
+    if (!real || cur != real) {
+        Log("[dlc] Steam DRM exe: import slot %08x is %p, not GetSystemTimeAsFileTime (%p) -- cannot defer",
+            static_cast<unsigned>(ADDR_IAT_GETSYSTEMTIMEASFILETIME), cur, real);
+        return false;
+    }
+    g_realGetSystemTimeAsFileTime = reinterpret_cast<GetSystemTimeAsFileTime_t>(real);
+    SetImportSlot(reinterpret_cast<void*>(&DrmEntryHook));
+    Log("[dlc] Steam DRM exe: code is encrypted, patches wait for the real entry point");
+    return true;
+}
+
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
         HookMainLoop();
-        remove("dlc_dll_log.txt");
+        remove("dlc_dll_log_prev.txt");                      // keep one previous run
+        rename("dlc_dll_log.txt", "dlc_dll_log_prev.txt");
         Log("[dlc] DLL attached, module=%p", hModule);
         if (!LoadRealDinput8()) {
             Log("[dlc] WARNING: real dinput8.dll proxy setup failed, game input WILL be broken");
@@ -175,262 +482,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         }
         auto disabled = [](const char* v) -> bool { return CfgHas(v); };
         if (!disabled("DLC_NO_DLC_FOLDER")) PatchDlcFolderImports();   // DLC forges may live in dlc/
-        char* cfg = g_cfg;
-
-        // PatchWorldRegistry only adds "DLCWorld" to the name->id table (SelectDlcWorld uses it).
-        // DLC_BOOT_WORLD separately rewrites the default command line to boot straight into the DLC.
-        PatchWorldRegistry();
-        PatchMissionVtables();
-        // DLC_MK_LOD (opt-in): request the load-on-demand uids synchronously from SetRootMission (hangs the
-        // boot). The DuelPack swap is on by default: the reference already in CharacterBehaviorData is an
-        // unresolved object with the same uid, and the swap replaces it with the addon's live one.
-        if (disabled("DLC_NO_CLASH")) {
-            g_noClash = true;
-            Log("[dlc] DLC_NO_CLASH set -- EnemySpawnEvent.StartWithClash will be cleared "
-                "(the old pre-charge workaround)");
-        }
-        if (disabled("DLC_NO_MK_DUEL")) {
-            g_noMkDuel = true;
-            Log("[duel] DLC_NO_MK_DUEL set -- DuelPack swap DISABLED");
-        }
-        if (disabled("DLC_NO_MK_STREAM")) {
-            g_noMkStream = true;
-            Log("[mk] DLC_NO_MK_STREAM set -- lod_dlc streaming fix DISABLED (observe only)");
-        }
-        if (disabled("DLC_MK_LOD")) {
-            g_mkLodEnabled = true;
-            Log("[mk] DLC_MK_LOD set -- load-on-demand requests ENABLED (may hang the boot)");
-        }
-        if (disabled("DLC_NO_RULE_BOOKS")) {
-            g_graphBooksEnabled = false;
-            Log("[dlc] DLC_NO_RULE_BOOKS set -- GraphRuleBook load requests disabled");
-        }
-        if (disabled("DLC_FORCE_RULES")) {
-            g_forceRuleRuntime = true;
-            Log("[dlc] DLC_FORCE_RULES: RuntimeEnabled forced on every merged rule -- "
-                "EnableGraphRuleExecution2's gating will have no effect");
-        }
-        {   // numeric overrides: DLC_CHARGE_DIST=<f> / DLC_CLASH_DIST=<f>
-            const char* p = strstr(cfg, "DLC_CHARGE_DIST=");
-            if (p) { g_chargeDistOverride = static_cast<float>(atof(p + 16));
-                     Log("[charge] DLC_CHARGE_DIST=%.2f (overriding the authored band)",
-                         g_chargeDistOverride); }
-            p = strstr(cfg, "DLC_CLASH_DIST=");
-            if (p) { g_clashDistOverride = static_cast<float>(atof(p + 15));
-                     Log("[charge] DLC_CLASH_DIST=%.2f (overriding TriggerClashDistance)",
-                         g_clashDistOverride); }
-        }
-        if (disabled("DLC_MERGE_CLASH_BOOKS")) {
-            g_clashBooksMerge = true;
-            Log("[clash] DLC_MERGE_CLASH_BOOKS set -- clash books merged into every root book (old behaviour)");
-        }
-        if (disabled("DLC_NO_CLASH_BOOKS")) {
-            g_clashBooksEnabled = false;
-            Log("[clash] DLC_NO_CLASH_BOOKS set -- level-bundle clash books will NOT be requested");
-        }
-        PatchRuleProbes();
-        Log("[cc] charge/clash engine hooks NOT installed -- the mechanic is chargeclash.dll's");
-        PatchSetRootMission();
-        PatchLoadBundle();
-        PatchLoaderBundleCallSite();
-        PatchCreateByUidProbe();
-        PatchDeserSlotProbe();
-        if (AddVectoredExceptionHandler(1, &LogFlushOnAccessViolation))
-            Log("[dlc] log flush-on-access-violation handler installed");
-        PatchReqLoad();
-        PatchSendEventClipGuard();
-        PatchClipWalkProbe();
-        if (!disabled("DLC_LEAK_PROBE")) PatchStackLeakProbes();
-        if (!disabled("DLC_NO_WEAKSTATE_ADDON")) PatchDuelWeakStateAddon();
-        else Log("[weak] DLC_NO_WEAKSTATE_ADDON set: DLC enemies keep the base-game weak states (PC default)");
-        PatchFmResetHook();
-        if (!disabled("DLC_NO_STRUGGLE_NO_ELIKA")) PatchStruggleNoElika();
-        else Log("[struggle] DLC_NO_STRUGGLE_NO_ELIKA set: StruggleWithoutElika not ported this run");
-        if (!disabled("DLC_NO_ABILITYCLIP_GUARD")) PatchAbilityClipGuard();
-        else Log("[ability] DLC_NO_ABILITYCLIP_GUARD set: AbilitySetClip teardown guard off");
-        if (!disabled("DLC_NO_FX_KEEPRUNNING")) PatchFxKeepRunning();
-        else Log("[fxkeep] DLC_NO_FX_KEEPRUNNING set: FX instances die when a target operator loses its target (PC default)");
-        if (disabled("DLC_NO_FIELD_SEED")) {
-            g_dlcFieldSeed = false;
-            Log("[dlc] DLC_NO_FIELD_SEED set: DLC objects keep zeroed reference/embedded fields (old behaviour)");
-        }
-        PatchPageShowGate();
-        g_noComponentDetach = disabled("DLC_NO_COMPONENT_DETACH");
-        g_noUnitReload      = disabled("DLC_NO_GLOBAL_UNIT_RELOAD");
-        PatchLoadExitGlobalEntities();
-        PatchDistortionEntryGuard();
-        if (disabled("DLC_SUPPRESS_HUD_IN_HOLD")) {
-            g_suppressHudInHold = true;
-            Log("[world] DLC_SUPPRESS_HUD_IN_HOLD set: mid-hold P_HUD activations will be suppressed");
-        }
-        g_mstateDumpEnabled = disabled("DLC_MISSION_STATE_DUMP");   // diagnostic, off unless asked for
-        g_noKeyProbe = disabled("DLC_NO_SHADER_KEY_PROBE");
-        InstallShaderKeyProbe();
-        if (disabled("DLC_NO_TUTORIAL_TEXT")) {
-            g_noTutText = true;
-            Log("[tut] DLC_NO_TUTORIAL_TEXT set: DLC tutorial prompts show the localization error");
-        }
-        PatchTutorialText();
-        if (disabled("DLC_NO_SUBTITLES")) {
-            g_noSubs = true;
-            Log("[subs] DLC_NO_SUBTITLES set: the DLC LocalizationPackage is not merged");
-        }
-        if (disabled("DLC_NO_GLYPH_FIX")) {
-            g_noGlyphFix = true;
-            Log("[subs] DLC_NO_GLYPH_FIX set: DLC strings keep U+2018/U+2019/U+2026, which the "
-                "subtitle font draws as empty boxes");
-        }
-        g_alertBackButton = (int)CfgFloat("DLC_ALERT_BACK_BUTTON", (float)g_alertBackButton);
-        if (g_alertBackButton < 0 || g_alertBackButton > 16) g_alertBackButton = 3;
-        if (disabled("DLC_NO_OASISINFO")) {
-            g_noOasis = true;
-            Log("[oasis] DLC_NO_OASISINFO set: DLC ExtraOasisInfo records are not registered, so "
-                "spoken DLC lines resolve no subtitle");
-        }
-        if (disabled("DLC_NO_HOLD_LOADSCREEN")) {
-            g_holdKeepLoadScreen = false;
-            Log("[world] DLC_NO_HOLD_LOADSCREEN set: the menu manager keeps whatever handler it has "
-                "during a held transition (the black flash comes back)");
-        }
-        if (disabled("DLC_EARLY_LOADSCREEN")) {
-            g_earlyLoadScreen = true;
-            Log("[world] DLC_EARLY_LOADSCREEN set: the loading screen is adopted early on the "
-                "save-load path too (re-enables the 2026-09-20 experiment)");
-        }
-        if (disabled("DLC_NO_UID_LOCK_GUARD")) {
-            g_uidLockGuardRelease = false;
-            Log("[dlc] DLC_NO_UID_LOCK_GUARD set: uid-map lock leaks are logged but not released");
-        }
-        if (disabled("DLC_NO_UID_TEARDOWN")) {
-            g_dlcUidTeardown = false;
-            Log("[dlc] DLC_NO_UID_TEARDOWN set: DLC class slot 8 stays a no-op (registrations are never erased)");
-        }
-        if (disabled("DLC_NO_UID_REGISTER")) {
-            g_dlcUidRegister = false;
-            Log("[dlc] DLC_NO_UID_REGISTER set: DLC objects are not registered by uid (old behaviour)");
-        }
-        PatchGraphTreeBuild();
-        PatchClipListProbe();
-        PatchBhvTickGuard();
-        PatchSpawnProbes();
-        if (disabled("DLC_BOOT_WORLD")) {
-            Log("[dlc] boot world: DLC_BOOT_WORLD set -- the DEFAULT world is redirected to "
-                "DLCWorld, so the main menu's New Game will start the Epilogue too");
-            PatchBootWorld();
-        }
-
-        // always on, so a run without DLC_BOOT_WORLD gives a comparable baseline
-        PatchBootProbes();
-        PatchArchiveLookup();
-
-        if (disabled("DLC_NO_REGISTER")) {
-            Log("[dlc] BISECT: class registration hook DISABLED via DLC_NO_REGISTER");
-        } else if (!PatchCallSite()) {
-            Log("[dlc] WARNING: class registration hook NOT installed, DLC classes will NOT be registered");
-        }
-        if (disabled("DLC_NO_KIND1")) {
-            Log("[dlc] BISECT: kind=1 allocator fallback DISABLED via DLC_NO_KIND1");
-        } else if (!PatchKind1Fallback()) {
-            Log("[dlc] WARNING: kind=1 allocator fallback NOT installed");
-        }
-        if (disabled("DLC_NO_AE8C30")) {
-            Log("[dlc] BISECT: sub_AE8C30 guard DISABLED via DLC_NO_AE8C30");
-        } else if (!PatchSubAE8C30()) {
-            Log("[dlc] WARNING: sub_AE8C30 guard NOT installed");
-        }
-        if (disabled("DLC_NO_STREAMED_AUDIO")) {
-            Log("[dlc] BISECT: DLC streamed-audio mount DISABLED via DLC_NO_STREAMED_AUDIO");
-        } else if (!PatchStreamedMount()) {
-            Log("[dlc] WARNING: DLC streamed audio NOT mounted, DLC-only dialogue will be silent");
-        }
-        // Opt-in (DLC_SHUTDOWN_DEFER_OFF), kept for bisection only: changes retail teardown. The crash it
-        // was written for (0x50E415) was VtableNoOpStub's arity.
-        if (disabled("DLC_SHUTDOWN_DEFER_OFF")) {   // token present == opt in
-            PatchShutdownDeferredDelete();
-        }
-        // (the null-audio guard lives inside SubCB1330Hook, see PatchBootProbes)
-        if (disabled("DLC_NO_SHADER_PROBE")) {
-            Log("[dlc] BISECT: shader-miss probe DISABLED via DLC_NO_SHADER_PROBE");
-        } else {
-            PatchShaderMissProbe();
-        }
-        g_epilogueAlert = disabled("DLC_EPILOGUE_ALERT");   // token present == opt in
-        if (g_epilogueAlert) Log("[dlc] DLC_EPILOGUE_ALERT set: Epilogue opens the two-button alert");
-        // PatchNewGamePrep always installs: it restores the retail world when the menu's own New Game runs.
-        // The other two only serve the alert.
-        PatchNewGamePrep();
-        g_loadSettleMs = static_cast<uint32_t>(CfgFloat("DLC_LOAD_SETTLE_MS", static_cast<float>(g_loadSettleMs)));
-        if (!disabled("DLC_NO_LOAD_SETTLE")) PatchLoadGate();
-        // the main-menu and Load Game entry hooks also carry the runtime world switch
-        g_noWorldSwitch = disabled("DLC_NO_WORLD_SWITCH");
-        g_noOptionsCarry = disabled("DLC_NO_OPTIONS_CARRY");
-        if (g_noWorldSwitch) Log("[world] DLC_NO_WORLD_SWITCH set: transitions are never held");
-        g_noPreloadModels = disabled("DLC_NO_PRELOAD_MODELS");
-        g_noForcedReload  = disabled("DLC_NO_FORCED_RELOAD");
-        if (g_noPreloadModels) Log("[world] DLC_NO_PRELOAD_MODELS set: Epilogue save loads do not preload the DLC enemy models");
-        if (g_noForcedReload)  Log("[world] DLC_NO_FORCED_RELOAD set: Epilogue save loads reuse a current DLCWorld");
-        g_noHoldDlcBooks = disabled("DLC_NO_HOLD_RULEBOOKS");
-        if (g_noHoldDlcBooks) Log("[world] DLC_NO_HOLD_RULEBOOKS set: DLC rule books are not held across the load");
-        g_switchNoBootRefMode = disabled("DLC_SWITCH_NO_BOOT_REFMODE");
-        if (g_switchNoBootRefMode) Log("[world] DLC_SWITCH_NO_BOOT_REFMODE set: runtime world loads in mode 0");
-        // Load first by default: unloading POP0WORLD first leaves a frame with no world, and DLCWorld's
-        // synchronous load freezes the screen on it (black flash). DLC_SWITCH_UNLOAD_FIRST restores it.
-        if (disabled("DLC_SWITCH_UNLOAD_FIRST")) {
-            g_switchLoadFirst = false;
-            Log("[world] DLC_SWITCH_UNLOAD_FIRST set: the old world unloads before the new one loads");
-        }
-        g_noRootRestart = disabled("DLC_NO_ROOT_RESTART");
-        if (g_noRootRestart) Log("[mission] DLC_NO_ROOT_RESTART set: the base mission root is not restarted after a switch");
-        g_noQuitUnload = disabled("DLC_NO_QUIT_UNLOAD");
-        if (g_noQuitUnload) Log("[world] DLC_NO_QUIT_UNLOAD set: quitting the Epilogue keeps DLCWorld current");
-        PatchMenuStateProbe();
-        PatchLoadGameProbe();
-        if (!g_noQuitUnload) PatchLeaveSessionProbe();
-        PatchLoadSaveFinishGuard();
-        if (g_epilogueAlert) PatchAlertConsoleInputs();
-        if (!disabled("DLC_NO_PAUSE_PROBE")) PatchPauseListProbe();   // read-only, issue #25
-        if (!disabled("DLC_NO_MENU_PASS_DIRECT")) PatchWorldSetDirectMenuPass();   // X360 parity, issue #25
-
-        g_forcePlainBank = disabled("DLC_PLAIN_SHADER_BANK");   // token present == opt in
-        if (g_forcePlainBank) Log("[dlc] DLC_PLAIN_SHADER_BANK set: will force the uncompressed bank");
-        PatchBankOpenProbe();
-        if (!disabled("DLC_NO_UNLOAD_PROBE")) {
-            PatchUnloadProbe();
-        }
-        if (!disabled("DLC_NO_CATALOG_PROBE")) {
-            CloseHandle(CreateThread(nullptr, 0, CatalogProbeThread, nullptr, 0, nullptr));
-        }
-        if (disabled("DLC_TRACE_NESTED")) { g_traceNested = true; Log("[dlc] nested-object trace ENABLED"); }
-        if (!disabled("DLC_NO_CP_HOOK")) {
-            PatchContentPackageCtor();
-        }
-        if (disabled("DLC_NO_MENU")) {
-            Log("[dlc] BISECT: bonus content menu entry DISABLED via DLC_NO_MENU");
-        } else if (!PatchBonusContentMenu()) {
-            Log("[dlc] WARNING: bonus content menu entry NOT installed");
-        }
-        if (disabled("DLC_NO_MENU_PROBE")) {
-            Log("[dlc] BISECT: menu item probe DISABLED via DLC_NO_MENU_PROBE");
-        } else {
-            PatchMenuInputProbe();
-            g_dumpEntries = disabled("DLC_DUMP_ENTRIES");   // same cfg/env mechanism, used as an opt-IN
-            g_noPopulate = disabled("DLC_NO_POPULATE");
-            g_noPageBuild = disabled("DLC_NO_PAGEBUILD");
-            // superseded by PatchMainMenuBuilder; DLC_INSERT_ITEM keeps the old insertion for comparison
-            g_insertItem = disabled("DLC_INSERT_ITEM");
-            if (!disabled("DLC_NO_ADDITEM_PROBE")) PatchAddItemProbe();
-            if (!disabled("DLC_NO_PAGE_PROBE")) PatchPageActivateProbe();
-            if (!disabled("DLC_NO_CLOSE_PROBE")) PatchMenuCloseProbe();
-            if (!disabled("DLC_NO_PAGESHOW_PROBE")) PatchPageShowProbe();
-            if (!disabled("DLC_NO_TRANS_PROBE")) PatchTransitionProbe();
-            if (!disabled("DLC_NO_EVENT_PROBE")) PatchMenuEventProbe();
-            if (!PatchMainMenuBuilder()) Log("[dlc] WARNING: main menu Epilogue entry NOT installed");
-            CloseHandle(CreateThread(nullptr, 0, MenuWatchThread, nullptr, 0, nullptr));
-        }
-        // Not installed: saveload.dll ports the X360 save rules (X01..X0B codes, AUTODLC, content-key list
-        // filter, world by save code) and owns the LoadFromFile call at 0x6DF654.
-        (void)&PatchNameErrorString;
-        (void)&PatchLoadFromFile;
+        if (CodeDecrypted()) InstallPatches();
+        else if (!DeferPatchesUntilDecrypted()) Log("[dlc] WARNING: game code unreadable, no patches installed");
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_realDinput8) FreeLibrary(g_realDinput8);
     }

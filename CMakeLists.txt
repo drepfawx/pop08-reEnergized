@@ -9,7 +9,7 @@
 #   cmake --workflow --preset converter
 #
 # POP_GAME_DIR (optional, set it in CMakeUserPresets.json -- never in this repo): dinput8.dll is copied
-# into that game folder after it builds (and clears the previous dlc_dll_log.txt); the helper DLLs go
+# into that game folder after it builds; the helper DLLs go
 # to its dlc/ subfolder, next to the DLC forges.
 cmake_minimum_required(VERSION 3.21)
 project(pop08_reEnergized C CXX)
@@ -73,9 +73,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
                                COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${d}>" "${dst}/$<TARGET_FILE_NAME:${d}>")
         endforeach()
         add_custom_target(deploy ALL ${copies} DEPENDS ${dlls} COMMENT "deploying the game DLLs to ${POP_GAME_DIR}" VERBATIM)
-        # a fresh dinput8 starts a fresh log
-        add_custom_command(TARGET dinput8 POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E rm -f "${POP_GAME_DIR}/dlc_dll_log.txt")
     endif()
 else()
     # ---- converter (64-bit) ---------------------------------------------------------------------

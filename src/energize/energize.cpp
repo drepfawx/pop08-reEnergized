@@ -842,48 +842,14 @@ static void SetWallActive(void* wall, bool active, void* ctx = nullptr) {
                 wall, wallVt, wallId, *pWallD4, compCnt, active ? 1 : 0);
         }
 
-        // no scene node (*pWallD4 == 0): allocate one and attach it
+        // No scene node: the entity is not placed in the world (2 components instead of the wall's 4),
+        // so there is nothing to show or hide. Building a node for it by hand faulted inside the
+        // engine's scene-graph code (sub_4683C0 / sub_464650 with a null pool) and left that code
+        // half-done; after a few of those the voice lines went silent. Leave such entities alone.
         if (*pWallD4 == 0) {
-            uint32_t parentNode = 0;
-            if (ctx) {
-                uint32_t ctxD4 = *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(ctx) + 212);
-                if (ctxD4) {
-                    parentNode = *reinterpret_cast<uint32_t*>(ctxD4 + 128); // parent of plate node
-                    if (!parentNode) parentNode = ctxD4;
-                }
-            }
-
-            // transform and bounding box for the scene node (128 bytes, zeroed)
-            struct SceneNodeInitData {
-                float matrix[16];     // 0..63: 4x4 matrix
-                float bboxMin[4];     // 64..79: min bounding box
-                float bboxMax[4];     // 80..95: max bounding box
-                uint32_t darrayBase;  // 96..99: DArray base (must be 0)
-                uint32_t darrayCount; // 100..103: DArray count/capacity (must be 0)
-                uint8_t pad[24];      // 104..127: padding to 128 bytes
-            } tb;
-            memset(&tb, 0, sizeof(tb));
-            memcpy(tb.matrix, b + 16, 64);
-            // conservative default bounds
-            tb.bboxMin[0] = -500.0f; tb.bboxMin[1] = -500.0f; tb.bboxMin[2] = -500.0f; tb.bboxMin[3] = 0.0f;
-            tb.bboxMax[0] =  500.0f; tb.bboxMax[1] =  500.0f; tb.bboxMax[2] =  500.0f; tb.bboxMax[3] = 0.0f;
-
-            int node = 0;
-            if (parentNode) {
-                typedef int (__cdecl *Sub4683C0Fn)(void*, uint32_t, void*);
-                __try {
-                    node = reinterpret_cast<Sub4683C0Fn>(0x004683C0)(wall, parentNode, &tb);
-                } __except (1) { node = 0; }
-            }
-            if (!node) {
-                typedef int (__thiscall *AllocNodeFn)(void*, unsigned);
-                node = reinterpret_cast<AllocNodeFn>(0x00464650)(nullptr, 0);
-            }
-            if (node) {
-                typedef char (__thiscall *AttachNodeFn)(void*, int);
-                reinterpret_cast<AttachNodeFn>(0x0087BAF0)(wall, node);
-                Log("[dlc]   wall=%p allocated & attached new scene node %08X (parent=%08X)", wall, node, parentNode);
-            }
+            static int s_noNodeLog = 0;
+            if (s_noNodeLog++ < 8) Log("[dlc] SetWallActive: wall=%p is not in the scene (no node) -- skipped", wall);
+            return;
         }
 
         // 1. every component on the wall entity
