@@ -248,7 +248,7 @@ static void InstallPatches() {
         g_suppressHudInHold = true;
         Log("[world] DLC_SUPPRESS_HUD_IN_HOLD set: mid-hold P_HUD activations will be suppressed");
     }
-    g_mstateDumpEnabled = disabled("DLC_MISSION_STATE_DUMP");   // diagnostic, off unless asked for
+    g_mstateDumpEnabled = g_logEnabled && disabled("DLC_MISSION_STATE_DUMP");   // diagnostic, needs DLC_LOG too
     g_noKeyProbe = disabled("DLC_NO_SHADER_KEY_PROBE");
     InstallShaderKeyProbe();
     if (disabled("DLC_NO_TUTORIAL_TEXT")) {
@@ -466,10 +466,18 @@ static bool DeferPatchesUntilDecrypted() {
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
+        // Every patch can be switched off from dlc_dll.cfg next to the exe, so a crash can be
+        // bisected without rebuilding. Read first: DLC_LOG decides whether anything is logged.
+        if (FILE* cf = fopen("dlc_dll.cfg", "rb")) {
+            size_t n = fread(g_cfg, 1, sizeof(g_cfg) - 1, cf);
+            g_cfg[n] = 0;
+            fclose(cf);
+        }
+        g_logEnabled = CfgHas("DLC_LOG");
         // Keep one previous run; before anything logs, or the open log can't be renamed. The DRM
         // exe loads this DLL twice per launch, so only a log last written over 15 s ago is a
         // previous run.
-        {
+        if (g_logEnabled) {
             WIN32_FILE_ATTRIBUTE_DATA fa;
             if (GetFileAttributesExA("dlc_dll_log.txt", GetFileExInfoStandard, &fa)) {
                 FILETIME nowFt; GetSystemTimeAsFileTime(&nowFt);
@@ -483,16 +491,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         }
         HookMainLoop();
         Log("[dlc] DLL attached, module=%p", hModule);
+        if (g_cfg[0]) Log("[dlc] dlc_dll.cfg: %s", g_cfg);
         if (!LoadRealDinput8()) {
             Log("[dlc] WARNING: real dinput8.dll proxy setup failed, game input WILL be broken");
-        }
-        // Every patch can be switched off from an env var or dlc_dll.cfg next to the exe (the file form
-        // works for debugger-launched runs), so a crash can be bisected without rebuilding.
-        if (FILE* cf = fopen("dlc_dll.cfg", "rb")) {
-            size_t n = fread(g_cfg, 1, sizeof(g_cfg) - 1, cf);
-            g_cfg[n] = 0;
-            fclose(cf);
-            Log("[dlc] dlc_dll.cfg: %s", g_cfg);
         }
         auto disabled = [](const char* v) -> bool { return CfgHas(v); };
         if (!disabled("DLC_NO_DLC_FOLDER")) PatchDlcFolderImports();   // DLC forges may live in dlc/

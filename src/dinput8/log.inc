@@ -1,4 +1,5 @@
 static void Log(const char* fmt, ...) {
+    if (!g_logEnabled) return;
     char buf[1024];
     va_list ap;
     va_start(ap, fmt);

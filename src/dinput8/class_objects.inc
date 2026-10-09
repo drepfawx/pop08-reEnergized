@@ -900,3 +900,4 @@ using Ctors64 = MakeCtors<0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,2
 static volatile LONG g_logFlushNow = 0;
 
 static FILE* g_logFile = nullptr;
+static bool  g_logEnabled = false;   // DLC_LOG in dlc_dll.cfg; off by default, covers the helper DLLs too

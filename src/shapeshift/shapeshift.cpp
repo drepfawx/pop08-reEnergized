@@ -55,6 +55,7 @@ static void Log(const char* fmt, ...) {
             va_list a; va_start(a, f); h->LogV(f, a); va_end(a); } };
         Fwd::Call(g_host, "%s", buf);
     }
+    if (!g_host || !g_host->CfgHas || !g_host->CfgHas("DLC_LOG")) return;
     char path[MAX_PATH];
     GetModuleFileNameA(nullptr, path, MAX_PATH);
     char* sl = strrchr(path, '\\');
@@ -2032,7 +2033,6 @@ static void RemoveHooks() {
 extern "C" __declspec(dllexport) bool ShapeShiftInit(const ShapeShiftHost* host) {
     if (!host || host->abiVersion != SHAPESHIFT_ABI_VERSION || host->size < sizeof(ShapeShiftHost) ||
         !host->fmDlcBytes) {
-        OutputDebugStringA("[shapeshift] ABI mismatch; refusing to initialise\n");
         return false;
     }
     g_host = host;

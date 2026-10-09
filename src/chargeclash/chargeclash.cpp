@@ -2771,6 +2771,7 @@ static char g_gateWhy[256];
 
 // Crash-proof trace: its own file, flushed per line, so the last step before a fault survives.
 static void Trace(const char* fmt, ...) {
+    if (!g_host || !g_host->CfgHas || !g_host->CfgHas("DLC_LOG")) return;
     char path[MAX_PATH];
     GetModuleFileNameA(nullptr, path, MAX_PATH);
     char* sl = strrchr(path, '\\');
@@ -3719,7 +3720,6 @@ static void InstallModeSetNullCheck() {
 extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* host) {
     if (!host || host->abiVersion != CHARGECLASH_ABI_VERSION ||
         host->size < sizeof(ChargeClashHost)) {
-        OutputDebugStringA("[chargeclash] ABI mismatch; refusing to initialise\n");
         return false;
     }
     g_host = host;

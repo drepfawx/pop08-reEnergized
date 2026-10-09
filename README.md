@@ -42,6 +42,16 @@ The converter backs up your original shader bank as `ekshaderspccompress.bin.ret
 
 Start the game as usual. Epilogue will be available in the main menu.
 
+### Reporting a bug
+
+Logging is off by default. To turn it on, create a text file called `dlc_dll.cfg` in the game folder with this line in it:
+
+```
+DLC_LOG
+```
+
+The next time you play, the mod writes `dlc_dll_log.txt` to the game folder (the run before that is kept as `dlc_dll_log_prev.txt`). Attach it to your bug report. The log grows quickly, so remove the line again once you're done.
+
 ### Uninstalling
 
 To return your game to its original state:
