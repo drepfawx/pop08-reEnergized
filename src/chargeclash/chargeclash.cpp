@@ -150,7 +150,7 @@ static void Log(const char* fmt, ...) {
 //      where MK used to charge and then hang the QTE (2026-09-22). fightMgr+0xBA2 (set through
 //      X360 sub_8275AE60) has not been located on PC and is still skipped.
 //
-// [D7] THE ENEMY ASKS FOR THE CHARGE.  cfg `cc_enemy_charge`, default OFF.
+// [D7] THE ENEMY ASKS FOR THE CHARGE.  on by default; cfg `cc_no_enemy_charge` switches it off.
 //      Console's enemy decides to charge inside X360 sub_82739E20, the approach link of the goal's
 //      per-tick behaviour chain sub_8273E540. PC's chain is sub_82A0C0 and its approach link is
 //      sub_81E7C0 -- the same function with exactly one piece cut out. Where console runs the charge
@@ -353,7 +353,7 @@ static bool Instigator(uint32_t rec) {
 // [D7] Console's goal+1911 (armed) and goal+1912 timer {start, deadline}, kept here per goal.
 struct AiChargeState { uint32_t goal; uint8_t armed; uint32_t start; uint32_t deadline; uint32_t rolls; };
 static AiChargeState g_aiCharge[8];
-static bool g_enemyCharge = false;       // cfg cc_enemy_charge, read once at init
+static bool g_enemyCharge = true;        // cfg cc_no_enemy_charge, read once at init
 static bool g_noInstantEnemyClash = false;  // [D11] cfg cc_no_instant_enemy_clash
 
 // Console: *(record + 0x34C). PC: record + 0x248 (see engine.h).
@@ -3750,11 +3750,11 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_case59"))) InstallCase59Clearance();
     InstallModeSetNullCheck();
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();
-    g_enemyCharge = host->CfgHas && host->CfgHas("cc_enemy_charge");
+    g_enemyCharge = !(host->CfgHas && host->CfgHas("cc_no_enemy_charge"));
     g_noInstantEnemyClash = host->CfgHas && host->CfgHas("cc_no_instant_enemy_clash");
     if (g_noInstantEnemyClash) Log("[cc] [D11] cc_no_instant_enemy_clash: enemy charges start outside TriggerClashDistance");
     if (g_enemyCharge) InstallAiChargeHooks();
-    else Log("[cc] [D7] enemy charge off (cfg cc_enemy_charge not set)");
+    else Log("[cc] [D7] enemy charge off (cfg cc_no_enemy_charge set)");
     return true;
 }
 

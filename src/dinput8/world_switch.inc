@@ -1484,7 +1484,7 @@ static const int       ALERT_CODE_NEW_GAME  = 0;
 static const int       ALERT_CODE_LOAD_GAME = 3;
 static const int       ALERT_CODE_CANCEL    = 4;
 
-bool         g_epilogueAlert = false;   // opt in with DLC_EPILOGUE_ALERT
+bool         g_epilogueAlert = true;    // DLC_NO_EPILOGUE_ALERT switches it off
 static void* g_alertHandler   = nullptr; // main-menu handler; +0x9C is the pending action code
 static void* g_alertList      = nullptr; // the menu list; +0x58 is the "already activated" latch
 static void* g_alertArg0      = nullptr; // sub_6CC200's arg_0, needed to replay the activation

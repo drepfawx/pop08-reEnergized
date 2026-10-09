@@ -50,7 +50,7 @@ extern "C" void __cdecl ShowEpilogueAlertFromRow(void* handler, void* list, void
 }
 
 // The alert is raised from the row handler (ShowEpilogueAlertFromRow). This is the one start path
-// shared by the New Game choice, the DLC_EPILOGUE_ALERT-off path and the fault fallback.
+// shared by the New Game choice, the DLC_NO_EPILOGUE_ALERT path and the fault fallback.
 extern "C" void __cdecl StartDlcNewGame(void* curState) {
     StartDlcNewGameNow(curState);
 }

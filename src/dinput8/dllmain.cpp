@@ -339,8 +339,8 @@ static void InstallPatches() {
     } else {
         PatchShaderMissProbe();
     }
-    g_epilogueAlert = disabled("DLC_EPILOGUE_ALERT");   // token present == opt in
-    if (g_epilogueAlert) Log("[dlc] DLC_EPILOGUE_ALERT set: Epilogue opens the two-button alert");
+    g_epilogueAlert = !disabled("DLC_NO_EPILOGUE_ALERT");   // on unless switched off
+    if (!g_epilogueAlert) Log("[dlc] DLC_NO_EPILOGUE_ALERT set: Epilogue starts a new game without the alert");
     // PatchNewGamePrep always installs: it restores the retail world when the menu's own New Game runs.
     // The other two only serve the alert.
     PatchNewGamePrep();
@@ -382,7 +382,7 @@ static void InstallPatches() {
     if (!disabled("DLC_NO_UNLOAD_PROBE")) {
         PatchUnloadProbe();
     }
-    if (!disabled("DLC_NO_CATALOG_PROBE")) {
+    if (disabled("DLC_CATALOG_PROBE")) {      // diagnostic, opt in: catalog/registry dumps during boot
         CloseHandle(CreateThread(nullptr, 0, CatalogProbeThread, nullptr, 0, nullptr));
     }
     if (disabled("DLC_TRACE_NESTED")) { g_traceNested = true; Log("[dlc] nested-object trace ENABLED"); }
@@ -465,9 +465,10 @@ static bool DeferPatchesUntilDecrypted() {
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
-        HookMainLoop();
-        remove("dlc_dll_log_prev.txt");                      // keep one previous run
+        // keep one previous run; before anything logs, or the open log can't be renamed
+        remove("dlc_dll_log_prev.txt");
         rename("dlc_dll_log.txt", "dlc_dll_log_prev.txt");
+        HookMainLoop();
         Log("[dlc] DLL attached, module=%p", hModule);
         if (!LoadRealDinput8()) {
             Log("[dlc] WARNING: real dinput8.dll proxy setup failed, game input WILL be broken");

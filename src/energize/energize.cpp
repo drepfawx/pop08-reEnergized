@@ -3,7 +3,7 @@
 // The PC exe has no energize code. This DLL hooks the plate activation and collision paths, runs
 // each EnergizeObject's three-stage wall cycle from dinput8's main-thread tick, pins the two
 // energize FX resources, and exposes the Cheat Engine plate/wall toggles. See host_api.h for what
-// it takes from dinput8.dll. Behaviour is opt-in: DLC_ENERGIZE in dlc_dll.cfg.
+// it takes from dinput8.dll. DLC_NO_ENERGIZE in dlc_dll.cfg switches the plate behaviour off.
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -465,9 +465,22 @@ static void FireActionEventArray(void* owner, uint32_t off, const char* what) {
             void** vt = *reinterpret_cast<void***>(ev);
             typedef void (__thiscall *FireFn)(void*);
             reinterpret_cast<FireFn>(vt[9])(ev);
-            if (g_energizeLogged < 40) {
-                ++g_energizeLogged;
-                Log("[dlc] energize: fired %s[%u]", what, i);
+            // Diagnostic (voice lines go silent after the plates): which event classes fire
+            static int s_fireLog = 0;
+            if (s_fireLog < 200) {
+                ++s_fireLog;
+                const char* cls = "?";
+                __try {
+                    typedef uint32_t (__thiscall* DescFn)(void*);
+                    const uint32_t desc = reinterpret_cast<DescFn>(vt[5])(ev);
+                    if (desc && !IsBadReadPtr(reinterpret_cast<void*>(desc + 0x20), 4)) {
+                        const char* c = *reinterpret_cast<const char**>(desc + 0x20);
+                        if (c && !IsBadStringPtrA(c, 64)) cls = c;
+                    }
+                } __except (EXCEPTION_EXECUTE_HANDLER) { }
+                const uint32_t* w = reinterpret_cast<const uint32_t*>(ev);
+                Log("[dlc] energize: fired %s[%u] %s obj=%p vt=%p  +4..+20: %08X %08X %08X %08X %08X",
+                    what, i, cls, ev, vt, w[1], w[2], w[3], w[4], w[5]);
             }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1947,7 +1960,7 @@ extern "C" __declspec(dllexport) bool EnergizeInit(const EnergizeHost* host) {
         g_energizeCrossMs = (uint32_t)host->CfgFloat("DLC_ENERGIZE_CROSS_MS", (float)g_energizeCrossMs);
     }
     Log("[dlc] energize tuning: margin=%.2f crossMs=%u", g_energizeMargin, g_energizeCrossMs);
-    g_energizeEnabled     = CfgHas("DLC_ENERGIZE");          // opt in
+    g_energizeEnabled     = !CfgHas("DLC_NO_ENERGIZE");      // on unless switched off
     g_energizeBypassGate  = CfgHas("DLC_ENERGIZE_BYPASS_GATE");
     g_energizeHold        = CfgHas("DLC_ENERGIZE_HOLD");
     g_energizeCollision   = CfgHas("DLC_ENERGIZE_COLLISION");
@@ -1968,7 +1981,7 @@ extern "C" __declspec(dllexport) bool EnergizeInit(const EnergizeHost* host) {
         PatchPlateActivateProbe();
         PatchPlateBounceHook();
         PatchPlateEventHook();
-        Log("[dlc] DLC_ENERGIZE set: energize plate behaviour ACTIVE");
+        Log("[dlc] energize plate behaviour ACTIVE (DLC_NO_ENERGIZE switches it off)");
     }
     return true;
 }
