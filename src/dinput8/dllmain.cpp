@@ -465,9 +465,21 @@ static bool DeferPatchesUntilDecrypted() {
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
-        // keep one previous run; before anything logs, or the open log can't be renamed
-        remove("dlc_dll_log_prev.txt");
-        rename("dlc_dll_log.txt", "dlc_dll_log_prev.txt");
+        // Keep one previous run; before anything logs, or the open log can't be renamed. The DRM
+        // exe loads this DLL twice per launch, so only a log last written over 15 s ago is a
+        // previous run.
+        {
+            WIN32_FILE_ATTRIBUTE_DATA fa;
+            if (GetFileAttributesExA("dlc_dll_log.txt", GetFileExInfoStandard, &fa)) {
+                FILETIME nowFt; GetSystemTimeAsFileTime(&nowFt);
+                const ULONGLONG now = (static_cast<ULONGLONG>(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime;
+                const ULONGLONG wr  = (static_cast<ULONGLONG>(fa.ftLastWriteTime.dwHighDateTime) << 32) | fa.ftLastWriteTime.dwLowDateTime;
+                if (now > wr && now - wr > 15ULL * 10000000ULL) {
+                    remove("dlc_dll_log_prev.txt");
+                    rename("dlc_dll_log.txt", "dlc_dll_log_prev.txt");
+                }
+            }
+        }
         HookMainLoop();
         Log("[dlc] DLL attached, module=%p", hModule);
         if (!LoadRealDinput8()) {

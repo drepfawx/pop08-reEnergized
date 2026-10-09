@@ -223,6 +223,104 @@ __declspec(naked) void Hook_GetSlotReader() {
     }
 }
 
+// Stale DirectSound buffer locks. The streaming writer (vtable 0xDE3488: Lock sub_CB0E80, Unlock
+// sub_CB0F80) defers the Unlock of a wrapped lock to a second pass. A voice destroyed between the
+// two passes returns its DirectSound buffer to the reuse pool (sub_CB3710) still locked, and every
+// later Lock on it fails with DSERR_INVALIDPARAM: each voice handed that buffer is refused
+// (sub_C965C0 returns -2) and stays silent for the rest of the session. The Epilogue creates and
+// destroys streamed sounds fast enough to hit this (voice lines dying mid-DLC).
+// Fix: remember each buffer's last successful Lock; when a Lock fails on a buffer still recorded
+// as locked, Unlock it with the saved pointers and retry once. Slots 11/19 of dsound's vtable.
+typedef HRESULT (__stdcall* DsLockFn)(void* buf, DWORD off, DWORD bytes, void** p1, DWORD* n1, void** p2, DWORD* n2, DWORD flags);
+typedef HRESULT (__stdcall* DsUnlockFn)(void* buf, void* p1, DWORD n1, void* p2, DWORD n2);
+static DsLockFn   g_origDsLock = nullptr;
+static DsUnlockFn g_origDsUnlock = nullptr;
+
+struct DsLockRecord { void* buf; void* p1; DWORD n1; void* p2; DWORD n2; };
+static DsLockRecord g_dsLocks[256];
+static CRITICAL_SECTION g_dsLockCs;
+
+static DsLockRecord* FindDsLock(void* buf, bool create) {
+    DsLockRecord* freeSlot = nullptr;
+    for (DsLockRecord& r : g_dsLocks) {
+        if (r.buf == buf) return &r;
+        if (!r.buf && !freeSlot) freeSlot = &r;
+    }
+    if (create && freeSlot) { freeSlot->buf = buf; return freeSlot; }
+    return nullptr;
+}
+
+static HRESULT __stdcall DsUnlockHook(void* buf, void* p1, DWORD n1, void* p2, DWORD n2) {
+    EnterCriticalSection(&g_dsLockCs);
+    if (DsLockRecord* r = FindDsLock(buf, false)) r->buf = nullptr;
+    LeaveCriticalSection(&g_dsLockCs);
+    return g_origDsUnlock(buf, p1, n1, p2, n2);
+}
+
+static HRESULT __stdcall DsLockHook(void* buf, DWORD off, DWORD bytes, void** p1, DWORD* n1, void** p2, DWORD* n2, DWORD flags) {
+    HRESULT hr = g_origDsLock(buf, off, bytes, p1, n1, p2, n2, flags);
+    EnterCriticalSection(&g_dsLockCs);
+    if (FAILED(hr)) {
+        DsLockRecord* r = FindDsLock(buf, false);
+        if (r) {
+            DsLockRecord stale = *r;
+            r->buf = nullptr;
+            g_origDsUnlock(buf, stale.p1, stale.n1, stale.p2, stale.n2);
+            hr = g_origDsLock(buf, off, bytes, p1, n1, p2, n2, flags);
+            static int s_budget = 50;
+            if (s_budget-- > 0)
+                Log("[dlc] audio: released a stale DirectSound lock on buffer %p (retry hr=%08lX)", buf, hr);
+        }
+    }
+    if (SUCCEEDED(hr) && p1) {
+        if (DsLockRecord* r = FindDsLock(buf, true)) {
+            r->p1 = *p1; r->n1 = n1 ? *n1 : 0;
+            r->p2 = p2 ? *p2 : nullptr; r->n2 = n2 ? *n2 : 0;
+        }
+    }
+    LeaveCriticalSection(&g_dsLockCs);
+    return hr;
+}
+
+static void HookDsLock(void* buf) {
+    if (g_origDsLock || !buf) return;
+    __try {
+        void** vt = *reinterpret_cast<void***>(buf);
+        DWORD oldProtect;
+        if (!VirtualProtect(vt + 11, 9 * 4, PAGE_READWRITE, &oldProtect)) return;
+        InitializeCriticalSection(&g_dsLockCs);
+        g_origDsUnlock = reinterpret_cast<DsUnlockFn>(vt[19]);
+        g_origDsLock = reinterpret_cast<DsLockFn>(vt[11]);
+        vt[19] = reinterpret_cast<void*>(&DsUnlockHook);
+        vt[11] = reinterpret_cast<void*>(&DsLockHook);
+        VirtualProtect(vt + 11, 9 * 4, oldProtect, &oldProtect);
+        Log("[dlc] audio: DirectSound buffer Lock/Unlock hooked (stale-lock recovery)");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// sub_C965C0 (streaming voice allocator) fetches its DirectSound buffer through sub_CB37C0 at
+// 0xC9677C; the first buffer returned carries dsound's shared vtable, which HookDsLock patches.
+typedef int (__fastcall* GetDsBufFn)(void* self, void* edx, int freq, int channels, int flags);
+static int __fastcall GetDsBufWrap(void* self, void* edx, int freq, int channels, int flags) {
+    int r = reinterpret_cast<GetDsBufFn>(0x00CB37C0)(self, edx, freq, channels, flags);
+    HookDsLock(reinterpret_cast<void*>(r));
+    return r;
+}
+
+static void InstallDsLockRecovery() {
+    const uintptr_t site = 0x00C9677C;
+    uint8_t* p = reinterpret_cast<uint8_t*>(site);
+    DWORD oldProtect;
+    if (p[0] != 0xE8 || !VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+        Log("[dlc] audio: stale-lock recovery NOT installed (unexpected code at %#x)", site);
+        return;
+    }
+    int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&GetDsBufWrap) - (site + 5));
+    memcpy(p + 1, &rel, 4);
+    VirtualProtect(p, 5, oldProtect, &oldProtect);
+}
+
+
 static bool PatchStreamedMount() {
     DWORD oldProtect;
 
@@ -281,6 +379,7 @@ static bool PatchStreamedMount() {
     }
 
 
+    InstallDsLockRecovery();
     Log("[dlc] streamed mount: Native Slots 3 & 4 streaming architecture fully INSTALLED");
     return true;
 }
