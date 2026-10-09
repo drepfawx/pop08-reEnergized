@@ -346,6 +346,7 @@ static void InstallPatches() {
     PatchNewGamePrep();
     g_loadSettleMs = static_cast<uint32_t>(CfgFloat("DLC_LOAD_SETTLE_MS", static_cast<float>(g_loadSettleMs)));
     if (!disabled("DLC_NO_LOAD_SETTLE")) PatchLoadGate();
+    if (!disabled("DLC_NO_DLC_CREDITS")) PatchDlcCredits();
     // the main-menu and Load Game entry hooks also carry the runtime world switch
     g_noWorldSwitch = disabled("DLC_NO_WORLD_SWITCH");
     g_noOptionsCarry = disabled("DLC_NO_OPTIONS_CARRY");

@@ -1176,6 +1176,7 @@ extern "C" void __fastcall DlcLocalizationAddonDeserialize(void* obj, void* /*ed
 //     count x sub_13C928(stream, 0x1B6D6BC8, elem, ti) 4-byte uids
 // Same uid-array kind as DLCBehaviorAddon's ActionBlock arrays: sub_517890 per seeded element.
 static int g_dcaCount = 0;
+void CreditsNoteAddon(void* obj);       // world_state.inc: the credits screen reads this addon's list
 
 extern "C" void __fastcall DlcCreditsAddonDeserialize(void* obj, void* /*edx*/, void* stream) {
     uint8_t* o = reinterpret_cast<uint8_t*>(obj);
@@ -1205,6 +1206,7 @@ extern "C" void __fastcall DlcCreditsAddonDeserialize(void* obj, void* /*edx*/, 
                      reinterpret_cast<ReadUidFn>(ADDR_SUB_517890)(stream, 0x1B6D6BC8u, dest, &ti));
         }
     }
+    if (ok) CreditsNoteAddon(obj);
     if (trace) Log("[dlc] DLCCreditsAddon: done, %u uid(s), %d bytes consumed, ok=%d",
                    n, static_cast<int>(reinterpret_cast<uint8_t*>(CursorOf(stream)) -
                                        reinterpret_cast<uint8_t*>(start)), ok ? 1 : 0);

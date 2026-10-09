@@ -284,6 +284,30 @@ extern "C" void __fastcall AbilityClipEnd(uint32_t self, uint32_t) {
     AbilityClipLog("END", self);
 }
 
+// sub_658200 reads the {base, override} pair at BhvPrinceData+424 (the credits AV at 0x658224 is its
+// override read). Replaced by an identical body that also (1) records BhvPrinceData = pair-424, so the
+// destroy guard works even when the handler probe has not run yet this session, and (2) drops an
+// override whose memory is already gone instead of faulting on it.
+extern "C" int __fastcall AbilityPairQuery(int* pair, int) {
+    const uint32_t d = reinterpret_cast<uint32_t>(pair) - 424;
+    if (static_cast<uint32_t>(g_princeAbilityData) != d &&
+        !IsBadReadPtr(reinterpret_cast<void*>(d), 4) && *reinterpret_cast<uint32_t*>(d) == VT_BHVPRINCEDATA)
+        InterlockedExchange(&g_princeAbilityData, static_cast<LONG>(d));
+    const int base = pair[0];
+    if (!base) return 4;
+    int over = pair[1];
+    if (over && IsBadReadPtr(reinterpret_cast<void*>(over), 16)) {
+        static int n = 0;
+        if (n++ < 20) Log("[ability] dropped a freed PrinceAbilitySet override %08x (pair %p)", over, pair);
+        pair[1] = 0;
+        over = 0;
+    }
+    if (!over) return (*reinterpret_cast<uint8_t*>(base + 12) & 1) ? *reinterpret_cast<int*>(base + 4) : 0;
+    if (!(*reinterpret_cast<uint8_t*>(base + 12) & 1) || !(*reinterpret_cast<uint8_t*>(over + 12) & 1)) return 0;
+    const int a = *reinterpret_cast<int*>(base + 4), b = *reinterpret_cast<int*>(over + 4);
+    return a > b ? b : a;
+}
+
 static void PatchAbilityClipGuard() {
     static const uint8_t kProbe[7] = { 0x8B,0x54,0x24,0x04, 0x8B,0x4A,0x18 };
     uint32_t* vt = reinterpret_cast<uint32_t*>(ADDR_ABILITYCLIP_VT);
@@ -304,7 +328,17 @@ static void PatchAbilityClipGuard() {
     vt[22] = reinterpret_cast<uint32_t>(&AbilityClipStart);
     vt[23] = reinterpret_cast<uint32_t>(&AbilityClipEnd);
     VirtualProtect(vt, 96, old, &old);
-    Log("[ability] AbilitySetClip guard installed (handler probe 00695C7D, vtable 00D4F3C8 slots 8/22/23)");
+    // sub_658200 -> AbilityPairQuery (jmp at the entry; the function is 0x39 bytes, self-contained)
+    static const uint8_t kPair[6] = { 0x8B,0x01, 0x85,0xC0, 0x75,0x06 };
+    uint8_t* q = reinterpret_cast<uint8_t*>(0x00658200);
+    if (memcmp(q, kPair, 6) == 0 && VirtualProtect(q, 5, PAGE_EXECUTE_READWRITE, &old)) {
+        const int32_t r2 = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&AbilityPairQuery) - (0x00658200 + 5));
+        q[0] = 0xE9; memcpy(q + 1, &r2, 4);
+        VirtualProtect(q, 5, old, &old);
+    } else {
+        Log("[ability] sub_658200 replacement NOT installed: unexpected bytes");
+    }
+    Log("[ability] AbilitySetClip guard installed (handler probe 00695C7D, vtable 00D4F3C8 slots 8/22/23, pair query 00658200)");
 }
 
 // CGST graph-state tree: the DLC nodes.

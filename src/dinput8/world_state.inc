@@ -209,6 +209,81 @@ static int      g_locAddonN    = 0;
 static uint32_t g_locHeld[4]   = {0};   // handles we hold (never released while merged)
 static DWORD    g_locNextTry   = 0;
 
+// ---- DLC credits ----------------------------------------------------------------------------------
+// X360 credits menu: activate (sub_82681020) sets a flag when the current world's DLCWorldComponent
+// has a DLCCreditsAddon, and the line feeder (sub_82671728) then reads the addon's credit list
+// (addon+8) instead of CreditManager's (dword_82E08AD8+8). PC's feeder sub_6E6630 only knows
+// CreditManager (dword_F381E4, list at +8: DArray of Credit references, count & 0x3FFF at +12), so
+// the DLC credits never showed. The addon's list has the same layout at the same offset, so the
+// load at 0x6E6657 (`mov ebp, [F381E4]`) is redirected to return the addon while the DLC world is
+// current, with every entry resolved (the feeder dereferences each Credit without checks).
+static const uintptr_t ADDR_CREDITS_LIST_LOAD = 0x006E6657;
+static const uintptr_t ADDR_CREDIT_MANAGER    = 0x00F381E4;
+static uint8_t* g_creditsAddon   = nullptr;
+static void*    g_creditsAddonVt = nullptr;
+
+void CreditsNoteAddon(void* obj) {
+    g_creditsAddon   = reinterpret_cast<uint8_t*>(obj);
+    g_creditsAddonVt = obj ? *reinterpret_cast<void**>(obj) : nullptr;
+    Log("[credits] captured DLCCreditsAddon obj=%p", obj);
+}
+
+static bool CreditsAddonUsable() {
+    uint8_t* o = g_creditsAddon;
+    if (!o || IsBadReadPtr(o, 16) || *reinterpret_cast<void**>(o) != g_creditsAddonVt) return false;
+    uint32_t** arr = *reinterpret_cast<uint32_t***>(o + 8);
+    uint32_t n = *reinterpret_cast<uint32_t*>(o + 12) & 0x3FFF;
+    if (!arr || !n || IsBadReadPtr(arr, n * 4)) return false;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t* ref = arr[i];
+        if (!ref || IsBadReadPtr(ref, 12) || !(ref[2] & 0x10000000) || !ref[0]) return false;
+    }
+    return true;
+}
+
+extern "C" uint32_t __cdecl ChooseCreditsList() {
+    uint32_t mgr = *reinterpret_cast<uint32_t*>(ADDR_CREDIT_MANAGER);
+    bool dlc = false;
+    __try {
+        dlc = CurrentWorldUid() == WORLD_UID_DLC && CreditsAddonUsable();
+    } __except (EXCEPTION_EXECUTE_HANDLER) { dlc = false; }
+    static int s_last = -1;
+    if (s_last != (dlc ? 1 : 0)) {
+        s_last = dlc ? 1 : 0;
+        Log("[credits] showing %s credits", dlc ? "DLC (DLCCreditsAddon)" : "base game");
+    }
+    return dlc ? reinterpret_cast<uint32_t>(g_creditsAddon) : mgr;
+}
+
+// replaces `mov ebp, dword_F381E4` (6 bytes); only ebp changes, the next instruction sets no flags
+// that the original relied on
+__declspec(naked) static void CreditsListLoadHook() {
+    __asm {
+        pushad
+        call ChooseCreditsList
+        mov  [esp + 8], eax         // pushad slot of ebp
+        popad
+        ret
+    }
+}
+
+static void PatchDlcCredits() {
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_CREDITS_LIST_LOAD);
+    static const uint8_t expect[6] = { 0x8B, 0x2D, 0xE4, 0x81, 0xF3, 0x00 };
+    if (memcmp(p, expect, 6) != 0) {
+        Log("[credits] unexpected code at %#x, DLC credits not installed", ADDR_CREDITS_LIST_LOAD);
+        return;
+    }
+    DWORD oldProtect;
+    if (!VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &oldProtect)) return;
+    int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&CreditsListLoadHook) - (ADDR_CREDITS_LIST_LOAD + 5));
+    p[0] = 0xE8;
+    memcpy(p + 1, &rel, 4);
+    p[5] = 0x90;
+    VirtualProtect(p, 6, oldProtect, &oldProtect);
+    Log("[credits] DLC credits list hook installed at %#x", ADDR_CREDITS_LIST_LOAD);
+}
+
 void LocNoteAddon(void* obj) {
     if (!obj || g_locAddonN >= 4) return;
     uint8_t* o = reinterpret_cast<uint8_t*>(obj);
