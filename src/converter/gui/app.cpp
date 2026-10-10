@@ -515,6 +515,10 @@ float App::draw_note(ImDrawList* dl, const std::string& text, float y, ImU32 col
     return draw_tooltip(dl, lines, y, col, 1.0f);
 }
 
+static constexpr float kRingFinishSeconds = 1.4f;
+static constexpr float kRingSettleSeconds = 0.9f;
+static constexpr float kRingHeadFadeSeconds = 0.8f;
+
 float App::draw_progress(ImDrawList* dl) {
     const int st = stage_;
     const State state = state_;
@@ -533,7 +537,16 @@ float App::draw_progress(ImDrawList* dl) {
     const float done = static_cast<float>(st > 0 ? st - 1 : 0) / kStages;
     float target = state == State::Done ? 1.0f : done + (1.0f / kStages) * 0.9f * (1.0f - std::exp(-s_inStage / 25.0f));
     if (state == State::Failed) target = s_shown;
-    s_shown += (target - s_shown) * std::min(1.0f, dt * 4.0f);
+    static float s_doneFrom = -1, s_doneT = 0;
+    if (state == State::Done) {
+        if (s_doneFrom < 0) { s_doneFrom = s_shown; s_doneT = 0; }
+        s_doneT = std::min(1.0f, s_doneT + dt / kRingFinishSeconds);
+        const float e = 1.0f - (1.0f - s_doneT) * (1.0f - s_doneT) * (1.0f - s_doneT);
+        s_shown = s_doneFrom + (1.0f - s_doneFrom) * e;
+    } else {
+        s_doneFrom = -1;
+        s_shown += (target - s_shown) * std::min(1.0f, dt * 4.0f);
+    }
     const float frac = std::clamp(s_shown, 0.0f, 1.0f);
     const float page = kPageScale * scale_;
 
@@ -554,29 +567,44 @@ float App::draw_progress(ImDrawList* dl) {
             dl->PathStroke(rgba(0.45f, 0.25f, 0.62f, 0.35f), 0, 1.2f * scale_);
         }
     }
-    if (state == State::Done || frac > 0.999f) {
-        const float b = 0.5f + 0.5f * std::sin(s_clock * 2.5f);
-        for (int k = 3; k >= 1; --k) dl->AddCircle(c, R, rgba(0.75f, 0.45f, 1.0f, 0.06f + 0.04f * b), segs, thick + k * 6.0f * scale_);
-        dl->AddCircle(c, R, rgba(0.62f, 0.36f, 0.90f, 1.0f), segs, thick);
-    } else if (frac > 0.002f) {
-        for (int k = 3; k >= 1; --k) {
+    // once the ring is full, fade the head out and let the glow breathe
+    static float s_settle = 0;
+    s_settle = frac > 0.999f ? std::min(1.0f, s_settle + dt / kRingSettleSeconds) : 0.0f;
+    const float k = s_settle * s_settle * (3.0f - 2.0f * s_settle);
+    if (frac > 0.002f) {
+        const float breathe = 0.5f + 0.5f * std::sin(s_clock * 2.5f);
+        for (int g = 3; g >= 1; --g) {
             dl->PathArcTo(c, R, a0, a1, segs);
-            dl->PathStroke(rgba(0.75f, 0.45f, 1.0f, 0.07f), 0, thick + k * 6.0f * scale_);
+            dl->PathStroke(rgba(0.75f, 0.45f, 1.0f, 0.07f + k * (0.04f * breathe - 0.01f)), 0, thick + g * 6.0f * scale_);
         }
+        const ImVec4 dark{0.40f, 0.16f, 0.60f, 1}, light{0.86f, 0.62f, 1.0f, 1};
         const int n = std::max(2, static_cast<int>(segs * frac));
         for (int i = 0; i < n; ++i) {
             const float t0 = static_cast<float>(i) / n, t1 = static_cast<float>(i + 1) / n;
             const float aa = a0 + (a1 - a0) * t0, ab = a0 + (a1 - a0) * t1 + 0.01f;
             dl->PathArcTo(c, R, aa, ab, 3);
-            const ImVec4 dark{0.40f, 0.16f, 0.60f, 1}, light{0.86f, 0.62f, 1.0f, 1};
-            const ImVec4 m{dark.x + (light.x - dark.x) * t1, dark.y + (light.y - dark.y) * t1, dark.z + (light.z - dark.z) * t1, 1};
+            // fixed around the ring: dark at the top (step 1), lightest at step 5, dark again at the end of step 8
+            const float u = frac * (t0 + t1) * 0.5f;
+            const float l = 0.5f - 0.5f * std::cos(u * 6.2831853f);
+            const ImVec4 m{dark.x + (light.x - dark.x) * l, dark.y + (light.y - dark.y) * l, dark.z + (light.z - dark.z) * l, 1};
             dl->PathStroke(ImGui::ColorConvertFloat4ToU32(m), 0, thick);
         }
-        const ImVec2 head{c.x + std::cos(a1) * R, c.y + std::sin(a1) * R};
-        const float pulse = 0.5f + 0.5f * std::sin(s_clock * 4.0f);
-        for (int k = 5; k >= 1; --k)
-            dl->AddCircleFilled(head, thick * (0.6f + k * 0.45f), rgba(0.80f, 0.50f, 1.0f, 0.05f + 0.03f * pulse));
-        dl->AddCircleFilled(head, thick * 0.55f, rgba(0.98f, 0.92f, 1.0f, 0.95f));
+        // round the tail so the arc starts in a soft cap instead of a square cut against the track
+        dl->AddCircleFilled({c.x + std::cos(a0) * R, c.y + std::sin(a0) * R}, thick * 0.5f,
+                            ImGui::ColorConvertFloat4ToU32(dark), 24);
+        // the head dims and shrinks while the ring closes and is gone before it is complete
+        static float s_doneClock = 0;
+        s_doneClock = state == State::Done ? s_doneClock + dt : 0.0f;
+        const float hf = std::clamp(s_doneClock / kRingHeadFadeSeconds, 0.0f, 1.0f);
+        const float headA = 1.0f - hf * hf * (3.0f - 2.0f * hf);
+        const float headR = 0.55f + 0.45f * headA;
+        if (headA > 0.01f) {
+            const ImVec2 head{c.x + std::cos(a1) * R, c.y + std::sin(a1) * R};
+            const float pulse = 0.5f + 0.5f * std::sin(s_clock * 4.0f);
+            for (int g = 5; g >= 1; --g)
+                dl->AddCircleFilled(head, thick * (0.6f + g * 0.45f) * headR, rgba(0.80f, 0.50f, 1.0f, (0.05f + 0.03f * pulse) * headA));
+            dl->AddCircleFilled(head, thick * 0.55f * headR, rgba(0.98f, 0.92f, 1.0f, 0.95f * headA));
+        }
     }
 
     for (int i = 0; i < kStages; ++i) {
