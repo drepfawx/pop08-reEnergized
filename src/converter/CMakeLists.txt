@@ -65,7 +65,7 @@ target_include_directories(pop2k8core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pop2k8core PUBLIC vorbis_static psapi)
 
 # end-user tool
-add_executable(pop2k8conv tools/main.cpp)
+add_executable(pop2k8conv tools/main.cpp tools/install.cpp)
 # developer tool: validation commands against the Python pipeline, codec tests
 add_executable(pop2k8dev tools/dev.cpp)
 foreach(t pop2k8conv pop2k8dev)
@@ -78,3 +78,6 @@ foreach(t pop2k8conv pop2k8dev)
     endif()
     target_link_libraries(${t} PRIVATE pop2k8core)
 endforeach()
+
+# end-user tool with a window
+add_subdirectory(gui)

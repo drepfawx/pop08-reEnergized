@@ -25,7 +25,9 @@ In March 2009, Ubisoft released the Epilogue for the PS3 and Xbox 360, picking u
 
 ### Step 1: Convert the DLC
 
-Run `pop2k8conv.exe` from a command prompt with your PS3 DLC folder and your PC game folder:
+Run `pop2k8conv-gui.exe`. Choose your PS3 DLC folder under **PS3 Epilogue Files** and your game folder under **Game Folder** (a Steam install is found automatically), then select **Convert & Install**. The conversion takes a few minutes.
+
+If you prefer the command line, run `pop2k8conv.exe` with your PS3 DLC folder and your PC game folder instead:
 
 ```cmd
 pop2k8conv.exe "C:\Path\To\PS3_DLC" "C:\Program Files (x86)\Steam\steamapps\common\Prince of Persia"
