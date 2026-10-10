@@ -77,7 +77,7 @@ void App::add_line(std::string line) {
 }
 
 void App::refresh_checks() {
-    const std::string key = saved_.ps3_dlc + "|" + saved_.game + "|" + (saved_.use_ps3_base ? saved_.ps3_base : "");
+    const std::string key = saved_.ps3_dlc + "|" + saved_.game + "|" + (saved_.use_ps3_base ? "1|" + saved_.ps3_base : "0|");
     if (key == checkedKey_) return;
     checkedKey_ = key;
     pop::sb::Inputs in;
@@ -301,8 +301,8 @@ void App::draw_menu(ImDrawList* dl, const std::vector<Entry>& list, float firstY
     };
     if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) step(+1);
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) step(-1);
-    bool activateSelected = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) ||
-                            ImGui::IsKeyPressed(ImGuiKey_Space);
+    bool activateSelected = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
+                            ImGui::IsKeyPressed(ImGuiKey_Space, false);
     if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         for (size_t i = 0; i < list.size(); ++i)
             if (list[i].item == Item::Back) { selected_ = static_cast<int>(i); activateSelected = true; }
@@ -326,7 +326,12 @@ void App::draw_menu(ImDrawList* dl, const std::vector<Entry>& list, float firstY
 
         draw_row_game(dl, e, sel, glow_[i], pos.y);
     }
-    if (activateSelected && list[selected_].enabled) activate(list[selected_].item);
+    if (activateSelected && list[selected_].enabled) {
+        activate(list[selected_].item);
+        io.ClearEventsQueue();
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+    }
 }
 
 static float note_width(ImFont* f, float size, const std::string& s) {
@@ -469,7 +474,8 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
     const float maxTextW = kTooltipWidth * scale_;
     std::vector<std::string> lines;
     if (!body.empty()) {
-        if (item == Item::Ps3Folder || item == Item::GameFolder || item == Item::BaseFolder) {
+        const bool isPath = body == saved_.ps3_dlc || body == saved_.game || body == saved_.ps3_base;
+        if (isPath) {
             lines.push_back(fit_path(font, bSize, body, maxTextW));
         } else {
             lines = wrap_note(font, bSize, body, maxTextW, 3);
@@ -663,8 +669,11 @@ void App::frame() {
 
     if (state == State::Idle) {
         draw_logo(dl);
-        draw_menu(dl, list, kMenuY);
-        draw_footer(dl, list[std::clamp(selected_, 0, static_cast<int>(list.size()) - 1)].item, 880.0f);
+        const int extra = std::max(0, static_cast<int>(list.size()) - 5);
+        const float firstY = kMenuY - extra * kItemStep * 0.5f;
+        draw_menu(dl, list, firstY);
+        draw_footer(dl, list[std::clamp(selected_, 0, static_cast<int>(list.size()) - 1)].item,
+                    firstY + kItemStep * list.size() + 20.0f);
     } else {
         draw_logo(dl);
         const float hintY = draw_progress(dl) + 14.0f;
