@@ -20,6 +20,7 @@ static ID3D11RenderTargetView* g_rtv = nullptr;
 static UINT g_resizeW = 0, g_resizeH = 0;
 static bool g_occluded = false;
 static gui::App* g_app = nullptr;
+static HCURSOR g_cursor = nullptr;
 
 static bool save_backbuffer_png(ID3D11Device* dev, ID3D11DeviceContext* ctx, IDXGISwapChain* swap, const wchar_t* path) {
     ID3D11Texture2D* back = nullptr;
@@ -132,6 +133,65 @@ static ID3D11ShaderResourceView* load_png_resource(int id, ImVec2& size) {
     return srv;
 }
 
+static HCURSOR load_cursor_resource(int id, int size, float hotX, float hotY) {
+    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));
+    if (!res) return nullptr;
+    HGLOBAL mem = LoadResource(nullptr, res);
+    const DWORD bytes = SizeofResource(nullptr, res);
+    if (!mem || !bytes) return nullptr;
+    IWICImagingFactory* wic = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    HCURSOR cur = nullptr;
+    void* bits = nullptr;
+    BITMAPV5HEADER bh{};
+    bh.bV5Size = sizeof(bh);
+    bh.bV5Width = size;
+    bh.bV5Height = -size;
+    bh.bV5Planes = 1;
+    bh.bV5BitCount = 32;
+    bh.bV5Compression = BI_BITFIELDS;
+    bh.bV5RedMask = 0x00FF0000;
+    bh.bV5GreenMask = 0x0000FF00;
+    bh.bV5BlueMask = 0x000000FF;
+    bh.bV5AlphaMask = 0xFF000000;
+    HDC dc = GetDC(nullptr);
+    HBITMAP color = CreateDIBSection(dc, reinterpret_cast<BITMAPINFO*>(&bh), DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, dc);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+    if (color && mask &&
+        SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+        SUCCEEDED(wic->CreateStream(&stream)) &&
+        SUCCEEDED(stream->InitializeFromMemory(static_cast<BYTE*>(LockResource(mem)), bytes)) &&
+        SUCCEEDED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnLoad, &dec)) &&
+        SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
+        SUCCEEDED(scaler->Initialize(frame, size, size, WICBitmapInterpolationModeHighQualityCubic)) &&
+        SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+        SUCCEEDED(conv->Initialize(scaler, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+                                   WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(conv->CopyPixels(nullptr, size * 4, size * size * 4, static_cast<BYTE*>(bits)))) {
+        ICONINFO ii{};
+        ii.fIcon = FALSE;
+        ii.xHotspot = static_cast<DWORD>(hotX * size);
+        ii.yHotspot = static_cast<DWORD>(hotY * size);
+        ii.hbmMask = mask;
+        ii.hbmColor = color;
+        cur = CreateIconIndirect(&ii);
+    }
+    if (conv) conv->Release();
+    if (scaler) scaler->Release();
+    if (frame) frame->Release();
+    if (dec) dec->Release();
+    if (stream) stream->Release();
+    if (wic) wic->Release();
+    if (color) DeleteObject(color);
+    if (mask) DeleteObject(mask);
+    return cur;
+}
+
 static ImFont* load_menu_font(ImGuiIO& io, float px) {
     HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10));
     if (!res) return nullptr;
@@ -200,6 +260,9 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_app && g_app->busy()) ExitProcess(1);
         DestroyWindow(hwnd);
         return 0;
+    case WM_SETCURSOR:
+        if (g_cursor && LOWORD(lp) == HTCLIENT) { SetCursor(g_cursor); return TRUE; }
+        break;
     case WM_SYSCOMMAND:
         if ((wp & 0xfff0) == SC_KEYMENU) return 0;
         break;
@@ -241,6 +304,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     ImGui::StyleColorsDark();
     gui::Look look;
     static const float kBakes[] = {12, 14, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 96};
@@ -260,11 +324,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ID3D11ShaderResourceView* logo = load_png_resource(102, logoSize);
     look.logo = reinterpret_cast<ImTextureID>(logo);
     look.logoSize = logoSize;
+    g_cursor = load_cursor_resource(105, static_cast<int>(32 * dpi), 0.38f, 0.11f);
+    if (g_cursor) SetCursor(g_cursor);
     look.backgroundSize = bgSize;
 
     auto cleanup_textures = [&]() {
         if (backdrop) backdrop->Release();
         if (logo) logo->Release();
+        if (g_cursor) { DestroyCursor(g_cursor); g_cursor = nullptr; }
     };
 
     gui::App app(hwnd, look);

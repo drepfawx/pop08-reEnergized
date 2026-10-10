@@ -13,7 +13,6 @@ namespace fs = std::filesystem;
 
 namespace gui {
 
-static constexpr float kItemSize = 32.0f;
 static constexpr float kTooltipSize = 26.0f;
 static constexpr float kTooltipWidth = 460.0f;
 static constexpr float kPageScale = 1080.0f / 720.0f;
@@ -285,7 +284,6 @@ void App::draw_row_game(ImDrawList* dl, const Entry& e, bool sel, float tsel, fl
 
 void App::draw_menu(ImDrawList* dl, const std::vector<Entry>& list, float firstY) {
     ImGuiIO& io = ImGui::GetIO();
-    const float size = kItemSize * scale_;
     if (glow_.size() != list.size()) glow_.assign(list.size(), -1.0f);
     selected_ = std::clamp(selected_, 0, static_cast<int>(list.size()) - 1);
     if (!forceSelect_) {
@@ -313,7 +311,8 @@ void App::draw_menu(ImDrawList* dl, const std::vector<Entry>& list, float firstY
         const Entry& e = list[i];
         const float w = row_width(e.label, kPageScale * scale_, 0);
         const ImVec2 pos = {to_screen(kCenterX, 0).x - w * 0.5f, to_screen(0, firstY + kItemStep * i).y};
-        const ImVec2 hitMin = {pos.x - 24 * scale_, pos.y}, hitMax = {pos.x + w + 24 * scale_, pos.y + size * 1.05f};
+        const float rowMid = pos.y + row_cap(kPageScale * scale_) * 0.5f, half = kItemStep * scale_ * 0.5f;
+        const ImVec2 hitMin = {pos.x - 40 * scale_, rowMid - half}, hitMax = {pos.x + w + 40 * scale_, rowMid + half};
         if (e.enabled && ImGui::IsMouseHoveringRect(hitMin, hitMax, false)) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (mouseMoved) selected_ = static_cast<int>(i);

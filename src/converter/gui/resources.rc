@@ -1,3 +1,4 @@
 101 RCDATA "fonts/Cinzel.ttf"
 102 RCDATA "../../../docs/logo.png"
 103 RCDATA "sprites/background.jpg"
+105 RCDATA "sprites/cursor.png"
