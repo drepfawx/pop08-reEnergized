@@ -1030,6 +1030,10 @@ static void EpilogueApplyLabel(bool atBuild) {
                 g_epilogueLocReady = true; cloneText = text;
             }
             *slot = g_epilogueLoc;
+            // like the game's own setters (sub_C3BC10, sub_C449E0): mark the cached text layout stale, or a
+            // row already laid out as "Extras" (late bind, localization not loaded at build) keeps it
+            uint16_t* layout = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(elem) + 0x48);
+            layout[0] = layout[1] = layout[2] = 0xFFFF;
             ++replaced;
         }
         if (atBuild || replaced)
