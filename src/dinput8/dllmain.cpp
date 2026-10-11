@@ -234,6 +234,10 @@ static void InstallPatches() {
     else Log("[struggle] DLC_NO_STRUGGLE_NO_ELIKA set: StruggleWithoutElika not ported this run");
     if (!disabled("DLC_NO_ELIKA_NO_WEAK")) PatchElikaNoWeak();
     else Log("[weak] DLC_NO_ELIKA_NO_WEAK set: ElikaDoesNotActivateWeakState not ported this run");
+    if (!disabled("DLC_NO_INVULNERABLE")) PatchInvulnerableEnemy();
+    else Log("[invul] DLC_NO_INVULNERABLE set: InvulnerableEnemy not ported this run");
+    if (!disabled("DLC_NO_CLASH_HIT_IGNORE")) PatchClashHitIgnore();
+    else Log("[clash] DLC_NO_CLASH_HIT_IGNORE set: DuelDamageType_Clash hits take PC's default branch");
     if (!disabled("DLC_NO_PAIRHIT_FIX")) PatchPairHitStaleSwitch();
     else Log("[weak] DLC_NO_PAIRHIT_FIX set: stale pair-hit state-switch mark not cleared");
     if (!disabled("DLC_NO_ABILITYCLIP_GUARD")) PatchAbilityClipGuard();

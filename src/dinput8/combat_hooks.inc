@@ -271,6 +271,129 @@ static void PatchElikaNoWeak() {
     Log("[weak] ElikaDoesNotActivateWeakState installed at 008030D6 (sub_802EB0's DuelEvent 52)");
 }
 
+// InvulnerableEnemy (X360 FM +2984): the fight's enemy takes no damage from the ordinary sources.
+// X360 adds `&& !FM[2984]` to four of the record's damage calls (sub_8270B5F8 <-> PC sub_7F8CC0,
+// __thiscall(record, amount, type), retn 8); its other callers are unchanged:
+//     event 43, the pair attack's banked damage   if (!list(1) && !FM[2984]) dmg(rec+1376, 3)   PC 0x8294A1
+//     slot 34 hit type 1                          if (!list(3) && !FM[2984]) dmg(amount, 3)     PC 0x7FF436
+//     slot 34 hit type 16                         if (!FM[2984]) dmg(amount, 3)                 PC 0x7FF3AD
+//     damage over time (sub_82712E90 <-> sub_7FF080)  if (!list(5) && !FM[2984]) { dmg(.., 2); bookkeeping }
+//     ungated: hit type 11 (percentage), events 27 and 47
+// list(n) is the pack's immunity list, sub_7DF010(pack, n). Where PC already branches on it, the call is
+// redirected to InvulListStub, which answers "listed" while the flag is set, so the whole guarded block
+// is skipped exactly as on X360. Hit type 16 has no list test; its damage call goes to InvulDamageStub.
+// Set by all three DLC_11 Mourning King fights.
+static uintptr_t g_sub7DF010 = 0x007DF010, g_sub7F8CC0 = 0x007F8CC0;
+
+__declspec(naked) void InvulListStub() {
+    __asm {
+        cmp  byte ptr [g_fmDlcBytes + 6], 0      // FM[2984] InvulnerableEnemy
+        jnz  invulnerable
+        jmp  [g_sub7DF010]                       // thiscall(pack, n), retn 4
+    invulnerable:
+        mov  al, 1
+        ret  4
+    }
+}
+
+__declspec(naked) void InvulDamageStub() {
+    __asm {
+        cmp  byte ptr [g_fmDlcBytes + 6], 0
+        jnz  invulnerable
+        jmp  [g_sub7F8CC0]                       // thiscall(rec, amount, type), retn 8
+    invulnerable:
+        xor  eax, eax
+        ret  8
+    }
+}
+
+static bool RedirectCall(uintptr_t at, uintptr_t expect, void* stub) {
+    uint8_t* p = reinterpret_cast<uint8_t*>(at);
+    if (p[0] != 0xE8 || at + 5 + *reinterpret_cast<int32_t*>(p + 1) != expect) {
+        Log("[invul] %08x is not a call to %08x -- not patching", static_cast<unsigned>(at), static_cast<unsigned>(expect));
+        return false;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return false;
+    *reinterpret_cast<int32_t*>(p + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(stub) - (at + 5));
+    VirtualProtect(p, 5, old, &old);
+    return true;
+}
+
+static void PatchInvulnerableEnemy() {
+    struct Site { uintptr_t at, expect; void* stub; };
+    const Site sites[] = {
+        { 0x0082948D, 0x007DF010, &InvulListStub },     // event 43
+        { 0x007FF425, 0x007DF010, &InvulListStub },     // hit type 1
+        { 0x007FF0FF, 0x007DF010, &InvulListStub },     // damage over time
+        { 0x007FF3AD, 0x007F8CC0, &InvulDamageStub },   // hit type 16
+    };
+    for (const Site& s : sites) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(s.at);
+        if (p[0] != 0xE8 || s.at + 5 + *reinterpret_cast<const int32_t*>(p + 1) != s.expect) {
+            Log("[invul] InvulnerableEnemy NOT installed: %08x is not a call to %08x",
+                static_cast<unsigned>(s.at), static_cast<unsigned>(s.expect));
+            return;
+        }
+    }
+    int ok = 0;
+    for (const Site& s : sites) ok += RedirectCall(s.at, s.expect, s.stub) ? 1 : 0;
+    Log("[invul] InvulnerableEnemy %s (%d/4 sites: event 43 0082948D, hit type 1 007FF425, "
+        "damage over time 007FF0FF, hit type 16 007FF3AD)", ok == 4 ? "installed" : "PARTIALLY installed", ok);
+}
+
+// DuelDamageType_Clash (17), a DLC enum value PC's DuelDamageType (0..16, table 0xE820C0) lacks.
+// The record's hit handler, X360 sub_82713308 <-> PC sub_7FF340 (slot 34), lists it with None,
+// GooStruggle and Goo as a plain return; PC's switch (cmp 10h / ja) sends it to the default branch,
+// which banks the amount in rec+1376 for event 43, sets the hit flag and timers and restarts the
+// state timer. The clash's own outcome (WonClash / the loser's stun) is all console does with it.
+static const uintptr_t ADDR_HIT_SWITCH = 0x007FF35E;   // cmp eax,10h / push ebp / ja 007FF550
+static uintptr_t g_hsDispatch = 0x007FF368, g_hsDefault = 0x007FF550, g_hsReturn = 0x007FF3B2;
+
+extern "C" void __cdecl ClashHitNote(uint32_t rec) {
+    static int n = 0;
+    if (n++ < 20)
+        Log("[clash] DuelDamageType_Clash hit on record %08x ignored (X360 sub_82713308 case 17)", rec);
+}
+
+__declspec(naked) void HitSwitchStub() {
+    __asm {
+        cmp  eax, 11h                            // DuelDamageType_Clash
+        jz   clash
+        cmp  eax, 10h                            // displaced
+        push ebp
+        ja   dflt
+        jmp  [g_hsDispatch]
+    dflt:
+        jmp  [g_hsDefault]
+    clash:
+        pushad
+        push esi                                 // the record
+        call ClashHitNote
+        add  esp, 4
+        popad
+        push ebp                                 // the return path pops it
+        jmp  [g_hsReturn]
+    }
+}
+
+static void PatchClashHitIgnore() {
+    static const uint8_t kHead[10] = { 0x83,0xF8,0x10, 0x55, 0x0F,0x87,0xE8,0x01,0x00,0x00 };
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_HIT_SWITCH);
+    if (memcmp(p, kHead, 10) != 0) {
+        Log("[clash] DuelDamageType_Clash NOT installed: unexpected bytes at 007FF35E");
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, 10, PAGE_EXECUTE_READWRITE, &old)) return;
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&HitSwitchStub) - (ADDR_HIT_SWITCH + 5));
+    p[0] = 0xE9;
+    memcpy(p + 1, &rel, 4);
+    for (int i = 5; i < 10; ++i) p[i] = 0x90;
+    VirtualProtect(p, 10, old, &old);
+    Log("[clash] DuelDamageType_Clash (17) ignored by the hit handler, installed at 007FF35E (sub_7FF340)");
+}
+
 // Stale state-switch request on the pair-hit state (deviation from X360, which runs the same code).
 // The duel HSM's transitions are taken on request ids: sub_8484C0 evaluates every transition with the
 // id in the active chain and leaves +0x14 = 1 on the first whose guard answers anything but 1;
