@@ -267,3 +267,178 @@ static void PatchClipListProbe() {
     VirtualProtect(p, 7, old, &old);
     Log("[list] probe: sub_885D10 clip-list probe installed at %08x", ADDR_CLIPLIST);
 }
+
+// ---- DLC_DUEL_PROBE: read-only log of the Mourning King's duel events --------------------------
+// sub_8290A0 is the duellist record's event handler (X360 sub_82742D28): __thiscall(record, event),
+// event +0x14 type, +0x18 float, +0x1C subtype; record +20 = entity. Each event the MK record
+// receives is logged with a few record fields; nothing is written.
+static uint8_t* g_mkRecord = nullptr;
+static const uintptr_t ADDR_DUEL_EVENT = 0x008290A0;
+static uintptr_t g_resumeDuelEvent = 0x008290A6;
+
+extern "C" void __cdecl DuelEventProbe(uint8_t* rec, uint8_t* ev) {
+    __try {
+        if (!rec || !ev || IsBadReadPtr(rec, 2048) || IsBadReadPtr(ev, 0x20)) return;
+        void* entity = *reinterpret_cast<void**>(rec + 20);
+        static void* s_mkEntity = nullptr;
+        static void* s_otherEntity[8] = {};
+        if (entity != s_mkEntity) {
+            for (void* o : s_otherEntity) if (o == entity) return;
+            if (WeakStateEntityPackUid(entity) != UID_MK_DUELPACK) {
+                static int n = 0;
+                s_otherEntity[n++ & 7] = entity;
+                return;
+            }
+            s_mkEntity = entity;
+            Log("[mkprobe] Mourning King record %p entity %p", rec, entity);
+        }
+        if (g_mkRecord != rec) {
+            g_mkRecord = rec;
+        }
+        const uint8_t* action = *reinterpret_cast<uint8_t**>(rec + 60);
+        const int actionType = action && !IsBadReadPtr(action, 12) ? *reinterpret_cast<const int*>(action + 8) : -1;
+        // current/max health: the heal check's own accessor (PC sub_7D35D0): fightMgr->sub_7CCC80(entity, 1)
+        // +596 -> vt[2] current, vt[4] max (getters only)
+        int hp = -1, hpMax = -1;
+        __try {
+            typedef uint8_t* (__thiscall* FindDuellistFn)(void* fm, void* ent, int which);
+            void* fm = *reinterpret_cast<void**>(0x00F38130);
+            uint8_t* d = fm ? reinterpret_cast<FindDuellistFn>(0x007CCC80)(fm, entity, 1) : nullptr;
+            uint8_t* h = d && !IsBadReadPtr(d + 596, 4) ? *reinterpret_cast<uint8_t**>(d + 596) : nullptr;
+            if (h && !IsBadReadPtr(h, 4)) {
+                void** vt = *reinterpret_cast<void***>(h);
+                hp = reinterpret_cast<int (__thiscall*)(void*)>(vt[2])(h);
+                hpMax = reinterpret_cast<int (__thiscall*)(void*)>(vt[4])(h);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        // the reaction the hit-reaction roll picked (PC sub_7EF7E0 writes fightMgr+2048, X360 +2864):
+        // 0..3, 2 = switch state (e.g. raise the tentacle aura)
+        int reaction = -1;
+        __try { const uint8_t* fm = *reinterpret_cast<uint8_t**>(0x00F38130); if (fm) reaction = *reinterpret_cast<const int*>(fm + 2048); }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+        Log("[mkprobe]   health %d / %d | reaction roll %d", hp, hpMax, reaction);
+        // +1580 state, +1584 queued state, +1596 its duration, +1595 queued-lock, +1632.. state timer
+        // (start/end ticks), +1884 DamageMultiplier, +1892..1894 abilities/complex/modifier allowed
+        const uint32_t* tm = reinterpret_cast<const uint32_t*>(rec + 1632);
+        Log("[mkprobe] t=%lu event %d sub %d f=%.3f | state %d queued %d (%.2fs lock %u) timer %u..%u | "
+            "action %p type %d step %d | dmg %.1f allow abil %u cx %u mod %u | 1368=%u 1504=%u 1512=%u",
+            GetTickCount(), *reinterpret_cast<int*>(ev + 0x14), *reinterpret_cast<int*>(ev + 0x1C),
+            *reinterpret_cast<float*>(ev + 0x18), *reinterpret_cast<int*>(rec + 1580),
+            *reinterpret_cast<int*>(rec + 1584), *reinterpret_cast<float*>(rec + 1596), rec[1595], tm[0], tm[2],
+            action, actionType, *reinterpret_cast<int*>(rec + 944), *reinterpret_cast<float*>(rec + 1884),
+            rec[1892], rec[1893], rec[1894], rec[1368], rec[1504], rec[1512]);
+
+        // what holds the aura: the AI object (+948) and the current action object (+1528) with their
+        // vtables and first fields, then every record dword that changed since the previous event
+        uint8_t* ai  = *reinterpret_cast<uint8_t**>(rec + 948);
+        uint8_t* act = *reinterpret_cast<uint8_t**>(rec + 1528);
+        auto head = [](const uint8_t* o) -> const uint32_t* {
+            static const uint32_t zero[8] = {};
+            return o && !IsBadReadPtr(o, 32) ? reinterpret_cast<const uint32_t*>(o) : zero;
+        };
+        const uint32_t* a = head(ai); const uint32_t* c = head(act);
+        Log("[mkprobe]   ai %p: %08X %08X %08X %08X %08X %08X %08X %08X", ai, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+        Log("[mkprobe]   act %p: %08X %08X %08X %08X %08X %08X %08X %08X", act, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+        static uint32_t s_prev[2048 / 4];
+        static uint8_t* s_prevRec = nullptr;
+        const uint32_t* cur = reinterpret_cast<const uint32_t*>(rec);
+        if (s_prevRec == rec) {
+            char line[512]; int k = 0, n = 0;
+            for (int w = 0; w < 2048 / 4; ++w) {
+                if (cur[w] == s_prev[w]) continue;
+                k += sprintf_s(line + k, sizeof(line) - k, " +%u:%X->%X", w * 4, s_prev[w], cur[w]);
+                if (++n % 6 == 0 || k > 400) { Log("[mkprobe]   diff%s", line); k = 0; line[0] = 0; }
+            }
+            if (k) Log("[mkprobe]   diff%s", line);
+        }
+        memcpy(s_prev, rec, sizeof(s_prev));
+        s_prevRec = rec;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) void DuelEventProbeHook() {
+    __asm {
+        pushad
+        pushfd
+        mov  eax, [esp + 36 + 4]    // the event, past pushfd(4) + pushad(32) + return address
+        push eax
+        push ecx                    // the record
+        call DuelEventProbe
+        add  esp, 8
+        popfd
+        popad
+        push ebp                    // displaced
+        mov  ebp, esp               // displaced
+        and  esp, 0FFFFFFF0h        // displaced
+        jmp  [g_resumeDuelEvent]
+    }
+}
+
+static void PatchDuelEventProbe() {
+    static const uint8_t want[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0 };
+    if (memcmp(reinterpret_cast<void*>(ADDR_DUEL_EVENT), want, 6) != 0) {
+        Log("[mkprobe] unexpected bytes at %08x -- not patching", ADDR_DUEL_EVENT);
+        return;
+    }
+    PatchJmp(ADDR_DUEL_EVENT, &DuelEventProbeHook, 6, "[mkprobe] sub_8290A0 duel event probe (read-only)");
+}
+
+// ---- DLC_DUEL_PROBE: queued-state start checks (sub_7EF4D0, __thiscall(record, state) -> bool) ----
+// The AI's transition conditions ask "may queued state N start now?" (answer: queued == N and, if
+// the lock byte +1595 is set, yes at once). Logged at entry for the Mourning King record only, when
+// the question or the record's state changes; read-only.
+static const uintptr_t ADDR_QUEUED_CHECK = 0x007EF4D0;
+static uintptr_t g_resumeQueuedCheck = 0x007EF4D5;
+
+extern "C" void __cdecl QueuedCheckProbe(uint8_t* rec, int state) {
+    if (!rec || rec != g_mkRecord) return;
+    static int s_lastState = -1, s_lastCur = -1, s_lastQ = -1;
+    __try {
+        const int cur = *reinterpret_cast<int*>(rec + 1580), q = *reinterpret_cast<int*>(rec + 1584);
+        if (state == s_lastState && cur == s_lastCur && q == s_lastQ) return;
+        s_lastState = state; s_lastCur = cur; s_lastQ = q;
+        Log("[mkprobe] t=%lu can-start(%d)? | state %d queued %d lock %u", GetTickCount(), state, cur, q, rec[1595]);
+        if (q == 6 || cur == 6) {   // the heal is queued or running: everything its start condition reads
+            const uint8_t* gdd = *reinterpret_cast<uint8_t**>(rec + 24);
+            const uint32_t fm = *reinterpret_cast<uint32_t*>(0x00F38130);
+            const float pairSq = fm && !IsBadReadPtr(reinterpret_cast<void*>(fm + 1900), 4) ? *reinterpret_cast<float*>(fm + 1900) : -1.0f;
+            const uint32_t* t1 = reinterpret_cast<const uint32_t*>(rec + 1696);
+            const uint32_t* t2 = reinterpret_cast<const uint32_t*>(rec + 1792);
+            if (gdd && !IsBadReadPtr(gdd, 136))
+                Log("[mkprobe]   heal gate: GoDuelData %p uid %08X | +116 %.3f +120 %.3f +124 %.3f (min dist) +128 %.3f | "
+                    "pair dist %.2f | +1380 %08X | healCD %u..%u abilCD %u..%u now %u",
+                    gdd, *reinterpret_cast<const uint32_t*>(gdd + 4), *reinterpret_cast<const float*>(gdd + 116),
+                    *reinterpret_cast<const float*>(gdd + 120), *reinterpret_cast<const float*>(gdd + 124),
+                    *reinterpret_cast<const float*>(gdd + 128), pairSq >= 0 ? sqrtf(pairSq) : -1.0f,
+                    *reinterpret_cast<const uint32_t*>(rec + 1380), t1[0], t1[2], t2[0], t2[2],
+                    *reinterpret_cast<const uint32_t*>(0x00F33318));
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) void QueuedCheckProbeHook() {
+    __asm {
+        pushad
+        pushfd
+        push dword ptr [esp + 36 + 4]   // the state argument, past pushfd + pushad + return address
+        push ecx                        // the record
+        call QueuedCheckProbe
+        add  esp, 8
+        popfd
+        popad
+        push ebx                        // displaced
+        push ebp                        // displaced
+        push esi                        // displaced
+        mov  esi, ecx                   // displaced
+        jmp  [g_resumeQueuedCheck]
+    }
+}
+
+static void PatchQueuedCheckProbe() {
+    static const uint8_t want[5] = { 0x53, 0x55, 0x56, 0x8B, 0xF1 };
+    if (memcmp(reinterpret_cast<void*>(ADDR_QUEUED_CHECK), want, 5) != 0) {
+        Log("[mkprobe] unexpected bytes at %08x -- queued-check probe not installed", ADDR_QUEUED_CHECK);
+        return;
+    }
+    PatchJmp(ADDR_QUEUED_CHECK, &QueuedCheckProbeHook, 5, "[mkprobe] sub_7EF4D0 queued-state check probe (read-only)");
+}

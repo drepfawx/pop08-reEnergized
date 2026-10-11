@@ -341,6 +341,13 @@ static const GpsField kGpsFields[] = {
     { 44, 0x50, "+0x50 Elika down-wait" },
     { 48, 0x88, "+0x88 (sub_7DBC00)" },
 };
+// The per-difficulty GlobalDifficultySettings table (5 x 36 bytes) goes the same way: X360 sub_8263AAB8
+//     ov = mgr+916;  ov ? ov + 56 + 36*difficulty : mgr + 588 + 36*difficulty
+// PC sub_6C06F0 has only the mgr+588 branch. Its readers include the duel's attack-reaction roll
+// (PC sub_7EF7E0 = X360 sub_826FE568: block / take the hit / switch state, e.g. raise the tentacle
+// aura), so without this an Epilogue enemy reacted with the base game's odds.
+static const uint32_t GPS_DIFF_ADDON = 56, GPS_DIFF_MGR = 588, GPS_DIFF_SIZE = 5 * 36;
+static uint8_t  g_gpsSavedDiff[GPS_DIFF_SIZE];
 static bool     g_noSettingsAddon = false;
 static void*    g_gpsOwner = nullptr;                 // the addon currently applied
 static uint32_t g_gpsMgr = 0;
@@ -362,6 +369,18 @@ extern "C" void __fastcall GameplaySettingsAddonApply(uint8_t* self, void*, void
             Log("    %-34s %08x (%g) -> %08x (%g)", kGpsFields[i].what, g_gpsSaved[i], fo, v, fn);
             *m = v;
         }
+        if (!IsBadWritePtr(reinterpret_cast<void*>(mgr + GPS_DIFF_MGR), GPS_DIFF_SIZE) &&
+            !IsBadReadPtr(self + GPS_DIFF_ADDON, GPS_DIFF_SIZE)) {
+            if (fresh) memcpy(g_gpsSavedDiff, reinterpret_cast<void*>(mgr + GPS_DIFF_MGR), GPS_DIFF_SIZE);
+            memcpy(reinterpret_cast<void*>(mgr + GPS_DIFF_MGR), self + GPS_DIFF_ADDON, GPS_DIFF_SIZE);
+            for (int d = 0; d < 5; ++d) {
+                const uint32_t* a = reinterpret_cast<const uint32_t*>(self + GPS_DIFF_ADDON + 36 * d);
+                const uint32_t* b = reinterpret_cast<const uint32_t*>(g_gpsSavedDiff + 36 * d);
+                Log("    difficulty %d settings (+%u): %u %u %u %u %u %u %u %u %u  (base %u %u %u %u %u %u %u %u %u)",
+                    d, GPS_DIFF_MGR + 36 * d, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8],
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8]);
+            }
+        }
         g_gpsOwner = self; g_gpsMgr = mgr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("    DLCGameplaySettingsAddon apply FAULTED (code %08X)", GetExceptionCode());
@@ -374,8 +393,12 @@ extern "C" void __fastcall GameplaySettingsAddonUnapply(uint8_t* self, void*, vo
     const uint32_t mgr = *reinterpret_cast<uint32_t*>(ADDR_GAMEPLAY_SETTINGS_PTR);
     __try {
         if (mgr && mgr == g_gpsMgr && !IsBadWritePtr(reinterpret_cast<void*>(mgr), 0x98))
+        {
             for (size_t i = 0; i < sizeof(kGpsFields) / sizeof(kGpsFields[0]); ++i)
                 *reinterpret_cast<uint32_t*>(mgr + kGpsFields[i].mgrOff) = g_gpsSaved[i];
+            if (!IsBadWritePtr(reinterpret_cast<void*>(mgr + GPS_DIFF_MGR), GPS_DIFF_SIZE))
+                memcpy(reinterpret_cast<void*>(mgr + GPS_DIFF_MGR), g_gpsSavedDiff, GPS_DIFF_SIZE);
+        }
         else
             Log("    manager changed (%08x -> %08x) -- nothing to restore", g_gpsMgr, mgr);
     } __except (EXCEPTION_EXECUTE_HANDLER) {

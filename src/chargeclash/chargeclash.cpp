@@ -193,8 +193,8 @@ static void Log(const char* fmt, ...) {
 //          PC sub_82CD30) sends event 72 reason 0 to the joining enemy when StartWithClash (FM+2981)
 //          is set, and clears it. p = 1.0, so the fight opens armed: the enemy charges as soon as he is
 //          out of MinDist with a clear path, the approach timer being reset too. Here the join notes
-//          the entity and both are applied on that enemy's first approach-link call (see SwcDeliver). Reasons 3 and 6 come from sub_8273F5B0 and
-//          sub_8270A648, neither of which PC has.
+//          the entity and both are applied on that enemy's first approach-link call (see SwcDeliver). Reason 6 comes from the block, sub_8270A648 (ported onto PC's
+//          twin sub_7D33A0, see InstallBlockReason6); reason 3 from sub_8273F5B0, which PC does not have.
 //        * The clock. Console's timer runs on qword_82E33D18 with a freeze field for pauses; this one
 //          runs on PC's game clock qword_F33320 (30000/s, and it stops while paused), which gives the
 //          same behaviour without a registered timer.
@@ -3177,6 +3177,60 @@ static void AiChargeEvent72(uint32_t goal, AiChargeState* st, uint32_t reason) {
     st->rolls = 0;
 }
 
+// Event 72 reason 6: the block. X360 sub_8270A648 (PC twin sub_7D33A0, "should the enemy block?") ends
+//     if (FM+2864 == 1 || FM.pairDist^2 < GoDuelData+32 ^2) {
+//         if (sub_826CE620(...)) { if (goal+20) send event 72, reason 6;  return 1; }
+//     }
+// PC's twin has the same branch without the event: `call sub_7CD3D0; test al,al; jnz 0x7D33C7` at
+// 0x7D343E. The stub makes that call and, on a block with a live entity, rolls the charge with reason
+// 6 (p = row Val8) before returning 1 exactly where PC does.
+static const uintptr_t ADDR_BLOCK_CLOSE   = 0x007D343E;   // call sub_7CD3D0 (9 bytes with test/jnz)
+static const uintptr_t ADDR_SUB_7CD3D0    = 0x007CD3D0;
+static uintptr_t g_blockReturn1 = 0x007D33C7;             // mov al,1; pop esi; retn
+static uintptr_t g_blockNo      = 0x007D3447;             // the original fall-through
+static uintptr_t g_sub7CD3D0    = ADDR_SUB_7CD3D0;
+
+extern "C" void __stdcall AiBlockReason6(uint32_t goal) {
+    __try {
+        uint32_t ent = 0;
+        if (!goal || !RdU32(goal + 20, &ent) || !ent) return;   // console: if (*(a1 + 20)) send
+        AiChargeEvent72(goal, AiState(goal, true), 6);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) void BlockCloseStub() {
+    __asm {
+        call [g_sub7CD3D0]          // displaced: thiscall(fightMgr in ecx, entity pushed), retn 4
+        test al, al
+        jz   no
+        pushad
+        push esi                    // the goal (sub_7D33A0's this)
+        call AiBlockReason6
+        popad
+        jmp  [g_blockReturn1]
+    no:
+        jmp  [g_blockNo]
+    }
+}
+
+static void InstallBlockReason6() {
+    static const uint8_t want[9] = { 0xE8, 0x8D, 0x9F, 0xFF, 0xFF, 0x84, 0xC0, 0x75, 0x80 };
+    uint8_t* a = reinterpret_cast<uint8_t*>(ADDR_BLOCK_CLOSE);
+    if (memcmp(a, want, 9) != 0) {
+        Log("[cc] [D7] sub_7D33A0 bytes not as expected -- event 72 reason 6 (block) not installed");
+        return;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(a, 9, PAGE_EXECUTE_READWRITE, &old)) return;
+    a[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(a + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&BlockCloseStub) - (ADDR_BLOCK_CLOSE + 5));
+    a[5] = a[6] = a[7] = a[8] = 0x90;
+    VirtualProtect(a, 9, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D7] event 72 reason 6 (the block, X360 sub_8270A648) installed at 0x7D343E");
+}
+
 // X360 sub_82746980's StartWithClash tail, at the front of its PC twin sub_82CD30 (the join).
 static const uintptr_t ADDR_FM_JOIN = 0x0082CD30;
 static uintptr_t g_joinResume = ADDR_FM_JOIN + 10;
@@ -3753,7 +3807,7 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     g_enemyCharge = !(host->CfgHas && host->CfgHas("cc_no_enemy_charge"));
     g_noInstantEnemyClash = host->CfgHas && host->CfgHas("cc_no_instant_enemy_clash");
     if (g_noInstantEnemyClash) Log("[cc] [D11] cc_no_instant_enemy_clash: enemy charges start outside TriggerClashDistance");
-    if (g_enemyCharge) InstallAiChargeHooks();
+    if (g_enemyCharge) { InstallAiChargeHooks(); InstallBlockReason6(); }
     else Log("[cc] [D7] enemy charge off (cfg cc_no_enemy_charge set)");
     return true;
 }

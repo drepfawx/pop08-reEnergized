@@ -228,9 +228,14 @@ static void InstallPatches() {
     if (!disabled("DLC_LEAK_PROBE")) PatchStackLeakProbes();
     if (!disabled("DLC_NO_WEAKSTATE_ADDON")) PatchDuelWeakStateAddon();
     else Log("[weak] DLC_NO_WEAKSTATE_ADDON set: DLC enemies keep the base-game weak states (PC default)");
+    if (g_logEnabled && disabled("DLC_DUEL_PROBE")) { PatchDuelEventProbe(); PatchQueuedCheckProbe(); }   // diagnostic: MK duel events
     PatchFmResetHook();
     if (!disabled("DLC_NO_STRUGGLE_NO_ELIKA")) PatchStruggleNoElika();
     else Log("[struggle] DLC_NO_STRUGGLE_NO_ELIKA set: StruggleWithoutElika not ported this run");
+    if (!disabled("DLC_NO_ELIKA_NO_WEAK")) PatchElikaNoWeak();
+    else Log("[weak] DLC_NO_ELIKA_NO_WEAK set: ElikaDoesNotActivateWeakState not ported this run");
+    if (!disabled("DLC_NO_PAIRHIT_FIX")) PatchPairHitStaleSwitch();
+    else Log("[weak] DLC_NO_PAIRHIT_FIX set: stale pair-hit state-switch mark not cleared");
     if (!disabled("DLC_NO_ABILITYCLIP_GUARD")) PatchAbilityClipGuard();
     else Log("[ability] DLC_NO_ABILITYCLIP_GUARD set: AbilitySetClip teardown guard off");
     if (!disabled("DLC_NO_FX_KEEPRUNNING")) PatchFxKeepRunning();

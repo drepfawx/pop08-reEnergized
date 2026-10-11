@@ -211,6 +211,129 @@ static void PatchStruggleNoElika() {
         ok ? "installed" : "PARTIALLY installed");
 }
 
+// ElikaDoesNotActivateWeakState (X360 FM +2983): Elika's hit does not put a DLC enemy in his weak state.
+// The pair-hit enter, X360 sub_82720B20 <-> PC sub_802EB0, sends the hit duellist DuelEvent 52
+// (EnterWeakState, weak type 1) when the attack's data (duel+880)+28 asks for it. X360 adds one test:
+//     if (data+28 && (!duel+120 || !FM[2983]) && duel+108)  send DuelEvent 52
+// duel+120 is the duellist's pack when it IsA DuelPackAddon (X360 sub_82747150: +116 = record+840, the
+// pack; +120 = record+844 = sub_826D9728(pack)). PC's twin, sub_82D2E0, keeps only the pack at
+// duel+116. FM[2983] is read nowhere else on X360. The flag is set by all three DLC_11 Mourning King
+// fights. Without it every Elika hit queued weak state 4 locked; the record's state change asks the
+// duel for transition 0x19 (sub_80FD70 -> slot 75), which leaves the pair-hit state (+0x2040) for the
+// fight root and its idle enter sub_811A10, so the stumble was cut off in the frame it started.
+static const uintptr_t ADDR_ELIKA_WEAK_SEND = 0x008030D6;   // mov edi,[esi+6Ch] / cmp edi,ebp / jz 803106
+static uintptr_t g_ewSend = 0x008030DD, g_ewSkip = 0x00803106;
+
+extern "C" int __stdcall ElikaWeakAllowed(uint32_t duel) {
+    if (!g_fmDlcBytes[5]) return 1;
+    uint32_t pack = 0, ent = 0;
+    __try {
+        pack = *reinterpret_cast<uint32_t*>(duel + 116);
+        ent  = *reinterpret_cast<uint32_t*>(duel + 108);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
+    if (!StruggleIsAddonPack(pack)) return 1;
+    static int n = 0;
+    if (n++ < 40)
+        Log("[weak] ElikaDoesNotActivateWeakState: duel=%08x ent=%08x DuelPackAddon=%08x -- DuelEvent 52 "
+            "not sent (X360 sub_82720B20 FM[2983])", duel, ent, pack);
+    return 0;
+}
+
+__declspec(naked) void ElikaWeakSendStub() {
+    __asm {
+        mov  edi, [esi+6Ch]                      // displaced
+        cmp  edi, ebp
+        jz   skip
+        push esi
+        call ElikaWeakAllowed                    // stdcall: ebx/esi/edi/ebp preserved
+        test eax, eax
+        jz   skip
+        jmp  [g_ewSend]
+    skip:
+        jmp  [g_ewSkip]
+    }
+}
+
+static void PatchElikaNoWeak() {
+    static const uint8_t kSend[7] = { 0x8B,0x7E,0x6C, 0x3B,0xFD, 0x74,0x29 };
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_ELIKA_WEAK_SEND);
+    if (memcmp(p, kSend, 7) != 0) {
+        Log("[weak] ElikaDoesNotActivateWeakState NOT installed: unexpected bytes at 008030D6");
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, 7, PAGE_EXECUTE_READWRITE, &old)) return;
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ElikaWeakSendStub) - (ADDR_ELIKA_WEAK_SEND + 5));
+    p[0] = 0xE9;
+    memcpy(p + 1, &rel, 4);
+    p[5] = p[6] = 0x90;
+    VirtualProtect(p, 7, old, &old);
+    Log("[weak] ElikaDoesNotActivateWeakState installed at 008030D6 (sub_802EB0's DuelEvent 52)");
+}
+
+// Stale state-switch request on the pair-hit state (deviation from X360, which runs the same code).
+// The duel HSM's transitions are taken on request ids: sub_8484C0 evaluates every transition with the
+// id in the active chain and leaves +0x14 = 1 on the first whose guard answers anything but 1;
+// sub_848560 then takes whichever one is marked. Nothing else clears the mark. The pair-hit state
+// (+0x2040, enter sub_802EB0) has one id-0x19 exit, +0x20E0 -> fight root +0x7B8, guarded by
+// sub_7CFA30, which answers only 2 or 3, so the mark stays set from the first time any queued state
+// was checked while he was being hit (sub_7EF4D0's slot 74, e.g. the heal queued under an Elika combo,
+// or the aura queued by the hit-reaction roll). On the next pair hit, the weak state that event 52
+// queues starts locked without a check, its enter (sub_80FD70) issues the 0x19 request (slot 75), and
+// the stale mark takes the duel to the root and its idle enter sub_811A10 in the same frame: no
+// stumble, health untouched. Clearing the mark on entry keeps a check made during THIS hit valid and
+// drops one left over from an earlier hit. DLC enemies only (pack IsA DuelPackAddon).
+static const uintptr_t ADDR_PAIR_HIT_ENTER = 0x00802EB0;     // sub esp,60h / push ebx / push ebp / push esi
+static uintptr_t g_phResume = 0x00802EB6;
+static const uint32_t PH_SWITCH_TRANS = 0x20E0, VT_HSM_TRANSITION = 0x00D48A18;
+
+extern "C" void __stdcall PairHitEnterNote(uint32_t duel) {
+    __try {
+        uint8_t* t = reinterpret_cast<uint8_t*>(duel + PH_SWITCH_TRANS);
+        if (!t[0x14]) return;
+        if (*reinterpret_cast<uint32_t*>(t) != VT_HSM_TRANSITION || *reinterpret_cast<uint32_t*>(t + 8) != 0x19)
+            return;
+        const uint32_t pack = *reinterpret_cast<uint32_t*>(duel + 116);
+        if (!StruggleIsAddonPack(pack)) return;
+        t[0x14] = 0;
+        static int n = 0;
+        if (n++ < 40)
+            Log("[weak] pair-hit enter: duel=%08x ent=%08x -- stale 0x19 mark on +0x20E0 cleared (the weak-state "
+                "switch would have cut the stumble to idle)", duel, *reinterpret_cast<uint32_t*>(duel + 108));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+__declspec(naked) void PairHitEnterStub() {
+    __asm {
+        pushad
+        push ecx
+        call PairHitEnterNote
+        popad
+        sub  esp, 60h                            // displaced
+        push ebx
+        push ebp
+        push esi
+        jmp  [g_phResume]
+    }
+}
+
+static void PatchPairHitStaleSwitch() {
+    static const uint8_t kHead[6] = { 0x83,0xEC,0x60, 0x53, 0x55, 0x56 };
+    uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_PAIR_HIT_ENTER);
+    if (memcmp(p, kHead, 6) != 0) {
+        Log("[weak] pair-hit stale-switch fix NOT installed: unexpected bytes at 00802EB0");
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&PairHitEnterStub) - (ADDR_PAIR_HIT_ENTER + 5));
+    p[0] = 0xE9;
+    memcpy(p + 1, &rel, 4);
+    p[5] = 0x90;
+    VirtualProtect(p, 6, old, &old);
+    Log("[weak] pair-hit stale-switch fix installed at 00802EB0 (sub_802EB0 clears +0x20F4)");
+}
+
 // AbilitySetClip teardown guard (credits crash, AV at 0x658224 in sub_658200).
 // BhvPrinceData+424/+428 is a {base, override} pair of PrinceAbilitySet pointers, set by the
 // AssassinAbilityEvent handler sub_695C70: mode 0 -> +424, mode 1 -> +428 (or 0 to clear).
