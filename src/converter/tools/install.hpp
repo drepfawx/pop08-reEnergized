@@ -1,4 +1,4 @@
-// install.hpp -- what pop2k8conv and pop2k8conv-gui share around pop::sb::build_all: the input
+// install.hpp -- what reEnergized-cli and reEnergized-gui share around pop::sb::build_all: the input
 // checks before a build and the install of a finished build into the game folder.
 #pragma once
 #include <filesystem>

@@ -116,7 +116,7 @@ static fs::path saved_path() {
     PWSTR appdata = nullptr;
     fs::path p;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata))) {
-        p = fs::path(appdata) / "pop2k8conv" / "gui.ini";
+        p = fs::path(appdata) / "reEnergized" / "gui.ini";
         CoTaskMemFree(appdata);
     }
     return p;

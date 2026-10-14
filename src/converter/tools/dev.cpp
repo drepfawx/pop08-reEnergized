@@ -1,5 +1,5 @@
 // pop2k8dev -- developer commands used to validate the C++ converter against the Python tools
-// (byte-exact comparisons, codec tests). End users run pop2k8conv (tools/main.cpp).
+// (byte-exact comparisons, codec tests). End users run reEnergized-cli (tools/main.cpp).
 #include "shaders/shadergen.hpp"
 #include <chrono>
 #include <cctype>

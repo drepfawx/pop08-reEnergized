@@ -278,7 +278,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ImGui_ImplWin32_EnableDpiAwareness();
 
     WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, wnd_proc, 0, 0, inst, LoadIconW(inst, MAKEINTRESOURCEW(1)),
-                   LoadCursorW(nullptr, IDC_ARROW), nullptr, nullptr, L"pop2k8conv-gui", nullptr};
+                   LoadCursorW(nullptr, IDC_ARROW), nullptr, nullptr, L"reEnergized-gui", nullptr};
     RegisterClassExW(&wc);
     const float dpi = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
     const int winW = static_cast<int>(1280 * dpi), winH = static_cast<int>(720 * dpi);
@@ -293,7 +293,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, winW + 1, winH + 1, r, r), FALSE);
     }
     if (!create_device(hwnd)) {
-        MessageBoxW(nullptr, L"Direct3D 11 is not available on this system.", L"pop2k8conv-gui", MB_OK | MB_ICONERROR);
+        MessageBoxW(nullptr, L"Direct3D 11 is not available on this system.", L"reEnergized-gui", MB_OK | MB_ICONERROR);
         destroy_device();
         return 1;
     }

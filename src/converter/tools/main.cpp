@@ -1,8 +1,8 @@
-// pop2k8conv -- converts the Prince of Persia (2008) "Epilogue" DLC from its PS3 files to PC and
+// reEnergized-cli -- converts the Prince of Persia (2008) "Epilogue" DLC from its PS3 files to PC and
 // installs it.
 //
-//   pop2k8conv <PS3 DLC folder> <PC game folder>                  convert + install into the game
-//   pop2k8conv <PS3 DLC folder> <PC game folder> <output folder>  convert only, write elsewhere
+//   reEnergized-cli <PS3 DLC folder> <PC game folder>                  convert + install into the game
+//   reEnergized-cli <PS3 DLC folder> <PC game folder> <output folder>  convert only, write elsewhere
 //
 // One run builds everything: DataPC_DLCWorld.forge, DataPC_lod_dlc.forge, the six
 // DataPC_StreamedSounds*_dlc.forge, and ekshaderspccompress.bin (the user's retail shader bank plus the
@@ -28,7 +28,7 @@ namespace fs = std::filesystem;
 static int usage() {
     std::fprintf(stderr,
         "Prince of Persia (2008) Epilogue DLC: PS3 -> PC converter\n\n"
-        "usage: pop2k8conv <PS3 DLC folder> <PC game folder> [output folder] [options]\n\n"
+        "usage: reEnergized-cli <PS3 DLC folder> <PC game folder> [output folder] [options]\n\n"
         "  PS3 DLC folder   holds dataps3_dlcworld.forge, dataps3_lod_dlc.forge and the\n"
         "                   dataps3_streamedsounds*_dlc.forge files\n"
         "  PC game folder   your PC install. Without an output folder the DLC is installed\n"

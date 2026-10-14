@@ -12,16 +12,16 @@ add_library(imgui_dx11 STATIC
 target_include_directories(imgui_dx11 PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${imgui_SOURCE_DIR}/misc/cpp)
 target_link_libraries(imgui_dx11 PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 
-add_executable(pop2k8conv-gui WIN32
+add_executable(reEnergized-gui WIN32
     main.cpp
     app.cpp
     platform.cpp
     resources.rc
     ../tools/install.cpp)
-target_include_directories(pop2k8conv-gui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(pop2k8conv-gui PRIVATE pop2k8core imgui_dx11 ole32 shell32 advapi32 windowscodecs)
+target_include_directories(reEnergized-gui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(reEnergized-gui PRIVATE pop2k8core imgui_dx11 ole32 shell32 advapi32 windowscodecs)
 if(MSVC)
-    target_compile_options(pop2k8conv-gui PRIVATE /W4 /permissive- /utf-8 /wd4244)
-    target_compile_definitions(pop2k8conv-gui PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE NOMINMAX)
-    target_link_options(pop2k8conv-gui PRIVATE /STACK:67108864)
+    target_compile_options(reEnergized-gui PRIVATE /W4 /permissive- /utf-8 /wd4244)
+    target_compile_definitions(reEnergized-gui PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE NOMINMAX)
+    target_link_options(reEnergized-gui PRIVATE /STACK:67108864)
 endif()

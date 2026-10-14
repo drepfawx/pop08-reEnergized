@@ -12,7 +12,7 @@
     {
       "name": "converter",
       "displayName": "Converter (x64)",
-      "description": "pop2k8conv + pop2k8dev -- 64-bit (the forge build needs more than 4 GB)",
+      "description": "reEnergized-cli + reEnergized-gui + pop2k8dev -- 64-bit (the forge build needs more than 4 GB)",
       "binaryDir": "${sourceDir}/build/converter",
       "architecture": { "value": "x64", "strategy": "set" }
     }

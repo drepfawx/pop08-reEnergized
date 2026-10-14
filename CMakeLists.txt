@@ -3,7 +3,7 @@
 # Two architectures, so two build trees (see CMakePresets.json):
 #   preset "dlls"       Win32  dinput8, shapeshift, chargeclash, dlcworldcomponent, saveload, energize
 #                              (the game is 32-bit and the DLLs use x86 inline asm)
-#   preset "converter"  x64    pop2k8conv, pop2k8dev (the forge build needs > 4 GB)
+#   preset "converter"  x64    reEnergized-cli, reEnergized-gui, pop2k8dev (the forge build needs > 4 GB)
 #
 #   cmake --workflow --preset dlls
 #   cmake --workflow --preset converter

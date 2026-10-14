@@ -25,12 +25,12 @@ In March 2009, Ubisoft released the Epilogue for the PS3 and Xbox 360, picking u
 
 ### Step 1: Convert the DLC
 
-Run `pop2k8conv-gui.exe`. Choose your PS3 DLC folder under **PS3 Epilogue Files** and your game folder under **Game Folder** (a Steam install is found automatically), then select **Convert & Install**. The conversion takes a few minutes.
+Run `reEnergized-gui.exe`. Choose your PS3 DLC folder under **PS3 Epilogue Files** and your game folder under **Game Folder** (a Steam install is found automatically), then select **Convert & Install**. The conversion takes a few minutes.
 
-If you prefer the command line, run `pop2k8conv.exe` with your PS3 DLC folder and your PC game folder instead:
+If you prefer the command line, run `reEnergized-cli.exe` with your PS3 DLC folder and your PC game folder instead:
 
 ```cmd
-pop2k8conv.exe "C:\Path\To\PS3_DLC" "C:\Program Files (x86)\Steam\steamapps\common\Prince of Persia"
+reEnergized-cli.exe "C:\Path\To\PS3_DLC" "C:\Program Files (x86)\Steam\steamapps\common\Prince of Persia"
 ```
 
 The converter backs up your original shader bank as `ekshaderspccompress.bin.retail_bak` and places the converted files into a new `dlc\` folder inside your game folder.
@@ -74,7 +74,7 @@ Porting the DLC wasn't just a matter of copying archives over. When Ubisoft buil
 
 The project is split into two components to bridge that gap:
 
-1. **`pop2k8conv` (The Converter)**: An offline 64-bit tool that converts big-endian console archives into little-endian PC `.forge` files, decodes PS3 ATRAC3 audio into Ogg Vorbis and PCM, and rebuilds the shader bank (`ekshaderspccompress.bin`) with the required DLC shader variants.
+1. **`reEnergized-cli` / `reEnergized-gui` (The Converter)**: An offline 64-bit tool that converts big-endian console archives into little-endian PC `.forge` files, decodes PS3 ATRAC3 audio into Ogg Vorbis and PCM, and rebuilds the shader bank (`ekshaderspccompress.bin`) with the required DLC shader variants.
 2. **The Runtime DLLs**:
    * `dinput8.dll`: Bootstraps at startup, registers missing DLC classes with the Scimitar engine, adds Epilogue to the main menu, mounts the audio streams, and loads the remaining modules.
    * `chargeclash.dll`: Implements the sprint attack, charge-and-clash QTEs, stuns, and fight cameras.
