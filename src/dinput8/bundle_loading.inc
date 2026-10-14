@@ -771,6 +771,8 @@ extern "C" void __cdecl LogGetTemplate(uint32_t self, uint32_t caller) {
     uint32_t tUid = 0, tRes = 0, pUid = 0, pRes = 0;
     RefInfo(reinterpret_cast<void*>(me[7]), &tUid, &tRes);    // +28 TemplateEntity
     RefInfo(reinterpret_cast<void*>(me[5]), &pUid, &pRes);    // +20 EntityPack
+    // the King is about to be spawned from his template: undo material edits leaked by the last fight
+    if (tUid == UID_KING_TEMPLATE) ResetKingMaterials();
     bool interesting = IsDlcPack(pUid) || tUid == 0x8DF08066u;
     if (!interesting && n >= 30) return;
     ++n;

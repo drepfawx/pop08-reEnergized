@@ -139,6 +139,7 @@ static uint32_t g_lastReason = 0;
 #include "epilogue_alert.inc"
 #include "pause_debug_menu.inc"
 #include "main_menu.inc"
+#include "mk_materials.inc"
 #include "bundle_loading.inc"
 #include "duel_helpers.inc"
 #include "helper_dlls.inc"
@@ -181,6 +182,10 @@ static void InstallPatches() {
     if (disabled("DLC_NO_MK_STREAM")) {
         g_noMkStream = true;
         Log("[mk] DLC_NO_MK_STREAM set -- lod_dlc streaming fix DISABLED (observe only)");
+    }
+    if (disabled("DLC_NO_MK_MATERIAL_RESET")) {
+        g_noMkMaterialReset = true;
+        Log("[mkmat] DLC_NO_MK_MATERIAL_RESET set -- the King's leaked material values are NOT reset at spawn");
     }
     if (disabled("DLC_MK_LOD")) {
         g_mkLodEnabled = true;
