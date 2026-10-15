@@ -633,38 +633,53 @@ static bool ActorOnWall(void* actor, void* wall, float* outSlack, bool* onTop) {
 
 // Per-EnergizeObject runtime state, in a side table: PS3 keeps the two spawned refs at +160/+164
 // and a one-shot flag at +168, but our synthesized objects only have their declared fields written.
+// The cycle state lives inside each EnergizeObject, as on console. X360 EnergizeObject vtable 0x82047BD0:
+// slot 9 sub_8262A7B0 (update) keeps everything in the object -- initialised byte +168 (first update
+// sets it and runs the initial disable sub_82626C10), stage timers +64 / +96 / +128, FX refs +160 / +164,
+// "Prince / Elika was on it" +55 / +56 -- and slot 10 sub_825F18F8 clears +168 (reset). The plate params
+// (vtable 0x82047BA4) only walk their EnergizeObjectList: slot 9 sub_826016F0 calls each object's
+// update, slot 10 sub_82601760 each object's reset. No table, no limit. Ours is allocated at the same
+// 176 bytes, zeroed (GenericConstructBySize), and our fields end at +0x3F (the wall ref at +0x3C), so
+// the state goes at +0x40.
 struct EnergizeState {
-    void*    obj;
+    uint32_t magic;        // kEnergizeStateMagic once set up
+    uint32_t epoch;        // g_energizeEpoch it belongs to; any other value is a previous world's state
+    void*    obj;          // the EnergizeObject this sits in
     void*    ctx;
     int      stage;        // 0 = not started, 1..3 = stage reached
     uint32_t stageAt;      // GameTimeMs() when the current stage began
     void*    spawnedA;
     void*    spawnedB;
-    bool     initialized;  // the initial deactivation has run
     uint32_t hideTriedAt;  // GameTimeMs() of the last idle deactivation (re-checked every 2 s at most)
     uint32_t lastContact;  // GameTimeMs() of last vertical wall contact (wall run / jump)
     uint32_t lastNear;     // GameTimeMs() an actor was last polled inside the wall (console's !v37)
+    EnergizeState* nextActive;  // chain of running cycles, for the collision hook
+    bool     initialized;  // the initial deactivation has run
     bool     princeWasOn;  // X360 this[55] -- sticky for the whole cycle
     bool     elikaWasOn;   // X360 this[56] -- sticky; the wall waits for BOTH to cross
+    bool     linked;       // in the running-cycles chain
 };
-// the DLC has well over 64 EnergizeObjects; 1024 covers the whole world
-static const int     kMaxEnergizeStates = 1024;
-static EnergizeState g_energize[kMaxEnergizeStates];
-static int           g_energizeStateCount = 0;
+static const uint32_t EO_STATE            = 0x40;
+static const uint32_t EO_SIZE             = 176;    // dlc_classes_data.cpp, PS3 size
+static const uint32_t kEnergizeStateMagic = 0x47524E45;   // "ENRG"
+static_assert(EO_STATE + sizeof(EnergizeState) <= EO_SIZE, "EnergizeState must fit in the EnergizeObject");
+
+// A save load rebuilds the world while the EnergizeObjects (from the DLCWorld bundle) survive at the same
+// addresses; a stale state would skip the initial "hidden and non-solid" pass and claim a finished
+// stage, leaving the wall up forever. Console resets each object through params slot 10; we bump an
+// epoch instead, which makes every object's state stale at once, and the next tick sets each up again.
+static uint32_t       g_energizeEpoch  = 1;
+// running cycles (stage != 0), linked through the objects. Only for RecordWallContact, our collision-
+// contact second opinion; console has no such hook and decides from its per-object poll alone.
+static EnergizeState* g_energizeActive = nullptr;
 
 // collision-hook counters, cleared by the world reset below
 static uint32_t g_wcCalls = 0, g_wcTopReject = 0, g_wcRecorded = 0, g_wcNoMatch = 0;
 
-// Rows are world-scoped: a save load rebuilds the world while the EnergizeObjects (from the
-// DLCWorld bundle) survive at the same addresses. A stale row skips the initial "hidden and
-// non-solid" pass and claims a finished stage, leaving the wall up forever. Drop them all; the next
-// tick re-adds each object with a clean row.
 static void ResetEnergizeWorldState() {
-    if (g_energizeStateCount)
-        Log("[dlc] energize: world rebuilt -- dropping %d cycle state(s); the walls re-arm from "
-            "scratch", g_energizeStateCount);
-    memset(g_energize, 0, sizeof(g_energize));
-    g_energizeStateCount = 0;
+    Log("[dlc] energize: world rebuilt -- every wall's cycle state is dropped; the walls re-arm from scratch");
+    ++g_energizeEpoch;
+    g_energizeActive      = nullptr;
     g_energizeArmed       = false;
     g_lastActivatedPlate  = nullptr;
     g_lastActivatedParams = nullptr;
@@ -673,17 +688,23 @@ static void ResetEnergizeWorldState() {
 }
 
 static EnergizeState* EnergizeStateFor(void* obj) {
-    for (int i = 0; i < g_energizeStateCount; ++i)
-        if (g_energize[i].obj == obj) return &g_energize[i];
-    if (g_energizeStateCount >= kMaxEnergizeStates) {
-        static bool warned = false;
-        if (!warned) { warned = true; Log("[dlc] energize: STATE TABLE FULL (%d) -- eo=%p and later objects will not run", kMaxEnergizeStates, obj); }
-        return nullptr;
+    EnergizeState* s = reinterpret_cast<EnergizeState*>(reinterpret_cast<uint8_t*>(obj) + EO_STATE);
+    if (s->magic != kEnergizeStateMagic || s->epoch != g_energizeEpoch) {
+        memset(s, 0, sizeof(*s));
+        s->magic = kEnergizeStateMagic;
+        s->epoch = g_energizeEpoch;
+        s->obj   = obj;
     }
-    EnergizeState* s = &g_energize[g_energizeStateCount++];
-    memset(s, 0, sizeof(*s));
-    s->obj = obj;
     return s;
+}
+
+// keeps a running cycle in the chain the collision hook walks; idle ones drop out as the hook passes
+static void EnergizeTrackActive(EnergizeState* st) {
+    if (st->stage != 0 && !st->linked) {
+        st->linked     = true;
+        st->nextActive = g_energizeActive;
+        g_energizeActive = st;
+    }
 }
 
 static void RecordWallContact(void* hitRecord) {
@@ -713,8 +734,15 @@ static void RecordWallContact(void* hitRecord) {
     EnergizeState* bestSt = nullptr;
     float bestDistSq = 1e18f;
 
-    for (int i = 0; i < g_energizeStateCount; ++i) {
-        EnergizeState* st = &g_energize[i];
+    // walk the running cycles, unlinking the ones that went idle (or belong to a previous world)
+    for (EnergizeState** pp = &g_energizeActive; *pp; ) {
+        EnergizeState* st = *pp;
+        if (st->epoch != g_energizeEpoch || st->stage == 0) {
+            st->linked = false;
+            *pp = st->nextActive;
+            continue;
+        }
+        pp = &st->nextActive;
         if (st->stage < 2) continue; // Only active walls
         void** slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(st->obj) + EO_WALL);
         void* wall = DerefRefSlot(*slot);
@@ -748,11 +776,8 @@ static void RecordWallContact(void* hitRecord) {
         }
     } else {
         ++g_wcNoMatch;
-        for (int i = 0; i < g_energizeStateCount; ++i) {
-            if (g_energize[i].stage >= 2) {
-                g_energize[i].lastContact = now;
-            }
-        }
+        for (EnergizeState* st = g_energizeActive; st; st = st->nextActive)
+            if (st->stage >= 2) st->lastContact = now;
         if (MsSince(now, s_lastContactLog) > 1000) {
             s_lastContactLog = now;
             Log("[dlc] energize: vertical wall contact (grind/run)! Guard active on active walls.");
@@ -1280,8 +1305,8 @@ static void FireStage(void* obj, void* params, int stage, const char* tag) {
 
 static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisPass = false) {
     EnergizeState* st = EnergizeStateFor(obj);
-    if (!st) return;
     st->ctx = ctx;
+    EnergizeTrackActive(st);
     uint32_t now = GameTimeMs();
     // the clock reads 0 before the first frame; arming then would fire every stage at once
     if (!now) return;
