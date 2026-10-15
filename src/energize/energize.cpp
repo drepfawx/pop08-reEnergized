@@ -640,7 +640,8 @@ struct EnergizeState {
     uint32_t stageAt;      // GameTimeMs() when the current stage began
     void*    spawnedA;
     void*    spawnedB;
-    bool     initialized;  // one-shot initial deactivation on discovery
+    bool     initialized;  // the initial deactivation has run
+    uint32_t hideTriedAt;  // GameTimeMs() of the last idle deactivation (re-checked every 2 s at most)
     uint32_t lastContact;  // GameTimeMs() of last vertical wall contact (wall run / jump)
     uint32_t lastNear;     // GameTimeMs() an actor was last polled inside the wall (console's !v37)
     bool     princeWasOn;  // X360 this[55] -- sticky for the whole cycle
@@ -821,15 +822,16 @@ static void DumpEntityBytes(const char* what, void* e);              // defined 
 static void ActivateEntityComponents(void* entity, const char* tag, bool doActivate);  // defined below
 extern bool g_energizeActivateFwd;
 
-static void SetWallActive(void* wall, bool active, void* ctx = nullptr) {
-    if (!wall) return;
+// returns false when the wall was not reached (no component list, not in the scene yet, fault)
+static bool SetWallActive(void* wall, bool active, void* ctx = nullptr) {
+    if (!wall) return false;
     __try {
         uint8_t* b = reinterpret_cast<uint8_t*>(wall);
         uint32_t compBase = *reinterpret_cast<uint32_t*>(b + 0x80);
         uint32_t compCnt  = *reinterpret_cast<uint32_t*>(b + 0x84) & 0x3FFF;
         if (!compBase || compCnt == 0 || compCnt > 64) {
             Log("[dlc] SetWallActive: wall=%p invalid comp list (base=%08X cnt=%u)", wall, compBase, compCnt);
-            return;
+            return false;
         }
 
         uint32_t wallVt = *reinterpret_cast<uint32_t*>(wall);
@@ -855,15 +857,15 @@ static void SetWallActive(void* wall, bool active, void* ctx = nullptr) {
                 wall, wallVt, wallId, *pWallD4, compCnt, active ? 1 : 0);
         }
 
-        // No scene node: the entity is not placed in the world (2 components instead of the wall's 4),
-        // so there is nothing to show or hide. Building a node for it by hand faulted inside the
-        // engine's scene-graph code (sub_4683C0 / sub_464650 with a null pool) and left that code
-        // half-done; after a few of those the voice lines went silent. Leave such entities alone.
-        if (*pWallD4 == 0) {
-            static int s_noNodeLog = 0;
-            if (s_noNodeLog++ < 8) Log("[dlc] SetWallActive: wall=%p is not in the scene (no node) -- skipped", wall);
-            return;
-        }
+        // No scene node: an invisible blocker (CorruptionComponent + InertComponent [+ PopGuidanceSystem],
+        // no Visual) that the energize data pairs with the visible walls. Nothing draws it, but its
+        // InertComponent puts a body in the physics world, so it must be switched like the wall:
+        // Inert's slot 42 (sub_95B050) adds/removes the body through the owner's world (+116) and needs
+        // no node; Corruption's and Guidance's are empty; sub_86AB80 touches the render proxy only when
+        // +212 is set. Never build a node by hand: that faulted inside sub_4683C0 / sub_464650 and left the
+        // scene graph half-done (voice lines went silent after a few). Visual work is skipped below.
+        const bool placed = (*pWallD4 != 0);
+        if (!placed && doLog) Log("[dlc] SetWallActive: wall=%p has no scene node -- components only", wall);
 
         // 1. every component on the wall entity
         for (uint32_t k = 0; k < compCnt; ++k) {
@@ -901,8 +903,9 @@ static void SetWallActive(void* wall, bool active, void* ctx = nullptr) {
                     k, comp, vt, h4, cb[12], cb[13], cb[40], m24, m_w0, m_w2, r32, r_vt);
             }
 
-            // Visual component (or subclass)?
+            // Visual component (or subclass)? Only on a placed entity (see above)
             if (vt == 0x00D313C8u || vt == 0x00D318E8u) {
+                if (!placed) continue;
                 // create the renderInstance when activating
                 if (!r32 && active) {
                     typedef int* (__thiscall *CreateRenderInstFn)(void* self, int a2, int a3);
@@ -1059,12 +1062,14 @@ static void SetWallActive(void* wall, bool active, void* ctx = nullptr) {
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) { }
         Log("[dlc] SetWallActive: wall=%p active=%d complete", wall, active ? 1 : 0);
+        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[dlc] SetWallActive: FAULTED for wall=%p (code %08X)", wall, GetExceptionCode());
     }
+    return false;
 }
 
-static void EnergizeWall(void* eo, uint32_t flagValue, void* ctx, const char* tag) {
+static bool EnergizeWall(void* eo, uint32_t flagValue, void* ctx, const char* tag) {
     void** slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(eo) + EO_WALL);
     void*  wall = DerefRefSlot(*slot);
     if (!wall) {
@@ -1076,11 +1081,27 @@ static void EnergizeWall(void* eo, uint32_t flagValue, void* ctx, const char* ta
             } __except (EXCEPTION_EXECUTE_HANDLER) { w0 = w2 = 0xDEADDEAD; }
             Log("[dlc] energize: %s NO WALL at +0x3C (slot=%p word0=%08X word2=%08X)", tag, *slot, w0, w2);
         }
-        return;
+        return false;
     }
     bool active = (flagValue != 0);
     Log("[dlc] energize: %s -> SetWallActive(wall=%p, active=%d, ctx=%p)", tag, wall, active ? 1 : 0, ctx);
-    SetWallActive(wall, active, ctx);
+    return SetWallActive(wall, active, ctx);
+}
+
+// any component of the wall entity active (ActiveSlots 0xFF)? An idle wall must have none: the engine
+// may re-enable one when the entity is (re)added to the world
+static bool WallHasActiveComponent(void* wall) {
+    __try {
+        uint8_t* b = reinterpret_cast<uint8_t*>(wall);
+        uint32_t base = *reinterpret_cast<uint32_t*>(b + 0x80);
+        uint32_t cnt  = *reinterpret_cast<uint32_t*>(b + 0x84) & 0x3FFF;
+        if (!base || cnt > 64) return false;
+        for (uint32_t k = 0; k < cnt; ++k) {
+            uint8_t* c = *reinterpret_cast<uint8_t**>(base + 4 * k);
+            if (c && c[12] == 0xFF) return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    return false;
 }
 
 static void SafeReleaseFxRef(void** refPtr) {
@@ -1295,12 +1316,24 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         return;
     }
 
-    // one-shot initial deactivation (PS3 byte[+168] -> sub_84AA40(v1, 0)): the wall starts invisible
-    // and non-solid until the plate is bounced on
-    if (!st->initialized) {
-        st->initialized = true;
-        Log("[dlc] energize: one-shot initial deactivation for plate ctx=%p eo=%p", ctx, obj);
-        EnergizeWall(obj, 0, ctx, "initial-disable");
+    // initial deactivation (PS3 byte[+168] -> sub_84AA40(v1, 0)): the wall starts invisible and
+    // non-solid until the plate is bounced on. Not one-shot: a wall whose section has not streamed in
+    // yet has no scene node, SetWallActive cannot reach it, and once it streams in it stands there
+    // visible and solid (Hammam). So while the cycle is idle, any wall entity / scene node pair the
+    // deactivation has not reached yet is disabled now, including a wall that streams out and back in.
+    if (st->stage == 0) {
+        void* wall = DerefRefSlot(*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(obj) + EO_WALL));
+        if (!st->initialized) {
+            st->initialized = true;
+            st->hideTriedAt = now;
+            Log("[dlc] energize: initial deactivation for plate ctx=%p eo=%p wall=%p", ctx, obj, wall);
+            EnergizeWall(obj, 0, ctx, "initial-disable");
+        } else if (wall && WallHasActiveComponent(wall) && MsSince(now, st->hideTriedAt) > 2000) {
+            st->hideTriedAt = now;
+            Log("[dlc] energize: idle wall=%p (eo=%p) has an active component again -- deactivating it",
+                wall, obj);
+            EnergizeWall(obj, 0, ctx, "idle re-disable");
+        }
     }
 
     float appearT = EoDelay(obj, 0);
