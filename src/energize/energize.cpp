@@ -131,6 +131,8 @@ static bool PatchPlateActivateProbe() {
 
 static void EnergizeParamsTick(void* params, void* ctx);
 static void* g_lastActivatedParams = nullptr;
+static void TracePlateUse(uint32_t type, void* ctx, void* params);
+static void TraceArm(void* params, void* ctx);
 
 extern "C" void __cdecl OnPlateBounce(void* params, void* plate) {
     if (!params) return;
@@ -169,9 +171,11 @@ extern "C" void __cdecl OnPlateEventDispatch(void* thisPtr, void* a2, void* a3) 
         // a2 is params + 8 (OnUseEvent) or params + 16 (ActivationFXs)
         // candidate 1: a2 == params + 8
         uint32_t type1 = *reinterpret_cast<uint32_t*>(p2 - 4);
+        bool onUseEvent = false;
         if (type1 >= 1 && type1 <= 7) {
             candidateParams = p2 - 8;
             plateType = type1;
+            onUseEvent = true;
         } else {
             // candidate 2: a2 == params + 16
             uint32_t type2 = *reinterpret_cast<uint32_t*>(p2 - 12);
@@ -196,12 +200,14 @@ extern "C" void __cdecl OnPlateEventDispatch(void* thisPtr, void* a2, void* a3) 
                     s_lastDispatchPlate = a3;
                     s_lastDispatchTime = now;
                     Log("[dlc] >>> ENERGIZER PLATE ACTIVATED (type 6)! params=%p ctx=%p <<<", candidateParams, a3);
+                    TraceArm(candidateParams, a3);
                     g_energizeArmed = true;
                     g_lastActivatedPlate = a3;
                     g_lastActivatedParams = candidateParams;
                     EnergizeParamsTick(candidateParams, a3);
                 }
             }
+            if (onUseEvent) TracePlateUse(plateType, a3, candidateParams);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[dlc] OnPlateEventDispatch: FAULTED");
@@ -650,7 +656,8 @@ struct EnergizeState {
     uint32_t stageAt;      // GameTimeMs() when the current stage began
     void*    spawnedA;
     void*    spawnedB;
-    uint32_t hideTriedAt;  // GameTimeMs() of the last idle deactivation (re-checked every 2 s at most)
+    void*    disabledWall; // the wall entity the initial deactivation reached (redone for a new entity)
+    uint32_t armOffAt;     // GameTimeMs() of the arm; its turn-off runs on a later frame (0 = none pending)
     uint32_t lastContact;  // GameTimeMs() of last vertical wall contact (wall run / jump)
     uint32_t lastNear;     // GameTimeMs() an actor was last polled inside the wall (console's !v37)
     EnergizeState* nextActive;  // chain of running cycles, for the collision hook
@@ -713,6 +720,25 @@ static void RecordWallContact(void* hitRecord) {
     if (!GameTimeMs()) return;      // clock not live yet: a 0 here becomes "never touched"
 
     uint8_t* b = reinterpret_cast<uint8_t*>(hitRecord);
+    // Diagnostic: the unresolved owner reference itself. sub_844DB0 (the hit's surface material:
+    // owner -> vt[54](component index +0x42) -> vt[15](material index +0x40)) has no null check, so on
+    // console these hits carry a live owner; here the reference's "target valid" bit is clear.
+    {
+        static int s_refLog = 0;
+        if (s_refLog < 12) {
+            ++s_refLog;
+            __try {
+                const uint32_t* r = *reinterpret_cast<uint32_t**>(b + 0x3C);
+                Log("[dlc] energize: unresolved hit owner ref=%p {obj=%08X rc=%08X flags=%08X uid=%08X} "
+                    "component=%u material=%u point (%.2f, %.2f, %.2f) normal (%.2f, %.2f, %.2f)",
+                    r, r ? r[0] : 0, r ? r[1] : 0, r ? r[2] : 0, r ? r[3] : 0, b[0x42],
+                    *reinterpret_cast<uint16_t*>(b + 0x40),
+                    *reinterpret_cast<float*>(b + 0), *reinterpret_cast<float*>(b + 4),
+                    *reinterpret_cast<float*>(b + 8), *reinterpret_cast<float*>(b + 0x10),
+                    *reinterpret_cast<float*>(b + 0x14), *reinterpret_cast<float*>(b + 0x18));
+            } __except (EXCEPTION_EXECUTE_HANDLER) { }
+        }
+    }
     // Collision contact only counts on the wall's faces (grinding, jumping between), not standing on
     // top. Hit normal at b+0x10/+0x14/+0x18; a vertical face has |normal.Z| < 0.5.
     float normZ = *reinterpret_cast<float*>(b + 0x18);
@@ -903,8 +929,14 @@ static bool SetWallActive(void* wall, bool active, void* ctx = nullptr) {
             // owner entity backpointer
             *reinterpret_cast<void**>(cb + 8) = wall;
 
-            // scene node pointer
-            if (*pWallD4) {
+            // scene node pointer: a Visual's +0x2C only. On other components +0x2C is something else --
+            // the InertComponent's is the owner reference its physics body hands to every hit (sub_8AF5B0
+            // copies it into hit+0x3C through sub_8680E0), and the surface lookup sub_844DB0 resolves the
+            // material through it. Writing the node there gave every energize-wall hit a garbage owner:
+            // the lookup crashed (hence the SafeSub844DB0 guard) or returned no material, and the wall run
+            // that starts on contact found no surface and dropped the Prince into the wall.
+            const bool isVisual = (vt == 0x00D313C8u || vt == 0x00D318E8u);
+            if (*pWallD4 && isVisual) {
                 *reinterpret_cast<uint32_t*>(cb + 44) = *pWallD4;
             }
 
@@ -1113,20 +1145,109 @@ static bool EnergizeWall(void* eo, uint32_t flagValue, void* ctx, const char* ta
     return SetWallActive(wall, active, ctx);
 }
 
-// any component of the wall entity active (ActiveSlots 0xFF)? An idle wall must have none: the engine
-// may re-enable one when the entity is (re)added to the world
-static bool WallHasActiveComponent(void* wall) {
+// Diagnostic, read-only (wall run through energize walls): the Ballroom energize plates rebound the
+// Prince onto a Target plate placed on the wall (MagicPlateRebound.TargetEntity, e.g.
+// DLC11_PWR_Energize_005_Target, type 3). Landing there chains into that plate's use (sub_5D4F30), and
+// its launch (sub_620890, mode 4) raycasts at the target for the wall surface it will run on. This logs
+// every plate use for 8 s after an energize use, with the walls' collision state at that moment, and the
+// Prince's position each frame for the first 3.5 s.
+static const uint32_t VT_INERT_COMPONENT = 0x00D893D8;
+static const uint32_t INERT_IN_WORLD     = 237;    // sub_95AF30 sets it once the body is in the world
+static uint32_t g_traceArmAt     = 0;
+static void*    g_traceParams    = nullptr;
+static uint32_t g_traceLastFrame = 0;
+
+static void TraceWallState(const char* tag) {
+    const uint32_t now = GameTimeMs();
+    float p[3] = { 0, 0, 0 };
+    EntityPos(EnergizeActor(ADDR_ACTOR_PRINCE), p);
+    Log("[dlc] energize trace: %s at +%dms, prince (%.2f, %.2f, %.2f)", tag, MsSince(now, g_traceArmAt),
+        p[0], p[1], p[2]);
+    void**   base = nullptr;
+    uint32_t n    = 0;
     __try {
-        uint8_t* b = reinterpret_cast<uint8_t*>(wall);
-        uint32_t base = *reinterpret_cast<uint32_t*>(b + 0x80);
-        uint32_t cnt  = *reinterpret_cast<uint32_t*>(b + 0x84) & 0x3FFF;
-        if (!base || cnt > 64) return false;
-        for (uint32_t k = 0; k < cnt; ++k) {
-            uint8_t* c = *reinterpret_cast<uint8_t**>(base + 4 * k);
-            if (c && c[12] == 0xFF) return true;
+        if (g_traceParams) { base = ArrayBase(g_traceParams, 0x40); n = ArrayCount(g_traceParams, 0x40); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (!base || n > 16) return;
+    for (uint32_t i = 0; i < n; ++i) {
+        __try {
+            void* eo = base[i];
+            if (!eo) continue;
+            void* wall = DerefRefSlot(*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(eo) + EO_WALL));
+            if (!wall) continue;
+            uint8_t* b = reinterpret_cast<uint8_t*>(wall);
+            uint32_t cb  = *reinterpret_cast<uint32_t*>(b + 0x80);
+            uint32_t cnt = *reinterpret_cast<uint32_t*>(b + 0x84) & 0x3FFF;
+            int inertActive = -1, inertInWorld = -1, otherActive = 0;
+            for (uint32_t k = 0; cb && k < cnt && k < 64; ++k) {
+                uint8_t* c = *reinterpret_cast<uint8_t**>(cb + 4 * k);
+                if (!c) continue;
+                if (*reinterpret_cast<uint32_t*>(c) == VT_INERT_COMPONENT) {
+                    inertActive  = c[12];
+                    inertInWorld = c[INERT_IN_WORLD];
+                } else if (c[12] == 0xFF) {
+                    ++otherActive;
+                }
+            }
+            float slack = 0.0f; bool top = false;
+            ActorOnWall(EnergizeActor(ADDR_ACTOR_PRINCE), wall, &slack, &top);
+            Log("[dlc] energize trace:   eo=%p wall=%p inert active=%02X inWorld=%d, other active comps=%d, "
+                "prince slack=%.2f%s", eo, wall, inertActive & 0xFF, inertInWorld, otherActive, slack,
+                top ? " (on top)" : "");
+        } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    }
+}
+
+static void* g_traceCtx = nullptr;
+
+static void TraceArm(void* params, void* ctx) {
+    g_traceArmAt     = GameTimeMs();
+    g_traceParams    = params;
+    g_traceCtx       = ctx;
+    g_traceLastFrame = 0;
+}
+
+// ActiveSlots of an entity's MagicPlateComponent (vtable 0xD54350), or -1. The landing action
+// sub_5D4F30 chains into the rebound target only while the used plate's component reads 0xFF and the
+// target's does too.
+static int TracePlateActive(void* entity) {
+    __try {
+        if (!entity) return -1;
+        uint8_t* b = reinterpret_cast<uint8_t*>(entity);
+        uint32_t cb  = *reinterpret_cast<uint32_t*>(b + 0x80);
+        uint32_t cnt = *reinterpret_cast<uint32_t*>(b + 0x84) & 0x3FFF;
+        for (uint32_t k = 0; cb && k < cnt && k < 64; ++k) {
+            uint8_t* c = *reinterpret_cast<uint8_t**>(cb + 4 * k);
+            if (c && *reinterpret_cast<uint32_t*>(c) == 0x00D54350) return c[12];
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { }
-    return false;
+    return -1;
+}
+
+// a plate use seen by the dispatch hook (any plate type)
+static void TracePlateUse(uint32_t type, void* ctx, void* params) {
+    if (!g_traceArmAt || MsSince(GameTimeMs(), g_traceArmAt) > 8000) return;
+    char tag[96];
+    _snprintf_s(tag, sizeof(tag), _TRUNCATE, "plate use type=%u ctx=%p params=%p", type, ctx, params);
+    TraceWallState(tag);
+}
+
+// per frame, first 3.5 s after an energize use
+static void TraceFrame() {
+    if (!g_traceArmAt) return;
+    const uint32_t now = GameTimeMs();
+    const int32_t  t   = MsSince(now, g_traceArmAt);
+    if (t < 0 || t > 3500 || now == g_traceLastFrame) return;
+    g_traceLastFrame = now;
+    float p[3];
+    if (!EntityPos(EnergizeActor(ADDR_ACTOR_PRINCE), p)) return;
+    // MagicPlateReboundComponentParams.TargetEntity: ref slot at params+28
+    void* target = nullptr;
+    __try {
+        if (g_traceParams) target = DerefRefSlot(*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(g_traceParams) + 28));
+    } __except (EXCEPTION_EXECUTE_HANDLER) { target = nullptr; }
+    Log("[dlc] energize trace: frame +%dms prince (%.2f, %.2f, %.2f) plate active=%02X target=%p active=%02X",
+        t, p[0], p[1], p[2], TracePlateActive(g_traceCtx) & 0xFF, target, TracePlateActive(target) & 0xFF);
 }
 
 static void SafeReleaseFxRef(void** refPtr) {
@@ -1341,24 +1462,29 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         return;
     }
 
-    // initial deactivation (PS3 byte[+168] -> sub_84AA40(v1, 0)): the wall starts invisible and
-    // non-solid until the plate is bounced on. Not one-shot: a wall whose section has not streamed in
-    // yet has no scene node, SetWallActive cannot reach it, and once it streams in it stands there
-    // visible and solid (Hammam). So while the cycle is idle, any wall entity / scene node pair the
-    // deactivation has not reached yet is disabled now, including a wall that streams out and back in.
+    // initial deactivation (X360 sub_8262A7B0: byte +168 -> sub_82626C10(eo, 0)): the wall starts
+    // invisible and non-solid. Once per wall ENTITY: a wall whose section streams in later (or out and
+    // back in, Hammam) is a new entity and gets it then. Console never re-disables an idle wall because a
+    // component reads active again -- the plate's own TriggerComponent turns wall 1's InertComponent on
+    // when the Prince steps onto the plate (ActivateEvent TurnOn 0x0E5A400A on the first EnergizeObject's
+    // TargetEntity), so the launch raycast of the Target-plate flight (sub_620890 mode 4, X360
+    // sub_825B9DB0) finds the wall surface it lands the wall run on. Turning that collision back off made
+    // the raycast miss and the Prince sank into the wall.
     if (st->stage == 0) {
         void* wall = DerefRefSlot(*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(obj) + EO_WALL));
-        if (!st->initialized) {
-            st->initialized = true;
-            st->hideTriedAt = now;
+        if (!st->initialized || (wall && wall != st->disabledWall)) {
+            st->initialized  = true;
+            st->disabledWall = wall;
             Log("[dlc] energize: initial deactivation for plate ctx=%p eo=%p wall=%p", ctx, obj, wall);
-            EnergizeWall(obj, 0, ctx, "initial-disable");
-        } else if (wall && WallHasActiveComponent(wall) && MsSince(now, st->hideTriedAt) > 2000) {
-            st->hideTriedAt = now;
-            Log("[dlc] energize: idle wall=%p (eo=%p) has an active component again -- deactivating it",
-                wall, obj);
-            EnergizeWall(obj, 0, ctx, "idle re-disable");
+            if (wall) EnergizeWall(obj, 0, ctx, "initial-disable");
         }
+    }
+
+    // the arm's turn-off (X360 sub_8262A610 -> sub_82626C10(eo, 0)) is an ActivateEvent posted to the
+    // event queue, delivered after the use action's frame -- after the launch raycast has seen the wall
+    if (st->armOffAt && st->stage == 1 && now != st->armOffAt) {
+        st->armOffAt = 0;
+        EnergizeWall(obj, 0, ctx, "arm turn-off");
     }
 
     float appearT = EoDelay(obj, 0);
@@ -1381,6 +1507,7 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         }
         st->stage = 1; // Armed, waiting for AppearanceTime
         st->stageAt = now;
+        st->armOffAt = now;
         st->lastContact = 0;
         st->lastNear = 0;
         st->princeWasOn = false;
@@ -1454,6 +1581,7 @@ static void EnergizeObjectTick(void* obj, void* params, void* ctx, bool armThisP
         EnergizeWall(obj, 1, ctx, "stage A");
         FireStage(obj, params, 0, "stageA");
         SpawnFx(obj, params, ctx, 0, UID_FX_APPEAR, &st->spawnedA, "stage A");
+        if (params == g_traceParams) TraceWallState("stage A done");
         return;
     }
 
@@ -2044,13 +2172,32 @@ extern "C" __declspec(dllexport) bool EnergizeInit(const EnergizeHost* host) {
     return true;
 }
 
+// The wall cycle runs every frame, as on console: the plate's update walker calls each EnergizeObject's
+// update (X360 sub_8262A7B0) once per game update. Its deadlines are tuned to the frame -- a wall the
+// plate's launch must see is due right at the end of the bounce (1.0 s on the Ballroom plates) -- and
+// the 50 ms tick reached stage A 16-60 ms late, after the flight had been set up, so the Prince flew
+// through a wall that appeared a moment later. The host calls EnergizeFrameTick from its per-frame
+// PeekMessageA hook, at the top of the game loop and so before the Prince's update in that frame.
+static bool g_frameTickSeen = false;
+
+extern "C" __declspec(dllexport) void EnergizeFrameTick(void) {
+    g_frameTickSeen = true;
+    EnergizeTickImpl();
+    TraceFrame();
+}
+
+// 50 ms housekeeping: Cheat Engine toggles and the FX registry watch. Also runs the wall cycle for a
+// host that never calls EnergizeFrameTick.
 extern "C" __declspec(dllexport) void EnergizeTick(void) {
     __try { PlateToggleTick(); } __except (EXCEPTION_EXECUTE_HANDLER) { }
     EnergizeFxRegistryWatch();
-    EnergizeTickImpl();
+    if (!g_frameTickSeen) EnergizeTickImpl();
 }
 
 extern "C" __declspec(dllexport) void EnergizeWorldReset(void) {
+    g_traceArmAt  = 0;
+    g_traceParams = nullptr;
+    g_traceCtx    = nullptr;
     ResetEnergizeWorldState();
 }
 

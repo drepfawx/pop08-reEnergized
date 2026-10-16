@@ -33,6 +33,7 @@ struct EnergizeHost {
 
 __declspec(dllexport) bool EnergizeInit(const EnergizeHost* host);
 __declspec(dllexport) void EnergizeTick(void);
+__declspec(dllexport) void EnergizeFrameTick(void);   // every frame: the wall cycle
 __declspec(dllexport) void EnergizeWorldReset(void);
 
 typedef bool (*EnergizeInitFn)(const EnergizeHost*);

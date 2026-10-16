@@ -11,6 +11,7 @@ static BOOL WINAPI MyPeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UI
         EnergizeHostTick();
         LightTweakTick();
     }
+    EnergizeHostFrameTick();
     return g_realPeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg);
 }
 

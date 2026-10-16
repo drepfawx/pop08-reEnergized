@@ -79,10 +79,14 @@ extern "C" void __fastcall MagicPlateEnergizeComponentParamsDeserialize(void* ob
     static const uint32_t kMpArrays[4] = { 0x28, 0x30, 0x38, 0x40 };
     for (uint32_t i = 0; ok && i < 4; ++i)
         ok = ReadCountedRefArray(stream, o, kMpArrays[i], "MagicPlateEnergize array");
-    if (trace) Log("[dlc] MagicPlateEnergizeComponentParams: done, %d bytes consumed, ok=%d",
+    // +0x18 Enabled / +0x19 ManualActivation keep their authored values (read by the parent, sub_6A50E0).
+    // ManualActivation must not be forced on: the plate switch sub_6DEC90 (X360 sub_82666AB0) leaves
+    // a manual plate's MagicPlateComponent alone, so it stayed inactive and the landing action
+    // sub_5D4F30 never chained the Prince into the plate's Target -- the wall run on the energize wall.
+    if (trace) Log("[dlc] MagicPlateEnergizeComponentParams: done, %d bytes consumed, ok=%d, "
+                   "Enabled=%u ManualActivation=%u",
                    static_cast<int>(reinterpret_cast<uint8_t*>(CursorOf(stream)) -
-                                    reinterpret_cast<uint8_t*>(start)), ok ? 1 : 0);
-    o[0x19] = 1; // Mark plate active/unlocked
+                                    reinterpret_cast<uint8_t*>(start)), ok ? 1 : 0, o[0x18], o[0x19]);
 }
 
 // Classes without own fields deserialize through the parent. The parent's reference readers

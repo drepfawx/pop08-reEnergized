@@ -251,6 +251,7 @@ static void ChargeInputTick() {
 // DllMain, where LoadLibrary is unsafe); it installs its own hooks in EnergizeInit. Kill switch:
 // DLC_NO_ENERGIZE_DLL. The plate behaviour itself is opt-in inside the DLL (DLC_ENERGIZE).
 static EnergizeTickFn       g_enTick  = nullptr;
+static EnergizeTickFn       g_enFrameTick = nullptr;   // optional export; the wall cycle, every frame
 static EnergizeWorldResetFn g_enReset = nullptr;
 static bool                 g_enTried = false;
 
@@ -272,6 +273,7 @@ static void EnergizeHostTick() {
         EnergizeInitFn init = reinterpret_cast<EnergizeInitFn>(GetProcAddress(m, "EnergizeInit"));
         g_enTick  = reinterpret_cast<EnergizeTickFn>(GetProcAddress(m, "EnergizeTick"));
         g_enReset = reinterpret_cast<EnergizeWorldResetFn>(GetProcAddress(m, "EnergizeWorldReset"));
+        g_enFrameTick = reinterpret_cast<EnergizeTickFn>(GetProcAddress(m, "EnergizeFrameTick"));
         if (!init || !g_enTick || !g_enReset) {
             Log("[dlc] energize.dll is missing its exports -- init=%p tick=%p reset=%p", init, g_enTick, g_enReset);
             g_enTick = nullptr; g_enReset = nullptr; return;
@@ -285,6 +287,16 @@ static void EnergizeHostTick() {
             Log("[dlc] EnergizeTick FAULTED %08X -- disabling", GetExceptionCode());
             g_enTick = nullptr;
         }
+    }
+}
+
+// every PeekMessageA pass: the energize wall timers run per frame, as on console
+static void EnergizeHostFrameTick() {
+    if (!g_enFrameTick) return;
+    __try { g_enFrameTick(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[dlc] EnergizeFrameTick FAULTED %08X -- disabling", GetExceptionCode());
+        g_enFrameTick = nullptr;
     }
 }
 
