@@ -10,6 +10,7 @@
 #include <string>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -827,14 +828,18 @@ int main(int argc, char** argv) {
                 if (xi.out == pi.out && xi.conv && pi.conv) ++a.equal;
                 else if (xi.out.size() == pi.out.size()) {
                     ++a.samesize; if (a.ex.empty()) a.ex = k;
-                    for (size_t q = 0; q < xi.out.size(); ++q) a.difbytes += xi.out[q] != pi.out[q];
+                    size_t dd = 0;
+                    for (size_t q = 0; q < xi.out.size(); ++q) dd += xi.out[q] != pi.out[q];
+                    a.difbytes += dd;
                     a.totbytes += xi.out.size();
+                    if (std::getenv("RESCMP_BIG") && xi.out.size() > 2000 && dd * 2 > xi.out.size()) std::printf("big diff %s: %zu of %zu bytes\n", k.c_str(), dd, xi.out.size());
                 }
                 else { ++a.diffsize; if (a.ex.empty()) a.ex = k; if (a.diffsize <= 4 && std::getenv("RESCMP_LIST")) std::printf("size-diff %s: x360 %zu ps3 %zu (raw %zu / %zu)\n", k.c_str(), xi.out.size(), pi.out.size(), xi.raw, pi.raw); }
             }
-            std::printf("type\tn\tx360conv\tps3conv\tequal\tsamesize-diff\tsize-diff\tx360-only\texample\n");
+            std::printf("type\tn\tx360conv\tps3conv\tequal\tsamesize-diff\tsize-diff\tx360-only\texample\tdiff-bytes\n");
             for (auto& [th, a] : st)
-                std::printf("%08x\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%s\n", th, a.n, a.xconv, a.pconv, a.equal, a.samesize, a.diffsize, a.xonly, a.ex.c_str());
+                std::printf("%08x\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%s\t%.2f%%\n", th, a.n, a.xconv, a.pconv, a.equal, a.samesize, a.diffsize,
+                            a.xonly, a.ex.c_str(), a.totbytes ? 100.0 * double(a.difbytes) / double(a.totbytes) : 0.0);
         } else if (cmd == "meshstats" && argc >= 3) {
             // meshstats <forge> : strides of the CompiledMesh blobs inside Mesh resources
             ForgeFile ff(argv[2]);
@@ -993,7 +998,7 @@ int main(int argc, char** argv) {
             else std::printf("%d ch, %d Hz, %zu samples\n", d->ch, d->rate, d->pcm.size() / std::max(1, d->ch));
         } else if (cmd == "uidcmp" && argc >= 4) {
             // uidcmp <x360 forge> <ps3 forge> : the table hash (uid) of the same-named resources
-            auto grab = [&](const char* path, std::map<std::string, uint32_t>& out) {
+            auto grab = [&](const char* path, std::map<std::string, uint32_t>& out, std::map<std::string, uint32_t>* types = nullptr) {
                 ForgeFile ff(path);
                 const bool be = is_be(path);
                 for (auto& e : ff.entries()) {
@@ -1001,19 +1006,118 @@ int main(int argc, char** argv) {
                     Bundle b;
                     try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
                     std::map<std::string, int> occ;
-                    for (auto& r : list_resources(b, be)) out[e.name + "|" + r.name + "|" + std::to_string(occ[r.name]++)] = r.hash;
+                    for (auto& r : list_resources(b, be)) { std::string kk = e.name + "|" + r.name + "|" + std::to_string(occ[r.name]++); out[kk] = r.hash; if (types) (*types)[kk] = r.typehash.value_or(0); }
                 }
             };
-            std::map<std::string, uint32_t> xm, pm;
-            grab(argv[2], xm); grab(argv[3], pm);
+            std::map<std::string, uint32_t> xm, pm, xt;
+            grab(argv[2], xm, &xt); grab(argv[3], pm);
+            std::map<uint32_t, std::pair<size_t, size_t>> bytype;   // type -> (same, different)
             size_t same = 0, diff = 0;
             for (auto& [k, h] : xm) {
                 auto it = pm.find(k);
                 if (it == pm.end()) continue;
-                if (it->second == h) ++same;
-                else { ++diff; if (diff <= 8) std::printf("%s: x360 %08x ps3 %08x\n", k.c_str(), h, it->second); }
+                if (it->second == h) { ++same; ++bytype[xt[k]].first; }
+                else { ++bytype[xt[k]].second; ++diff; if (diff <= 8) std::printf("%s: x360 %08x ps3 %08x\n", k.c_str(), h, it->second); }
             }
+            for (auto& [t, c] : bytype) if (c.second) std::printf("  type %08x: %zu same uid, %zu different\n", t, c.first, c.second);
             std::printf("same uid %zu, different %zu\n", same, diff);
+        } else if (cmd == "findtype" && argc >= 4) {
+            // findtype <forge> <hex typehash> : which resource types embed that typehash (big-endian bytes)
+            ForgeFile ff(argv[2]);
+            const bool be = is_be(argv[2]);
+            const uint32_t want = static_cast<uint32_t>(std::stoul(argv[3], nullptr, 16));
+            uint8_t pat[4] = {uint8_t(want >> 24), uint8_t(want >> 16), uint8_t(want >> 8), uint8_t(want)};
+            std::map<uint32_t, std::pair<size_t, std::string>> by;
+            for (auto& e : ff.entries()) {
+                if (!e.has_name) continue;
+                Bundle b;
+                try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
+                for (auto& r : list_resources(b, be)) {
+                    const uint8_t* s = b.body.data.data() + r.body_off;
+                    for (size_t k = 0; k + 4 <= r.size; ++k)
+                        if (std::memcmp(s + k, pat, 4) == 0) {
+                            auto& v = by[r.typehash.value_or(0)];
+                            if (!v.first++) v.second = e.name + "|" + r.name;
+                            break;
+                        }
+                }
+            }
+            for (auto& [t, v] : by) std::printf("resource type %08x: %zu resources, e.g. %s\n", t, v.first, v.second.c_str());
+        } else if (cmd == "uidfind" && argc >= 4) {
+            // uidfind <forge> <hex uid> : which resource carries that table hash
+            ForgeFile ff(argv[2]);
+            const bool be = is_be(argv[2]);
+            const uint32_t want = static_cast<uint32_t>(std::stoul(argv[3], nullptr, 16));
+            for (auto& e : ff.entries()) {
+                if (!e.has_name) continue;
+                Bundle b;
+                try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
+                for (auto& r : list_resources(b, be))
+                    if (r.hash == want) std::printf("%s|%s type %08x size %u\n", e.name.c_str(), r.name.c_str(), r.typehash.value_or(0), r.size);
+            }
+        } else if (cmd == "meshmap" && argc >= 4) {
+            // meshmap <x360 forge> <ps3 forge> : which Xbox 360 vertex byte equals which PS3 byte, over every Mesh
+            auto grab = [&](const char* path, std::map<std::string, Bytes>& out) {
+                ForgeFile ff(path);
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
+                    for (auto& r : list_resources(b, true)) {
+                        if (r.typehash.value_or(0) != 0x415d9568) continue;
+                        const uint8_t* s = b.body.data.data() + r.body_off;
+                        for (size_t k = 0; k + 60 < r.size; ++k)
+                            if (s[k] == 0xfc && s[k + 1] == 0x9e && s[k + 2] == 0x15 && s[k + 3] == 0x95) {
+                                uint32_t len = be32(s + k + 48);
+                                if (k + 52 + len <= r.size) out[e.name + "|" + r.name] = Bytes(s + k + 4, s + k + 52 + len);
+                                break;
+                            }
+                    }
+                }
+            };
+            std::map<std::string, Bytes> xm, pm;
+            grab(argv[2], xm); grab(argv[3], pm);
+            for (uint32_t stride : {28u, 12u, 40u}) {
+                std::vector<std::array<std::array<size_t, 40>, 40>> cnt(1);
+                std::array<size_t, 40> total{};
+                size_t pairs = 0;
+                for (auto& [key, xb] : xm) {
+                    auto it = pm.find(key);
+                    if (it == pm.end() || xb.size() < 60 || it->second.size() < 60) continue;
+                    // blob = [size][stride][s0size][isize]... after the typehash: dwords at +4 (size), +8.. -> see header layout
+                    uint32_t st = be32(&xb[8]), s0 = be32(&xb[12]);
+                    if (st != stride || s0 % st) continue;
+                    uint32_t ps0 = be32(&it->second[12]);
+                    if (ps0 != s0) continue;
+                    const uint8_t* xv = &xb[48];
+                    const uint8_t* pv = &it->second[48];
+                    size_t n = s0 / st;
+                    if (48 + n * st > xb.size() || 48 + n * st > it->second.size()) continue;
+                    const size_t K = stride == 12 ? 6 : 8;
+                    std::multimap<std::string, size_t> idx;
+                    for (size_t v = 0; v < n; ++v) idx.insert({std::string(reinterpret_cast<const char*>(pv + v * st), K), v});
+                    ++pairs;
+                    for (size_t v = 0; v < n; ++v) {
+                        auto r = idx.equal_range(std::string(reinterpret_cast<const char*>(xv + v * st), K));
+                        if (r.first == r.second || std::distance(r.first, r.second) != 1) continue;
+                        const uint8_t* q = pv + r.first->second * st;
+                        for (uint32_t a = 0; a < st; ++a) {
+                            ++total[a];
+                            for (uint32_t b2 = 0; b2 < st; ++b2) if (q[a] == xv[v * st + b2]) ++cnt[0][a][b2];
+                        }
+                    }
+                }
+                std::printf("stride %u: %zu meshes\n", stride, pairs);
+                for (uint32_t a = 0; a < stride; ++a) {
+                    std::printf("  ps3 byte %2u:", a);
+                    // list the three best x360 positions
+                    std::vector<std::pair<size_t, uint32_t>> best;
+                    for (uint32_t b2 = 0; b2 < stride; ++b2) best.push_back({cnt[0][a][b2], b2});
+                    std::sort(best.rbegin(), best.rend());
+                    for (int k = 0; k < 3; ++k) std::printf("  x360[%u]=%.1f%%", best[k].second, total[a] ? 100.0 * best[k].first / total[a] : 0.0);
+                    std::printf("\n");
+                }
+            }
         } else if (cmd == "rawres" && argc >= 6) {
             // rawres <forge> <bundle> <typehash hex|*> <nth> [out]   raw (unconverted) resource; lists when no out
             ForgeFile ff(argv[2]);

@@ -1357,11 +1357,16 @@ void Converter::fix_compiled_mesh_blob(size_t o0) {
     if (x360) {
         // Xenos stores the byte-vector dwords (normals, tangents, colour) reversed against the PS3 order;
         // put them back, then the PS3 permutations below apply unchanged.
-        const std::vector<size_t> rev_dwords = stride == 28 ? std::vector<size_t>{2, 3, 4}
+        // (measured against the PS3 vertices of all 2185 DLC meshes: every byte of every stride maps one to one)
+        const std::vector<size_t> rev_dwords = stride == 28 ? std::vector<size_t>{2, 3}
                                              : stride == 40 ? std::vector<size_t>{3, 4, 5} : std::vector<size_t>{2};
         if (s0 + nverts * stride > buf.size()) throw PyError{};
-        for (size_t v = 0; v < nverts; ++v)
+        for (size_t v = 0; v < nverts; ++v) {
             for (size_t dw : rev_dwords) rev4(buf, s0 + v * stride + dw * 4);
+            // the vertex colour dword of the 28-byte layout is rotated by a byte, not reversed
+            if (stride == 28 && s0 + v * stride + 20 <= buf.size())
+                std::rotate(buf.begin() + s0 + v * stride + 16, buf.begin() + s0 + v * stride + 17, buf.begin() + s0 + v * stride + 20);
+        }
     }
     if (stride == 28) perm_region(buf, s0, nverts, PERM_S0_28);
     else if (stride == 40) perm_region(buf, s0, nverts, PERM_S0_40);
@@ -1492,6 +1497,8 @@ void Converter::fix_compiled_mesh_instance_blob(size_t o0) {
     for (size_t q = base; q < base + 16; q += 4) rev4(buf, q);
     size_t end = base + size;
     size_t vb_end = std::min<size_t>(base + 16 + vb_size, end);
+    // Xbox 360: every vertex dword is rotated by a byte against the PS3 one (measured on the DLC's mesh instances)
+    if (x360) for (size_t q = base + 16; q + 3 < vb_end; q += 4) std::rotate(buf.begin() + q, buf.begin() + q + 1, buf.begin() + q + 4);
     for (size_t q = base + 16; q + 3 < vb_end; q += 4) std::swap(buf[q], buf[q + 2]);
 }
 
@@ -1502,6 +1509,7 @@ void Converter::fix_compiled_environment_mesh_instance_blob(size_t o0) {
     size_t base = o0 + 4;
     if (size < 20 || base + size > buf.size()) return;
     for (size_t q = base; q < std::min<size_t>(base + 20, base + size - 3); q += 4) rev4(buf, q);
+    if (x360) for (size_t q = base + 20; q + 3 < base + size; q += 4) std::rotate(buf.begin() + q, buf.begin() + q + 1, buf.begin() + q + 4);
     for (size_t q = base + 20; q + 3 < base + size; q += 4) std::swap(buf[q], buf[q + 2]);
 }
 
@@ -1518,6 +1526,7 @@ void Converter::fix_compiled_grass_pattern_blob(size_t o0) {
         size_t vp = base + 24 + i * stride;
         rev4(buf, vp);
         rev4(buf, vp + 4);
+        if (x360) std::rotate(buf.begin() + vp + 8, buf.begin() + vp + 9, buf.begin() + vp + 12);   // Xbox 360 colour: ARGB, PS3: RGBA
         std::swap(buf[vp + 8], buf[vp + 10]);
         for (size_t w = 12; w < 44; w += 4) rev4(buf, vp + w);
     }
@@ -1554,6 +1563,7 @@ void Converter::fix_compiled_grass_instance_blob(size_t o0) {
         size_t lim = std::min(inst_end, pl.size());
         for (size_t q = inst_start; q + 11 < lim; q += 12) {
             app16le(o, be16(&pl[q])); app16le(o, be16(&pl[q + 2]));
+            if (x360) std::rotate(pl.begin() + q, pl.begin() + q + 1, pl.begin() + q + 4);   // Xbox 360 colour dword: ARGB, PS3: RGBA
             o.push_back(pl[q + 6]); o.push_back(pl[q + 5]); o.push_back(pl[q + 4]); o.push_back(pl[q + 7]);
             app16le(o, be16(&pl[q + 8])); app16le(o, be16(&pl[q + 10]));
         }
