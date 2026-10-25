@@ -894,12 +894,13 @@ int main(int argc, char** argv) {
         } else if (cmd == "sbdump" && argc >= 6) {
             // sbdump <forge> <bundle> <resource name> <outdir> : every SoundBao blob of the resource, as <name>_<j>.bin
             ForgeFile ff(argv[2]);
+            const bool be = is_be(argv[2]);
             const ForgeEntry* e = ff.find(argv[3]);
             if (!e) throw FormatError("no such bundle");
-            Bundle b = parse_bundle(ff.read_resource(*e), true);
-            for (auto& r : list_resources(b, true)) {
+            Bundle b = parse_bundle(ff.read_resource(*e), be);
+            for (auto& r : list_resources(b, be)) {
                 if (r.typehash.value_or(0) != kSoundBaoTh || r.name != argv[4]) continue;
-                auto blobs = sb::walk_blobs(b.body.data, r.body_off, true);
+                auto blobs = sb::walk_blobs(b.body.data, r.body_off, be);
                 for (size_t j = 0; j < blobs.size(); ++j) {
                     write_file(std::string(argv[5]) + "/" + r.name + "_" + std::to_string(j) + ".bin", blobs[j].data);
                     const Bytes& d = blobs[j].data;
@@ -952,17 +953,18 @@ int main(int argc, char** argv) {
             // sbnames <x360 forge> <ps3 forge> : SoundBao resources present on one platform only
             auto grab = [&](const char* path, std::map<std::string, std::vector<std::string>>& out) {
                 ForgeFile ff(path);
+                const bool be = is_be(path);
                 for (auto& e : ff.entries()) {
                     if (!e.has_name) continue;
                     Bundle b;
-                    try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
-                    for (auto& r : list_resources(b, true)) {
+                    try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
+                    for (auto& r : list_resources(b, be)) {
                         if (r.typehash.value_or(0) != kSoundBaoTh) continue;
                         std::string desc;
                         try {
-                            for (auto& bl : sb::walk_blobs(b.body.data, r.body_off, true)) {
+                            for (auto& bl : sb::walk_blobs(b.body.data, r.body_off, be)) {
                                 char t[64];
-                                std::snprintf(t, sizeof t, "[%02x/%u]", bl.data.size() > 0x20 ? be32(&bl.data[0x20]) >> 24 : 0, bl.data.size() > 0x2c ? be32(&bl.data[0x2c]) : 0);
+                                std::snprintf(t, sizeof t, "[%02x/%u]", bl.data.size() > 0x20 ? (be ? be32(&bl.data[0x20]) : (bl.data[0x20] | (bl.data[0x21] << 8) | (bl.data[0x22] << 16) | (uint32_t(bl.data[0x23]) << 24))) >> 24 : 0, 0u);
                                 desc += t;
                             }
                         } catch (...) {}
@@ -983,6 +985,45 @@ int main(int argc, char** argv) {
             std::printf("both %zu, x360-only %zu, ps3-only %zu, occurrence-count differs %zu\n", both, xo, po, dupdiff);
             std::printf("x360-only kinds:\n"); for (auto& [k, c] : xonly_kinds) if (c > 2) std::printf("  %s %zu\n", k.c_str(), c);
             std::printf("ps3-only kinds:\n"); for (auto& [k, c] : ponly_kinds) if (c > 2) std::printf("  %s %zu\n", k.c_str(), c);
+        } else if (cmd == "sbdiff" && argc >= 4) {
+            // sbdiff <forge A> <forge B> : SoundBao blobs of the same resources, compared byte for byte (PC forges)
+            auto grab = [&](const char* path, std::map<std::string, std::vector<Bytes>>& out) {
+                ForgeFile ff(path);
+                const bool be = is_be(path);
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
+                    std::map<std::string, int> occ;
+                    for (auto& r : list_resources(b, be)) {
+                        if (r.typehash.value_or(0) != kSoundBaoTh) continue;
+                        std::vector<Bytes> bl;
+                        try { for (auto& x : sb::walk_blobs(b.body.data, r.body_off, be)) bl.push_back(std::move(x.data)); } catch (...) {}
+                        out[e.name + "|" + r.name + "|" + std::to_string(occ[r.name]++)] = std::move(bl);
+                    }
+                }
+            };
+            std::map<std::string, std::vector<Bytes>> am, bm;
+            grab(argv[2], am); grab(argv[3], bm);
+            size_t same = 0, diff = 0, ona = 0, onb = 0;
+            std::map<std::string, std::pair<size_t, std::string>> kinds;
+            for (auto& [k, av] : am) {
+                auto it = bm.find(k);
+                if (it == bm.end()) { ++ona; continue; }
+                {   // the content hash (0x08..0x18) is the console build's own: compare everything else
+                    auto strip = [](std::vector<Bytes> v) { for (auto& b2 : v) if (b2.size() > 0x18) std::fill(b2.begin() + 8, b2.begin() + 0x18, 0); return v; };
+                    if (strip(av) == strip(it->second)) { ++same; continue; }
+                }
+                ++diff;
+                const Bytes* a0 = av.empty() ? nullptr : &av[0];
+                char kind[96] = "empty";
+                if (a0 && a0->size() > 0x30) std::snprintf(kind, sizeof kind, "class %02x sub %u", (*a0)[0x23], uint32_t((*a0)[0x2c]) | (uint32_t((*a0)[0x2d]) << 8) | (uint32_t((*a0)[0x2e]) << 16) | (uint32_t((*a0)[0x2f]) << 24));
+                auto& kv = kinds[kind];
+                if (!kv.first++) kv.second = k;
+            }
+            for (auto& [k, b2] : bm) if (!am.count(k)) ++onb;
+            std::printf("same %zu, different %zu, only in A %zu, only in B %zu\n", same, diff, ona, onb);
+            for (auto& [kind, v] : kinds) std::printf("  differing %-16s %6zu  e.g. %s\n", kind.c_str(), v.first, v.second.c_str());
         } else if (cmd == "xmadec" && argc >= 4) {
             // xmadec <record.bin> <companion.bin> : decode one Xbox 360 sound through vgmstream-cli
             Bytes rec = read_file(argv[2]), comp = read_file(argv[3]);

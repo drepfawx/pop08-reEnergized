@@ -158,9 +158,11 @@ std::optional<XmaDecoded> vgmstream_decode(const Bytes& record, const Bytes& com
     return out;
 }
 
-std::optional<XmaDecoded> vgmstream_decode_xma1_stream(const Bytes& stream, int channels, int rate, size_t samples) {
+namespace {
+// raw XMA1 data (stream.size() - start bytes of packets at `start`) through vgmstream with a TXTH sidecar
+std::optional<XmaDecoded> decode_xma1_txth(const Bytes& stream, size_t start, int channels, int rate, size_t samples) {
     std::string exe = vgmstream_path();
-    if (exe.empty() || stream.size() <= 32) return std::nullopt;
+    if (exe.empty() || stream.size() <= start) return std::nullopt;
     fs::path dir = make_temp_dir();
     fs::path bin = dir / "stream.bin", txth = dir / "stream.bin.txth", wav = dir / "out.wav";
     auto put = [&](const fs::path& p, const void* d, size_t n) {
@@ -170,8 +172,6 @@ std::optional<XmaDecoded> vgmstream_decode_xma1_stream(const Bytes& stream, int 
         fclose(f);
         return true;
     };
-    // after the 32-byte XMAWAVEFORMAT comes a seek table (the remainder), then whole 2048-byte XMA packets
-    const size_t start = 32 + (stream.size() - 32) % 2048;
     char t[256];
     int n = std::snprintf(t, sizeof t, "codec = XMA1\r\nchannels = %d\r\nsample_rate = %d\r\nstart_offset = %zu\r\ndata_size = %zu\r\nnum_samples = %zu\r\n",
                           channels, rate, start, stream.size() - start, samples);
@@ -185,6 +185,17 @@ std::optional<XmaDecoded> vgmstream_decode_xma1_stream(const Bytes& stream, int 
     std::error_code ec;
     fs::remove_all(dir, ec);
     return out;
+}
+}  // namespace
+
+std::optional<XmaDecoded> vgmstream_decode_xma1_stream(const Bytes& stream, int channels, int rate, size_t samples) {
+    // after the 32-byte XMAWAVEFORMAT comes a seek table (the remainder), then whole 2048-byte XMA packets
+    if (stream.size() <= 32) return std::nullopt;
+    return decode_xma1_txth(stream, 32 + (stream.size() - 32) % 2048, channels, rate, samples);
+}
+
+std::optional<XmaDecoded> vgmstream_decode_xma1_raw(const Bytes& data, int channels, int rate, size_t samples) {
+    return decode_xma1_txth(data, data.size() % 2048, channels, rate, samples);
 }
 
 }  // namespace pop::audio

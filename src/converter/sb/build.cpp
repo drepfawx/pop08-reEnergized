@@ -1092,8 +1092,10 @@ int build_all(const Inputs& in) {
             if (fopen_s(&rf, (fs::path(in.out_dir) / "records.txt").string().c_str(), "w") == 0 && rf) {
                 for (auto& a : c.recs_list) {
                     const Product* p = c.product(a.key);
-                    std::fprintf(rf, "%d|%s|%s|%d|%d\t%s\t%s\t%s\t%s\n", a.key.r.forge, a.key.r.bundle.c_str(), a.key.r.res.c_str(), a.key.r.occ, a.key.j,
-                                 a.verdict.c_str(), a.status.c_str(), p ? p->kind.c_str() : "-", p ? p->how.c_str() : "");
+                    auto tw = c.twin.find(a.key);
+                    std::fprintf(rf, "%d|%s|%s|%d|%d\t%s\t%s\t%s\t%s\t%08x\t%08x\t%s\n", a.key.r.forge, a.key.r.bundle.c_str(), a.key.r.res.c_str(), a.key.r.occ, a.key.j,
+                                 a.verdict.c_str(), a.status.c_str(), p ? p->kind.c_str() : "-", p ? p->how.c_str() : "", a.cid,
+                                 tw != c.twin.end() ? L(tw->second, 0x44) : 0u, a.lang ? a.lang->c_str() : "");
                 }
                 std::fclose(rf);
             }

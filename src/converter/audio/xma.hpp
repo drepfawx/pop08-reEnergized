@@ -31,4 +31,9 @@ std::optional<XmaDecoded> vgmstream_decode(const Bytes& record, const Bytes& com
 // streams are stored like this). The stream is handed to vgmstream-cli with a TXTH sidecar describing it.
 std::optional<XmaDecoded> vgmstream_decode_xma1_stream(const Bytes& stream, int channels, int rate, size_t samples);
 
+// Decode raw XMA1 packets without any header (an optional seek table in front, then 2048-byte packets), the
+// way a BAO companion holds them. Used where the record + companion cannot be handed to vgmstream as they are,
+// e.g. when the data is a memory prefetch joined to its streamed rest.
+std::optional<XmaDecoded> vgmstream_decode_xma1_raw(const Bytes& data, int channels, int rate, size_t samples);
+
 }  // namespace pop::audio

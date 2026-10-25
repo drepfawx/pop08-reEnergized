@@ -78,21 +78,43 @@ LazyStreamed::LazyStreamed(const std::string& p) : path(p) {
     if (!rd(0, hdr, sizeof hdr) || std::memcmp(hdr, "scimitar", 8) != 0) { fclose(f); throw FormatError(p + ": not a forge"); }
     uint64_t io;
     std::memcpy(&io, hdr + 0xD, 8);
-    for (size_t k = 0;; ++k) {
-        uint64_t o = io + 0x68 + k * 16;
-        uint8_t ent[16];
-        if (o + 16 > fsize || !rd(o, ent, 16)) break;
-        uint64_t off;
-        uint32_t uid, size;
-        std::memcpy(&off, ent, 8);
-        std::memcpy(&uid, ent + 8, 4);
-        std::memcpy(&size, ent + 12, 4);
-        uint8_t fd[0x180 + 8];
-        size_t avail = static_cast<size_t>(std::min<uint64_t>(sizeof fd, off + 8 <= fsize ? fsize - off : 0));
-        if (!off || off + 8 > fsize || !rd(off, fd, avail) || std::memcmp(fd, "FILEDATA", 8) != 0) break;
-        size_t e = 8;
-        while (e < avail && fd[e]) ++e;
-        entries.push_back({off, uid, size, std::string(reinterpret_cast<char*>(fd + 8), e - 8)});
+    // The entry table is chunked: the first holds up to 5000 slots at io + 0x68; a forge that grew past that (the
+    // retail language forges: 6260 entries) points to the next chunk at io + 0x38, whose header (8 bytes in) gives
+    // where its table starts. Stopping at the first chunk lost ~1260 retail sounds per language.
+    auto walk = [&](uint64_t table) {
+        for (size_t k = 0;; ++k) {
+            uint64_t o = table + k * 16;
+            uint8_t ent[16];
+            if (o + 16 > fsize || !rd(o, ent, 16)) break;
+            uint64_t off;
+            uint32_t uid, size;
+            std::memcpy(&off, ent, 8);
+            std::memcpy(&uid, ent + 8, 4);
+            std::memcpy(&size, ent + 12, 4);
+            uint8_t fd[0x180 + 8];
+            size_t avail = static_cast<size_t>(std::min<uint64_t>(sizeof fd, off + 8 <= fsize ? fsize - off : 0));
+            if (!off || off + 8 > fsize || !rd(off, fd, avail) || std::memcmp(fd, "FILEDATA", 8) != 0) break;
+            size_t e = 8;
+            while (e < avail && fd[e]) ++e;
+            entries.push_back({off, uid, size, std::string(reinterpret_cast<char*>(fd + 8), e - 8)});
+        }
+    };
+    walk(io + 0x68);
+    {
+        uint64_t next = 0;
+        uint8_t np[8];
+        if (rd(io + 0x38, np, 8)) std::memcpy(&next, np, 8);
+        for (int chunk = 0; chunk < 16 && next && next + 0x10 <= fsize; ++chunk) {
+            uint8_t hd[0x10];
+            if (!rd(next, hd, sizeof hd)) break;
+            uint64_t table = 0;
+            std::memcpy(&table, hd + 8, 8);
+            if (!table || table >= fsize) break;
+            const size_t before = entries.size();
+            walk(table);
+            if (entries.size() == before) break;
+            break;   // the header of a third chunk is not known; the retail forges have two
+        }
     }
     fclose(f);
     for (size_t i = 0; i < entries.size(); ++i) {
@@ -214,7 +236,7 @@ std::vector<int16_t> render_loop(const std::vector<int16_t>& one, int ch, size_t
 }
 
 // ---- src_audio.decode (vgmstream semantics) ----
-std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull) {
+std::optional<Decoded> decode_impl(const Bytes& rec, const Bytes& compfull, const std::string& how) {
     uint32_t codec = B(rec, 0x8c), ch = B(rec, 0x6c), rate = B(rec, 0x74);
     if (compfull.size() < 0x28) return std::nullopt;
     const uint8_t* data = compfull.data() + 0x28;
@@ -240,7 +262,11 @@ std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull) {
         return Decoded{std::move(pcm), static_cast<int>(ch), static_cast<int>(rate), n};
     }
     if (codec == 5) {   // Xbox 360 XMA: vgmstream-cli renders it (loops included, like it did for the PS3 ATRAC3 build)
-        auto d = audio::vgmstream_decode(rec, compfull);
+        // a memory prefetch joined to its streamed rest is not a file vgmstream can open next to the record (it would
+        // stop at the join): feed it the joined packets as one raw stream instead
+        std::optional<audio::XmaDecoded> d;
+        if (how == "prefetch+stream") d = audio::vgmstream_decode_xma1_raw(Bytes(compfull.begin() + 0x28, compfull.end()), static_cast<int>(ch), static_cast<int>(rate), ns);
+        else d = audio::vgmstream_decode(rec, compfull);
         if (!d || d->ch < 1) return std::nullopt;
         size_t n = d->pcm.size() / d->ch;
         return Decoded{std::move(d->pcm), d->ch, d->rate, n};
@@ -252,6 +278,23 @@ std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull) {
         return Decoded{std::move(one), static_cast<int>(ch), static_cast<int>(rate), n};
     }
     return std::nullopt;
+}
+
+// DEV (POP2K8_AUDLOG): one line per decoded sound -- id, codec, length, and how much of the tail is silent
+std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull, const std::string& how) {
+    auto d = decode_impl(rec, compfull, how);
+    if (d && std::getenv("POP2K8_AUDLOG")) {
+        size_t n = d->pcm.size() / std::max(1, d->ch), last = n;
+        while (last > 0) {
+            bool zero = true;
+            for (int k = 0; k < d->ch && zero; ++k) zero = std::abs(d->pcm[(last - 1) * d->ch + k]) < 8;
+            if (!zero) break;
+            --last;
+        }
+        std::fprintf(stderr, "AUDLEN %08x codec %u rate %d ch %d total %zu tail_silence %zu rec_ns %u rec_rate %u loop_end %u how %s\n", B(rec, 0x28), B(rec, 0x8c), d->rate, d->ch, n, n - last,
+                     B(rec, 0x7c), B(rec, 0x74), B(rec, 0x84), how.c_str());
+    }
+    return d;
 }
 
 Bytes swap_rec_pc(const Bytes& ps3) {
@@ -627,7 +670,7 @@ ProductResult make_products(const ProductInputs& in) {
             prods[wi] = std::move(p);
             return;
         }
-        auto d = decode(b, *comp);
+        auto d = decode(b, *comp, how);
         if (!d) {
             p.kind = "decode_fail";
             p.how = how;
