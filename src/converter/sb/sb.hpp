@@ -56,7 +56,9 @@ struct AudioRec {
 };
 
 struct Inputs {
-    std::string ps3_dlc_dir;                  // dataps3_dlcworld.forge, dataps3_lod_dlc.forge, streamed *_dlc
+    std::string ps3_dlc_dir;                  // the console DLC folder: dataps3_* (PS3) or Data360_* (Xbox 360) forges
+    bool x360 = false;                        // set by detect_platform(): the folder holds Xbox 360 files
+    std::optional<std::string> vgmstream;     // folder (or exe) of vgmstream-cli, which decodes the Xbox 360 XMA audio
     std::string retail_dir;                   // PC install
     std::optional<std::string> ps3_base_dir;  // optional: PS3 base game (audio for 453 records)
     std::string out_dir;
@@ -64,6 +66,9 @@ struct Inputs {
     bool check_products = false;              // DEV: compute products in C++ and diff with dev_products
     int threads = 0;
 };
+
+// true if `dir` holds the Xbox 360 DLC forges (Data360_DLCWorld.forge), false for the PS3 ones
+bool is_x360_dir(const std::string& dir);
 
 // Build every output forge. Returns 0 on success.
 int build_all(const Inputs& in);

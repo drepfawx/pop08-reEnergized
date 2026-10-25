@@ -30,6 +30,7 @@ struct ProductInputs {
     const std::map<BlobKey, Bytes>* twin;
     Retail* retail;
     std::string ps3_dlc_dir;
+    bool x360 = false;
     std::optional<std::string> ps3_base_dir;
     int threads = 0;
 };

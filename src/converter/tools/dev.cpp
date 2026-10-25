@@ -23,6 +23,7 @@
 #include "core/resources.hpp"
 #include "core/xenon_texture.hpp"
 #include "audio/atrac3.hpp"
+#include "audio/xma.hpp"
 #include "audio/resample.hpp"
 #include "audio/vorbis.hpp"
 #include "sb/sb.hpp"
@@ -942,6 +943,77 @@ int main(int argc, char** argv) {
             }
             write_converted_forge(src, converted, argv[3]);
             std::printf("%zu bundles, %zu resources converted, %zu copied raw -> %s\n", nbundles, nconv, nraw, argv[3]);
+        } else if (cmd == "sbnames" && argc >= 4) {
+            // sbnames <x360 forge> <ps3 forge> : SoundBao resources present on one platform only
+            auto grab = [&](const char* path, std::map<std::string, std::vector<std::string>>& out) {
+                ForgeFile ff(path);
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
+                    for (auto& r : list_resources(b, true)) {
+                        if (r.typehash.value_or(0) != kSoundBaoTh) continue;
+                        std::string desc;
+                        try {
+                            for (auto& bl : sb::walk_blobs(b.body.data, r.body_off, true)) {
+                                char t[64];
+                                std::snprintf(t, sizeof t, "[%02x/%u]", bl.data.size() > 0x20 ? be32(&bl.data[0x20]) >> 24 : 0, bl.data.size() > 0x2c ? be32(&bl.data[0x2c]) : 0);
+                                desc += t;
+                            }
+                        } catch (...) {}
+                        out[e.name + "|" + r.name].push_back(desc);
+                    }
+                }
+            };
+            std::map<std::string, std::vector<std::string>> xm, pm;
+            grab(argv[2], xm); grab(argv[3], pm);
+            std::map<std::string, size_t> xonly_kinds, ponly_kinds;
+            size_t xo = 0, po = 0, both = 0, dupdiff = 0;
+            for (auto& [k, v] : xm) {
+                auto it = pm.find(k);
+                if (it == pm.end()) { ++xo; if (xo <= 6) std::printf("x360 only: %s %s\n", k.c_str(), v[0].c_str()); ++xonly_kinds[v[0]]; }
+                else { ++both; if (it->second.size() != v.size()) ++dupdiff; }
+            }
+            for (auto& [k, v] : pm) if (!xm.count(k)) { ++po; if (po <= 6) std::printf("ps3 only: %s %s\n", k.c_str(), v[0].c_str()); ++ponly_kinds[v[0]]; }
+            std::printf("both %zu, x360-only %zu, ps3-only %zu, occurrence-count differs %zu\n", both, xo, po, dupdiff);
+            std::printf("x360-only kinds:\n"); for (auto& [k, c] : xonly_kinds) if (c > 2) std::printf("  %s %zu\n", k.c_str(), c);
+            std::printf("ps3-only kinds:\n"); for (auto& [k, c] : ponly_kinds) if (c > 2) std::printf("  %s %zu\n", k.c_str(), c);
+        } else if (cmd == "xmadec" && argc >= 4) {
+            // xmadec <record.bin> <companion.bin> : decode one Xbox 360 sound through vgmstream-cli
+            Bytes rec = read_file(argv[2]), comp = read_file(argv[3]);
+            if (!audio::vgmstream_available()) throw FormatError("vgmstream-cli not found (set POP2K8_VGMSTREAM)");
+            auto d = audio::vgmstream_decode(rec, comp);
+            if (!d) std::printf("decode failed\n");
+            else std::printf("%d ch, %d Hz, %zu samples\n", d->ch, d->rate, d->pcm.size() / std::max(1, d->ch));
+        } else if (cmd == "xmastream" && argc >= 6) {
+            // xmastream <raw stream> <channels> <rate> <samples> : decode one raw XMA1 stream (32-byte header first)
+            Bytes s = read_file(argv[2]);
+            auto d = audio::vgmstream_decode_xma1_stream(s, std::stoi(argv[3]), std::stoi(argv[4]), std::stoull(argv[5]));
+            if (!d) std::printf("decode failed\n");
+            else std::printf("%d ch, %d Hz, %zu samples\n", d->ch, d->rate, d->pcm.size() / std::max(1, d->ch));
+        } else if (cmd == "uidcmp" && argc >= 4) {
+            // uidcmp <x360 forge> <ps3 forge> : the table hash (uid) of the same-named resources
+            auto grab = [&](const char* path, std::map<std::string, uint32_t>& out) {
+                ForgeFile ff(path);
+                const bool be = is_be(path);
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
+                    std::map<std::string, int> occ;
+                    for (auto& r : list_resources(b, be)) out[e.name + "|" + r.name + "|" + std::to_string(occ[r.name]++)] = r.hash;
+                }
+            };
+            std::map<std::string, uint32_t> xm, pm;
+            grab(argv[2], xm); grab(argv[3], pm);
+            size_t same = 0, diff = 0;
+            for (auto& [k, h] : xm) {
+                auto it = pm.find(k);
+                if (it == pm.end()) continue;
+                if (it->second == h) ++same;
+                else { ++diff; if (diff <= 8) std::printf("%s: x360 %08x ps3 %08x\n", k.c_str(), h, it->second); }
+            }
+            std::printf("same uid %zu, different %zu\n", same, diff);
         } else if (cmd == "rawres" && argc >= 6) {
             // rawres <forge> <bundle> <typehash hex|*> <nth> [out]   raw (unconverted) resource; lists when no out
             ForgeFile ff(argv[2]);

@@ -10,6 +10,7 @@
 
 #include "audio/adpcm.hpp"
 #include "audio/atrac3.hpp"
+#include "audio/xma.hpp"
 #include "audio/resample.hpp"
 #include "audio/vorbis.hpp"
 #include "sb/util.hpp"
@@ -134,6 +135,7 @@ struct Ctx {
     std::map<BlobKey, size_t> nblobs;
     // s3/src_audio: DLC companions (+ nothing from the base: never decisive, see header note)
     std::map<std::pair<uint32_t, int64_t>, std::vector<const Bytes*>> comp_s3;   // (id, tag)
+    std::map<std::pair<uint32_t, int64_t>, std::vector<const Bytes*>> comp_tw;   // the same, only blobs that are twins of retail data
     std::map<uint32_t, std::vector<std::pair<int64_t, const Bytes*>>> comp;       // id -> (tag, blob)
     // retail streamed (rs) and PS3 streamed (ds / base)
     std::map<std::string, std::unique_ptr<LazyStreamed>> rs, ds, bs;
@@ -236,6 +238,12 @@ std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull) {
                                         ns, loop, ls, le, rate);
         size_t n = pcm.size() / ch;
         return Decoded{std::move(pcm), static_cast<int>(ch), static_cast<int>(rate), n};
+    }
+    if (codec == 5) {   // Xbox 360 XMA: vgmstream-cli renders it (loops included, like it did for the PS3 ATRAC3 build)
+        auto d = audio::vgmstream_decode(rec, compfull);
+        if (!d || d->ch < 1) return std::nullopt;
+        size_t n = d->pcm.size() / d->ch;
+        return Decoded{std::move(d->pcm), d->ch, d->rate, n};
     }
     if (codec == 3) {
         auto one = audio::ubi_ima_decode(data, len, static_cast<int>(ch), loop ? le : ns);
@@ -421,6 +429,7 @@ ProductResult make_products(const ProductInputs& in) {
                     auto id = blob_id(r.key.res, bl, true);
                     if (id) {
                         c.comp_s3[{*id, b.tag}].push_back(&bl);
+                        if (in.twin->count(k)) c.comp_tw[{*id, b.tag}].push_back(&bl);
                         c.comp[*id].push_back({b.tag, &bl});
                     }
                 }
@@ -435,13 +444,17 @@ ProductResult make_products(const ProductInputs& in) {
     c.rs["Common"] = std::make_unique<LazyStreamed>(rpath("DataPC_StreamedSounds.forge"));
     for (int i = 0; i < 5; ++i) c.rs[kLangs[i]] = std::make_unique<LazyStreamed>(rpath(std::string("DataPC_StreamedSounds") + kCaps[i] + ".forge"));
     auto lower = [](std::string s) { for (auto& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch))); return s; };
-    c.ds["Common"] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / "dataps3_streamedsounds_dlc.forge").string());
+    // streamed forge file name: dataps3_streamedsounds<lang>[_dlc].forge (PS3) / Data360_StreamedSounds<Lang>[_dlc].forge (Xbox 360)
+    auto sname = [&](const std::string& cap, const char* suffix) {
+        return in.x360 ? "Data360_StreamedSounds" + cap + suffix : "dataps3_streamedsounds" + lower(cap) + suffix;
+    };
+    c.ds["Common"] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / sname("", "_dlc.forge")).string());
     for (int i = 0; i < 5; ++i)
-        c.ds[kLangs[i]] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / ("dataps3_streamedsounds" + lower(kCaps[i]) + "_dlc.forge")).string());
+        c.ds[kLangs[i]] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / sname(kCaps[i], "_dlc.forge")).string());
     if (in.ps3_base_dir) {
         auto bp = [&](const std::string& fn) { return (fs::path(*in.ps3_base_dir) / fn).string(); };
-        c.bs["Common"] = std::make_unique<LazyStreamed>(bp("dataps3_streamedsounds.forge"));
-        for (int i = 0; i < 5; ++i) c.bs[kLangs[i]] = std::make_unique<LazyStreamed>(bp("dataps3_streamedsounds" + lower(kCaps[i]) + ".forge"));
+        c.bs["Common"] = std::make_unique<LazyStreamed>(bp(sname("", ".forge")));
+        for (int i = 0; i < 5; ++i) c.bs[kLangs[i]] = std::make_unique<LazyStreamed>(bp(sname(kCaps[i], ".forge")));
     }
     for (const char* L : {"Common", "English", "French", "Spanish", "German", "Italian"}) {
         c.st.push_back({L, c.ds[L].get()});
@@ -476,18 +489,25 @@ ProductResult make_products(const ProductInputs& in) {
                 for (int64_t t : ts) if (auto it = c.comp_s3.find({id, t}); it != c.comp_s3.end() && !it->second.empty()) return true;
                 return false;
             };
+            // Xbox 360 DLCs also carry in-memory data for sounds whose PC copy is retail's own; for those only a
+            // companion that IS retail's counts, exactly as in the PS3 files (where the other data is simply absent)
+            auto has_comp_tw = [&](uint32_t id, std::initializer_list<int64_t> ts) {
+                const auto& m = in.x360 ? c.comp_tw : c.comp_s3;
+                for (int64_t t : ts) if (auto it = m.find({id, t}); it != m.end() && !it->second.empty()) return true;
+                return false;
+            };
             std::string s;
             if (tw != twin.end()) {
                 const Bytes& t = tw->second;
                 uint32_t pf58 = L(t, 0x58), pf54 = L(t, 0x54), pc = L(t, 0x44);
                 if (pf58 == 0) {
-                    bool ok = a.lang ? has_comp(pc, {tag, 0}) : has_comp(pc, {tag, 0, 1});
+                    bool ok = a.lang ? has_comp_tw(pc, {tag, 0}) : has_comp_tw(pc, {tag, 0, 1});
                     s = std::string("TWIN_MEM_") + (ok ? "COMP" : "NOCOMP");
                 } else {
                     std::string prim = a.lang ? *a.lang : "Common";
                     bool hit = in_rs(c, prim, pc) || in_rs(c, "Common", pc);
                     s = std::string("TWIN_STR_") + (hit ? "RETAIL" : "NOENTRY") + (pf54 ? "_PRE" : "");
-                    if (pf54 && !has_comp(pc, {tag, 0})) s += "_NOPRECOMP";
+                    if (pf54 && !has_comp_tw(pc, {tag, 0})) s += "_NOPRECOMP";
                 }
             } else {
                 if (f58 == 0) {
@@ -734,8 +754,15 @@ ProductResult make_products(const ProductInputs& in) {
                 for (uint32_t kk = 0; kk < Lc; ++kk) {
                     size_t e = 0xa4 + 40 * size_t(kk);
                     uint32_t lrate = B(rec, e + 0), lch = B(rec, e + 4), lcodec = B(rec, e + 8), lns = B(rec, e + 0x10);
-                    if (lcodec != 3 || lns != want) { ok = false; break; }
-                    auto pcm = audio::ubi_ima_decode((*streams)[kk].data(), (*streams)[kk].size(), static_cast<int>(lch), lns);
+                    if ((lcodec != 3 && lcodec != 5) || lns != want) { ok = false; break; }
+                    std::vector<int16_t> pcm;
+                    if (lcodec == 5) {   // Xbox 360: each layer is a raw XMA1 stream
+                        auto d = audio::vgmstream_decode_xma1_stream((*streams)[kk], static_cast<int>(lch), static_cast<int>(lrate), lns);
+                        if (!d || d->ch != static_cast<int>(lch)) { ok = false; break; }
+                        pcm = std::move(d->pcm);
+                    } else {
+                        pcm = audio::ubi_ima_decode((*streams)[kk].data(), (*streams)[kk].size(), static_cast<int>(lch), lns);
+                    }
                     std::vector<float> x(pcm.size());
                     for (size_t z = 0; z < pcm.size(); ++z) x[z] = static_cast<float>(pcm[z]) / 32768.0f;
                     oggs.push_back(audio::vorbis_encode(x, static_cast<int>(lch), static_cast<int>(lrate), serial_for(k, ("layer" + std::to_string(kk)).c_str()), 65536));

@@ -48,6 +48,7 @@ add_library(pop2k8core STATIC
     audio/resample.cpp
     audio/vorbis.cpp
     audio/adpcm.cpp
+    audio/xma.cpp
     sb/util.cpp
     sb/retail.cpp
     sb/build.cpp

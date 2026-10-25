@@ -81,6 +81,7 @@ void App::refresh_checks() {
     checkedKey_ = key;
     pop::sb::Inputs in;
     in.ps3_dlc_dir = saved_.ps3_dlc;
+    in.x360 = pop::sb::is_x360_dir(in.ps3_dlc_dir);   // Xbox 360 files are told apart from PS3 ones by name
     in.retail_dir = saved_.game;
     if (saved_.use_ps3_base) in.ps3_base_dir = saved_.ps3_base;
     const bool picked = !saved_.ps3_dlc.empty() && !saved_.game.empty() && (!saved_.use_ps3_base || !saved_.ps3_base.empty());
@@ -93,6 +94,7 @@ void App::refresh_checks() {
 void App::start() {
     pop::sb::Inputs in;
     in.ps3_dlc_dir = saved_.ps3_dlc;
+    in.x360 = pop::sb::is_x360_dir(in.ps3_dlc_dir);   // Xbox 360 files are told apart from PS3 ones by name
     in.retail_dir = saved_.game;
     if (saved_.use_ps3_base) in.ps3_base_dir = saved_.ps3_base;
     in.out_dir = pop::install::staging_dir(in.retail_dir).string();

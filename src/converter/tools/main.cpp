@@ -27,10 +27,12 @@ namespace fs = std::filesystem;
 
 static int usage() {
     std::fprintf(stderr,
-        "Prince of Persia (2008) Epilogue DLC: PS3 -> PC converter\n\n"
-        "usage: reEnergized-cli <PS3 DLC folder> <PC game folder> [output folder] [options]\n\n"
-        "  PS3 DLC folder   holds dataps3_dlcworld.forge, dataps3_lod_dlc.forge and the\n"
-        "                   dataps3_streamedsounds*_dlc.forge files\n"
+        "Prince of Persia (2008) Epilogue DLC: PS3 / Xbox 360 -> PC converter\n\n"
+        "usage: reEnergized-cli <console DLC folder> <PC game folder> [output folder] [options]\n\n"
+        "  console DLC folder  holds dataps3_dlcworld.forge, dataps3_lod_dlc.forge and the\n"
+        "                   dataps3_streamedsounds*_dlc.forge files (PS3), or Data360_DLCWorld.forge,\n"
+        "                   Data360_lod_dlc.forge and Data360_StreamedSounds*_dlc.forge (Xbox 360).\n"
+        "                   Which one it is gets detected from the files.\n"
         "  PC game folder   your PC install. Without an output folder the DLC is installed\n"
         "                   into it: the forges go to its dlc subfolder, the shader bank\n"
         "                   replaces the retail one (backed up first)\n"
@@ -39,6 +41,9 @@ static int usage() {
         "  --ps3-base <dir> the PS3 base game's folder (dataps3_streamedsounds*.forge). Optional:\n"
         "                   453 DLC voice lines / sounds exist only there; without it they stay\n"
         "                   silent, exactly like the retail PC game already is for most of them.\n"
+        "  --base <dir>     same as --ps3-base; for Xbox 360 files the folder with Data360_StreamedSounds*.forge\n"
+        "  --vgmstream <d>  folder of vgmstream-cli.exe: it decodes the Xbox 360 audio (XMA). Also found via\n"
+        "                   the POP2K8_VGMSTREAM variable or a vgmstream folder next to this program.\n"
         "  --threads <n>    worker threads (default: all cores)\n");
     return 2;
 }
@@ -58,7 +63,8 @@ int main(int argc, char** argv) {
     pop::sb::Inputs in;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "--ps3-base" && i + 1 < argc) in.ps3_base_dir = argv[++i];
+        if ((a == "--ps3-base" || a == "--base") && i + 1 < argc) in.ps3_base_dir = argv[++i];
+        else if (a == "--vgmstream" && i + 1 < argc) in.vgmstream = argv[++i];
         else if (a == "--threads" && i + 1 < argc) in.threads = std::stoi(argv[++i]);
         else if (a == "-h" || a == "--help") return usage();
         else if (!a.empty() && a[0] == '-') return usage();
@@ -66,6 +72,8 @@ int main(int argc, char** argv) {
     }
     if (pos.size() < 2 || pos.size() > 3) { int r = usage(); pause_if_own_console(); return r; }
     in.ps3_dlc_dir = pos[0];
+    in.x360 = pop::sb::is_x360_dir(in.ps3_dlc_dir);   // Xbox 360 or PS3 files, whichever the folder holds
+    if (in.x360) std::printf("Xbox 360 files detected\n");
     in.retail_dir = pos[1];
     const bool installMode = pos.size() == 2;
     const fs::path staging = pop::install::staging_dir(in.retail_dir);
