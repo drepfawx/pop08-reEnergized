@@ -1129,16 +1129,14 @@ int build_all(const Inputs& in) {
     std::printf("[6/6] writing forges\n");
     for (int f = 0; f < 2; ++f) build_dlc_forge(c, f);
     build_streamed(c);
-    if (in.x360) {
-        std::printf("[+] shader bank: skipped for Xbox 360 files (the PC bank from the PS3 build is kept)\n");
-    } else {
+    {
         // the PC shader bank: the user's retail bank + every DLC permutation it lacks, compiled natively
         // from the bank's own HLSL (shaders/shadergen.hpp). Nothing of the retail bank is shipped.
         std::printf("[+] shader bank\n");
         // after an install the game's own bank is ours; the original is kept as *.retail_bak
         fs::path retailBank = fs::path(in.retail_dir) / "ekshaderspccompress.bin.retail_bak";
         if (!fs::exists(retailBank)) retailBank = fs::path(in.retail_dir) / "ekshaderspccompress.bin";
-        const fs::path dlcBank = fs::path(in.ps3_dlc_dir) / "ekshadersps3compress_dlc.bin";
+        const fs::path dlcBank;   // unused: the DLC's permutation list is compiled in (shaders/ps3_dlc_keys.inc)
         auto R = pop::shaders::build_shader_bank(retailBank.string(), fs::exists(dlcBank) ? dlcBank.string() : "",
                                                  (fs::path(in.out_dir) / "ekshaderspccompress.bin").string());
         std::printf("      %d retail + %d generated permutations, %d failed (%.1f s)\n", R.retail, R.generated, R.failed, el());

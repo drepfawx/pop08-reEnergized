@@ -50,8 +50,11 @@ fs::path staging_dir(const std::string& game) { return fs::path(game) / "_pop2k8
 
 bool install(const fs::path& staging, const fs::path& game) {
     std::printf("\ninstalling into %s\n", game.string().c_str());
-    for (const char* f : kOutputs)
-        if (!fs::exists(staging / f)) { std::fprintf(stderr, "error: the build did not produce %s\n", f); return false; }
+    for (const char* f : kOutputs) {
+        bool optional = false;
+        for (const char* r : kRetailReplaced) optional |= std::strcmp(r, f) == 0;   // the Xbox 360 build makes no shader bank
+        if (!optional && !fs::exists(staging / f)) { std::fprintf(stderr, "error: the build did not produce %s\n", f); return false; }
+    }
     for (const char* f : kRetailReplaced) {
         if (!fs::exists(staging / f)) continue;   // the Xbox 360 build leaves the shader bank alone
         const fs::path cur = game / f, bak = game / (std::string(f) + ".retail_bak");

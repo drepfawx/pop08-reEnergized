@@ -37,7 +37,7 @@ public:
 
 private:
     enum class State { Idle, Running, Done, Failed };
-    enum class Item { Convert, Ps3Folder, GameFolder, BaseAudio, BaseFolder, CopyLog, Back, Quit };
+    enum class Item { Convert, EpilogueFolder, GameFolder, CopyLog, Back, Quit };
     static constexpr int kStages = 8;
     static constexpr int kInstallStage = 8;
 

@@ -14,9 +14,9 @@ namespace fs = std::filesystem;
 namespace gui {
 
 static constexpr float kTooltipSize = 26.0f;
-static constexpr float kTooltipWidth = 460.0f;
+static constexpr float kTooltipWidth = 540.0f;
 static constexpr float kPageScale = 1080.0f / 720.0f;
-static constexpr float kMenuY = 485.0f;
+static constexpr float kMenuY = 505.0f;
 static constexpr float kItemStep = 75.0f;
 static constexpr float kCenterX = 960.0f;
 
@@ -51,7 +51,7 @@ App::~App() {
     store_saved(saved_);
 }
 
-static const char* const kStageLabels[] = {"", "Reading the PC game", "Reading the PS3 Epilogue", "Matching the audio",
+static const char* const kStageLabels[] = {"", "Reading the PC game", "Reading the Epilogue DLC", "Matching the audio",
                                            "Converting the audio", "Building the sound banks", "Writing the DLC files",
                                            "Building the shaders", "Installing"};
 
@@ -76,15 +76,14 @@ void App::add_line(std::string line) {
 }
 
 void App::refresh_checks() {
-    const std::string key = saved_.ps3_dlc + "|" + saved_.game + "|" + (saved_.use_ps3_base ? "1|" + saved_.ps3_base : "0|");
+    const std::string key = saved_.ps3_dlc + "|" + saved_.game;
     if (key == checkedKey_) return;
     checkedKey_ = key;
     pop::sb::Inputs in;
     in.ps3_dlc_dir = saved_.ps3_dlc;
     in.x360 = pop::sb::is_x360_dir(in.ps3_dlc_dir);   // Xbox 360 files are told apart from PS3 ones by name
     in.retail_dir = saved_.game;
-    if (saved_.use_ps3_base) in.ps3_base_dir = saved_.ps3_base;
-    const bool picked = !saved_.ps3_dlc.empty() && !saved_.game.empty() && (!saved_.use_ps3_base || !saved_.ps3_base.empty());
+    const bool picked = !saved_.ps3_dlc.empty() && !saved_.game.empty();
     missing_ = picked ? pop::install::missing_inputs(in) : std::vector<std::string>{};
     std::error_code ec;
     gameLooksRight_ = !saved_.game.empty() && fs::exists(fs::path(saved_.game) / "PrinceOfPersia_Launcher.exe", ec);
@@ -96,7 +95,6 @@ void App::start() {
     in.ps3_dlc_dir = saved_.ps3_dlc;
     in.x360 = pop::sb::is_x360_dir(in.ps3_dlc_dir);   // Xbox 360 files are told apart from PS3 ones by name
     in.retail_dir = saved_.game;
-    if (saved_.use_ps3_base) in.ps3_base_dir = saved_.ps3_base;
     in.out_dir = pop::install::staging_dir(in.retail_dir).string();
     store_saved(saved_);
     {
@@ -134,20 +132,19 @@ std::vector<App::Entry> App::entries() const {
     case State::Failed: return {{Item::CopyLog, "Copy Log"}, {Item::Back, "Back"}, {Item::Quit, "Quit"}};
     default: break;
     }
-    std::vector<Entry> e{{Item::Convert, "Convert & Install", ready_},
-                         {Item::Ps3Folder, "PS3 Epilogue Files"},
-                         {Item::GameFolder, "Game Folder"},
-                         {Item::BaseAudio, saved_.use_ps3_base ? "Base Game Audio: On" : "Base Game Audio: Off"}};
-    if (saved_.use_ps3_base) e.push_back({Item::BaseFolder, "Base Game Files"});
-    e.push_back({Item::Quit, "Quit"});
-    return e;
+    return {
+        {Item::Convert, "Convert & Install", ready_},
+        {Item::EpilogueFolder, "Epilogue Files"},
+        {Item::GameFolder, "PC Game Folder"},
+        {Item::Quit, "Quit"}
+    };
 }
 
 void App::activate(Item item) {
     switch (item) {
     case Item::Convert: if (ready_) start(); break;
-    case Item::Ps3Folder: {
-        const std::string p = pick_folder(hwnd_, L"Select the folder with the PS3 Epilogue files", saved_.ps3_dlc);
+    case Item::EpilogueFolder: {
+        const std::string p = pick_folder(hwnd_, L"Select the folder with the PS3 or Xbox 360 Epilogue files", saved_.ps3_dlc);
         if (!p.empty()) saved_.ps3_dlc = p;
         break;
     }
@@ -155,12 +152,6 @@ void App::activate(Item item) {
         const std::string p = pick_folder(hwnd_, L"Select the Prince of Persia game folder",
                                           saved_.game.empty() ? find_steam_game() : saved_.game);
         if (!p.empty()) saved_.game = p;
-        break;
-    }
-    case Item::BaseAudio: saved_.use_ps3_base = !saved_.use_ps3_base; break;
-    case Item::BaseFolder: {
-        const std::string p = pick_folder(hwnd_, L"Select the PS3 base game folder", saved_.ps3_base);
-        if (!p.empty()) saved_.ps3_base = p;
         break;
     }
     case Item::CopyLog: {
@@ -414,18 +405,18 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
     switch (item) {
     case Item::Convert:
         if (ready_) {
-            body = "Rebuild the PS3 Epilogue for PC and install it into your game.";
-        } else if (saved_.ps3_dlc.empty() || saved_.game.empty() || (saved_.use_ps3_base && saved_.ps3_base.empty())) {
-            body = "Choose your PS3 Epilogue files and game folder first.";
+            body = "Rebuild the Epilogue DLC for PC and install it into your game.";
+        } else if (saved_.ps3_dlc.empty() || saved_.game.empty()) {
+            body = "Choose your Epilogue files and PC game folder first.";
         } else if (!gameLooksRight_) {
             body = "That game folder has no PrinceOfPersia_Launcher.exe.";
             isError = true;
         } else {
-            body = std::to_string(missing_.size()) + " required file(s) missing from the PS3 Epilogue folder.";
+            body = std::to_string(missing_.size()) + " required file(s) missing from the Epilogue folder.";
             isError = true;
         }
         break;
-    case Item::Ps3Folder:
+    case Item::EpilogueFolder:
         if (!saved_.ps3_dlc.empty()) {
             if (!missing_.empty()) {
                 body = std::to_string(missing_.size()) + " file(s) missing (e.g. " + fs::path(missing_[0]).filename().string() + ")";
@@ -434,7 +425,7 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
                 body = saved_.ps3_dlc;
             }
         } else {
-            body = "Point to the PS3 Epilogue folder (the one with dataps3_dlcworld.forge).";
+            body = "Folder with PS3 or Xbox 360 Epilogue files (dataps3_* or Data360_* forges).";
         }
         break;
     case Item::GameFolder:
@@ -447,16 +438,6 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
             }
         } else {
             body = "Point to your Prince of Persia install (Steam is found automatically).";
-        }
-        break;
-    case Item::BaseAudio:
-        body = "Also bring over the PS3 voice lines and sounds the PC version lacks.";
-        break;
-    case Item::BaseFolder:
-        if (!saved_.ps3_base.empty()) {
-            body = saved_.ps3_base;
-        } else {
-            body = "Point to the PS3 base game folder (the one with dataps3_streamedsounds.forge).";
         }
         break;
     case Item::CopyLog:
@@ -475,11 +456,11 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
     const float maxTextW = kTooltipWidth * scale_;
     std::vector<std::string> lines;
     if (!body.empty()) {
-        const bool isPath = body == saved_.ps3_dlc || body == saved_.game || body == saved_.ps3_base;
+        const bool isPath = body == saved_.ps3_dlc || body == saved_.game;
         if (isPath) {
             lines.push_back(fit_path(font, bSize, body, maxTextW));
         } else {
-            lines = wrap_note(font, bSize, body, maxTextW, 3);
+            lines = wrap_note(font, bSize, body, maxTextW, 4);
         }
     }
     const ImU32 bodyCol = isError ? rgba(0.62f, 0.13f, 0.10f, 0.98f * a) : rgba(0.20f, 0.18f, 0.15f, 0.95f * a);
@@ -698,11 +679,9 @@ void App::frame() {
 
     if (state == State::Idle) {
         draw_logo(dl);
-        const int extra = std::max(0, static_cast<int>(list.size()) - 5);
-        const float firstY = kMenuY - extra * kItemStep * 0.5f;
-        draw_menu(dl, list, firstY);
+        draw_menu(dl, list, kMenuY);
         draw_footer(dl, list[std::clamp(selected_, 0, static_cast<int>(list.size()) - 1)].item,
-                    firstY + kItemStep * list.size() + 20.0f);
+                    kMenuY + kItemStep * list.size() + 25.0f);
     } else {
         draw_logo(dl);
         const float hintY = draw_progress(dl) + 14.0f;
@@ -711,7 +690,7 @@ void App::frame() {
         if (state == State::Done)
             after = draw_note(dl, "Start the game and choose\nEpilogue in the main menu.", hintY, noteCol);
         else if (state == State::Failed)
-            after = draw_note(dl, "Copy the log to see what went wrong.\nNothing in the game folder was changed unless it says so.",
+            after = draw_note(dl, "Copy the log to see\nwhat went wrong.",
                               hintY, rgba(0.62f, 0.13f, 0.10f, 0.98f));
         else
             after = draw_note(dl, "This takes a few minutes\nand a lot of memory.", hintY, noteCol);

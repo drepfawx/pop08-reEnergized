@@ -10,6 +10,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shlobj.h>
+
+#include "audio/miniz.h"
 
 namespace fs = std::filesystem;
 
@@ -28,16 +31,74 @@ bool try_dir(const fs::path& d) {
     return true;
 }
 
+bool unpack_embedded() {
+    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(106), MAKEINTRESOURCEW(10));
+    if (!res) return false;
+    HGLOBAL mem = LoadResource(nullptr, res);
+    const DWORD bytes = SizeofResource(nullptr, res);
+    if (!mem || !bytes) return false;
+    const void* data = LockResource(mem);
+    if (!data) return false;
+
+    fs::path target;
+    PWSTR appdata = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appdata))) {
+        target = fs::path(appdata) / "reEnergized" / "vgmstream";
+        CoTaskMemFree(appdata);
+    } else {
+        target = fs::temp_directory_path() / "reEnergized_vgmstream";
+    }
+
+    std::error_code ec;
+    fs::create_directories(target, ec);
+    fs::path exe = target / "vgmstream-cli.exe";
+
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_mem(&zip, data, bytes, 0)) return false;
+
+    const mz_uint num_files = mz_zip_reader_get_num_files(&zip);
+    bool complete = num_files > 0;
+    for (mz_uint i = 0; i < num_files && complete; ++i) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&zip, i, &st)) { complete = false; break; }
+        if (mz_zip_reader_is_file_a_directory(&zip, i)) continue;
+        complete = fs::is_regular_file(target / st.m_filename, ec) && fs::file_size(target / st.m_filename, ec) == st.m_uncomp_size;
+    }
+
+    if (complete) {
+        mz_zip_reader_end(&zip);
+        g_exe = fs::absolute(exe).string();
+        return true;
+    }
+
+    for (mz_uint i = 0; i < num_files; ++i) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&zip, i, &st)) continue;
+        if (mz_zip_reader_is_file_a_directory(&zip, i)) continue;
+        fs::path out_file = target / st.m_filename;
+        mz_zip_reader_extract_to_file(&zip, i, out_file.string().c_str(), 0);
+    }
+    mz_zip_reader_end(&zip);
+
+    if (fs::is_regular_file(exe, ec)) {
+        g_exe = fs::absolute(exe).string();
+        return true;
+    }
+    return false;
+}
+
 void locate_default() {
     if (!g_exe.empty()) return;
     if (const char* e = std::getenv("POP2K8_VGMSTREAM"))
         if (try_dir(e)) return;
     char buf[MAX_PATH];
     DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    if (!n) return;
-    fs::path here = fs::path(std::string(buf, n)).parent_path();
-    if (try_dir(here / "vgmstream")) return;
-    try_dir(here);
+    if (n) {
+        fs::path here = fs::path(std::string(buf, n)).parent_path();
+        if (try_dir(here / "vgmstream")) return;
+        if (try_dir(here)) return;
+    }
+    unpack_embedded();
 }
 
 fs::path make_temp_dir() {

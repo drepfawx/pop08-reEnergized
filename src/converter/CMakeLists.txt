@@ -49,6 +49,7 @@ add_library(pop2k8core STATIC
     audio/vorbis.cpp
     audio/adpcm.cpp
     audio/xma.cpp
+    audio/miniz.c
     sb/util.cpp
     sb/retail.cpp
     sb/build.cpp
@@ -62,14 +63,15 @@ if(MSVC)
     target_compile_options(pop2k8core PRIVATE /W4 /permissive- /utf-8 /MP /wd4244)
     target_compile_definitions(pop2k8core PRIVATE _CRT_SECURE_NO_WARNINGS)
     set_source_files_properties(core/schema.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+    set_source_files_properties(audio/miniz.c PROPERTIES COMPILE_OPTIONS "/w")
 endif()
 target_include_directories(pop2k8core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(pop2k8core PUBLIC vorbis_static psapi)
+target_link_libraries(pop2k8core PUBLIC vorbis_static psapi shell32 ole32)
 
 # end-user tool
-add_executable(reEnergized-cli tools/main.cpp tools/install.cpp)
+add_executable(reEnergized-cli tools/main.cpp tools/install.cpp audio/vgmstream.rc)
 # developer tool: validation commands against the Python pipeline, codec tests
-add_executable(pop2k8dev tools/dev.cpp)
+add_executable(pop2k8dev tools/dev.cpp audio/vgmstream.rc)
 foreach(t reEnergized-cli pop2k8dev)
     if(MSVC)
         target_compile_options(${t} PRIVATE /W4 /permissive- /utf-8 /wd4244)

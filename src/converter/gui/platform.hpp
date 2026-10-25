@@ -12,8 +12,7 @@ std::string find_steam_game();
 void capture_stdio(std::function<void(std::string)> sink);
 
 struct Saved {
-    std::string ps3_dlc, game, ps3_base;
-    bool use_ps3_base = false;
+    std::string ps3_dlc, game;   // ps3_dlc holds the Epilogue folder, whichever console it came from
 };
 Saved load_saved();
 void store_saved(const Saved& s);
