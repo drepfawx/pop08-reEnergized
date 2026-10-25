@@ -397,6 +397,15 @@ static bool g_forceDone = false;
 // record reset. Read by sub_826DBB98 (the fight-state exit test: do not end the fight) and by
 // sub_82746F08 (the fight-state update: let the new enemy join). PC's record has no byte for it.
 static bool g_replacingB = false;
+// [D17] "RISE AT THE SPOT" (a requested deviation, cfg DLC_NO_SS_RISE turns it off). Warrior -> Hunter only.
+// On console the Hunter spawns hidden at his marker, plays his intro (the rise, when the arena's
+// Start_PlayPreDuelAnimationEnemy is set) unseen, and is snapped onto the Warrior's spot afterwards, so the
+// transformation shows a pop-in. Here the new Hunter is put on the Warrior's saved spot and unhidden the moment
+// he joins record B -- before his duel's start state plays the intro -- so the order seen is: Warrior sinks,
+// Hunter rises from the ground at that spot, then the FINISH action. Fights whose flag is off (Water Tank,
+// Tunnel) get the flag raised for this one spawn so the rise exists there too.
+static bool g_riseAtSpot = true;
+static bool g_riseActive = false;
 
 static uint32_t g_moveObj      = 0;
 static uint64_t g_movePendingT = 0;
@@ -551,6 +560,10 @@ static void FmReleaseArenaEnemy(uint32_t fm) {
     for (int i = 0; i < 3; ++i) WrU8(fm + FM_PAIR_REC + 603 + i, keep[i]);
     Log("[ss] RELEASE: record B reset as sub_826CCBB0 -- intro flags kept +603=%u +604=%u +605=%u",
         keep[0], keep[1], keep[2]);
+    if (g_riseActive && !keep[0]) {
+        WrU8(fm + FM_PAIR_REC + 603, 1);
+        Log("[ss] [D17] this arena's Hunter intro flag was off -- raised for this spawn so he rises at the spot");
+    }
     uint32_t empty = Call2(PC_REF_EMPTY, PC_REFMGR, 0, 0);
     Call1(PC_REF_ASSIGN, fm + FM_PAIR_REC, reinterpret_cast<uint32_t>(&empty));
     Call0(PC_REF_RELEASE, reinterpret_cast<uint32_t>(&empty));
@@ -699,6 +712,7 @@ static bool StartToUnload() { return ComponentFreeRec(m.recB); }
 
 // sub_827F4388 -- UNLOAD enter.
 static void UnloadEnter() {
+    g_riseActive = false;
     GraphLog(RecEntity(m.recA), CGST_FIGHT, CGST_SS, CGST_SS_UNLOAD, "A UNLOAD");
     GraphLog(RecEntity(m.recB), CGST_FIGHT, CGST_SS, CGST_SS_UNLOAD, "B UNLOAD");
     if (!HasController(m.recB) || !CtrlBool(m.recB, CTRL_MOVE_READY)) {
@@ -727,6 +741,7 @@ static void UnloadEnter() {
     Log("[ss] UNLOAD enter: B controller vt[+148]; load action %08x; health %u; +1900 %08x; "
         "pos %.2f %.2f %.2f; timer %.2f s -- sub_827F4388",
         m.loadAction, m.savedHealth, m.saved1900, m.pos[0], m.pos[1], m.pos[2], dur);
+    g_riseActive = g_riseAtSpot && SubtypeRaw(entB) == 9;      // the Warrior is leaving: a Hunter follows
     const uint32_t fm = FightManager();
     if (fm) {
         uint32_t cA = 0, cB = 0, st = 0;
@@ -780,10 +795,13 @@ static void UnloadExit() {
         alignas(16) float p[4] = { m.pos[0], m.pos[1], m.pos[2], m.pos[3] };
         alignas(16) float ax[4] = { m.axis[0], m.axis[1], m.axis[2], m.axis[3] };
         alignas(16) float up[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
-        Call1(PC_SET_POS, entB, reinterpret_cast<uint32_t>(&p[0]));
-        Call2(PC_SET_BASIS, entB, reinterpret_cast<uint32_t>(&ax[0]), reinterpret_cast<uint32_t>(&up[0]));
+        if (!g_riseActive) {                                   // [D17]: he was placed when he joined
+            Call1(PC_SET_POS, entB, reinterpret_cast<uint32_t>(&p[0]));
+            Call2(PC_SET_BASIS, entB, reinterpret_cast<uint32_t>(&ax[0]), reinterpret_cast<uint32_t>(&up[0]));
+        }
         if (const uint32_t o = Comp8Object(entB)) WrU32(o + COMP_FIELD_1900, m.saved1900);
     }
+    g_riseActive = false;
     if (SubtypeRaw(entB) != 9)
         Log("[ss] UNLOAD exit: [S4] DuelEvent 72 (RequestClash) to %08x not sent -- console-only", entB);
     Log("[ss] UNLOAD exit: new enemy %08x placed at the old position, health %u restored -- sub_827F45F0",
@@ -1040,7 +1058,7 @@ static void Step() {
 // The engine-side move object -- layout as chargeclash's (PC base vtable 0x00D5478C).
 // =============================================================================================
 static uint32_t __fastcall MoveSlot0_Dtor(uint32_t self, uint32_t, uint32_t) {
-    if (self == g_moveObj) { g_moveObj = 0; g_moveRunning = false; }
+    if (self == g_moveObj) { g_moveObj = 0; g_moveRunning = false; g_riseActive = false; }
     Log("[ss] move %08x destroyed by the fight manager", self);
     return self;
 }
@@ -1647,7 +1665,17 @@ extern "C" uint32_t __cdecl SsGoDuelFlag(uint32_t ent) {
     if (!ent || !fm || !g_replacingB) return 0;
     uint32_t rec = 0;
     __try { rec = GetRecord(fm, ent, 0); } __except (EXCEPTION_EXECUTE_HANDLER) { rec = 0; }
-    const uint32_t flag = (rec && rec == fm + FM_PAIR_REC) ? 1 : 0;   // X360 record +862
+    uint32_t flag = (rec && rec == fm + FM_PAIR_REC) ? 1 : 0;   // X360 record +862
+    if (flag && g_riseActive) {                                  // [D17]: place him, leave him visible
+        alignas(16) float p[4] = { m.pos[0], m.pos[1], m.pos[2], m.pos[3] };
+        alignas(16) float ax[4] = { m.axis[0], m.axis[1], m.axis[2], m.axis[3] };
+        alignas(16) float up[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
+        Call1(PC_SET_POS, ent, reinterpret_cast<uint32_t>(&p[0]));
+        Call2(PC_SET_BASIS, ent, reinterpret_cast<uint32_t>(&ax[0]), reinterpret_cast<uint32_t>(&up[0]));
+        Log("[ss] [D17] GoDuel enter: Hunter %08x placed on the Warrior's spot %.2f %.2f %.2f and left visible "
+            "before his intro plays", ent, m.pos[0], m.pos[1], m.pos[2]);
+        return 0;
+    }
     if (flag)
         Log("[ss] GoDuel enter (sub_82D7C0 <- X360 sub_82747740): entity %08x joins record B while it is "
             "being replaced -> sub_7CC970(entity, 1) [S14]", ent);
@@ -2012,6 +2040,7 @@ static void InstallHooks() {
     PatchBranch(0xE9, 0x007D140B, k7D140B, sizeof(k7D140B), reinterpret_cast<void*>(&Hook7D140B),
                 "enemy health bar kept while record B is replaced (sub_7D1380 <- X360 sub_826D50E0) [S12]");
     g_noRevert = g_host->CfgHas && g_host->CfgHas("DLC_NO_SS_REVERT");
+    g_riseAtSpot = !(g_host->CfgHas && g_host->CfgHas("DLC_NO_SS_RISE"));
     if (g_noRevert) Log("[ss] DLC_NO_SS_REVERT set: the Hunter never reverts to the Warrior");
     static const uint8_t k8244A7[] = { 0xE8, 0xF4, 0xEE, 0xFA, 0xFF };
     PatchBranch(0xE8, 0x008244A7, k8244A7, sizeof(k8244A7), reinterpret_cast<void*>(&HookRevertChain),
