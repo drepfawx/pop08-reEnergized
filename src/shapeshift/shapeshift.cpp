@@ -406,6 +406,7 @@ static bool g_replacingB = false;
 // Tunnel) get the flag raised for this one spawn so the rise exists there too.
 static bool g_riseAtSpot = true;
 static bool g_riseActive = false;
+static bool g_riseUsed = false;       // a rise was played this move: tell chargeclash when the move ends
 
 static uint32_t g_moveObj      = 0;
 static uint64_t g_movePendingT = 0;
@@ -817,6 +818,17 @@ static bool UnloadToFinish() {
 
 // sub_827E68C8 -- FINISH enter.
 static void FinishEnter() {
+    if (g_riseUsed) {
+        // [D17] The rise makes the move last ~6 s with the new enemy's goal parked, so the charge timer chargeclash
+        // started at his goal start has run out by the time he is released and he would charge on the first tick.
+        // FINISH starts a fresh charge timer instead, so his first roll comes one row delay after the growl began.
+        typedef void (__cdecl* StartFn)();
+        if (HMODULE cc = GetModuleHandleA("chargeclash.dll"))
+            if (StartFn fn = reinterpret_cast<StartFn>(GetProcAddress(cc, "CcStartEnemyCharge"))) {
+                fn();
+                Log("[ss] [D17] FINISH after a rise: enemy charge timer started (chargeclash)");
+            }
+    }
     const uint32_t entA = RecEntity(m.recA), entB = RecEntity(m.recB);
     GraphLog(entA, CGST_FIGHT, CGST_SS, CGST_SS_LOADED, "A FINISH");
     GraphLog(entB, CGST_FIGHT, CGST_SS, CGST_SS_LOADED, "B FINISH");
@@ -1096,6 +1108,7 @@ static void __fastcall MoveSlot7_End(uint32_t self, uint32_t) {
     if (ph == PH_FINISH) FinishExit();
     RootExit();
     Log("[ss] move %08x ended in phase %d%s", self, (int)ph, g_forceDone ? " [S7 forced]" : "");
+    g_riseUsed = false;
     memset(&m, 0, sizeof(m));
     g_forceDone = false;
     // A move that ends without UNLOAD's exit ends through a fight-manager reset on console, and that
@@ -1674,6 +1687,7 @@ extern "C" uint32_t __cdecl SsGoDuelFlag(uint32_t ent) {
         Call2(PC_SET_BASIS, ent, reinterpret_cast<uint32_t>(&ax[0]), reinterpret_cast<uint32_t>(&up[0]));
         Log("[ss] [D17] GoDuel enter: Hunter %08x placed on the Warrior's spot %.2f %.2f %.2f and left visible "
             "before his intro plays", ent, m.pos[0], m.pos[1], m.pos[2]);
+        g_riseUsed = true;
         return 0;
     }
     if (flag)

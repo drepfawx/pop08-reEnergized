@@ -3393,6 +3393,23 @@ extern "C" void __stdcall AiChargeBranch(uint32_t goal) {
     }
 }
 
+// Called by shapeshift.dll when the FINISH of a move that played the Hunter's rise begins (see its [D17]): every
+// goal's charge state is disarmed and its timer is started now for the goal's row Delay, so the released Hunter
+// first rolls one delay after FINISH began, not on the first tick after a timer that ran out while he was parked
+// in the move.
+extern "C" __declspec(dllexport) void __cdecl CcStartEnemyCharge() {
+    const uint32_t now = GameClock();
+    for (auto& e : g_aiCharge) {
+        if (!e.goal) continue;
+        float delay = 0.0f;
+        if (const uint32_t row = AiChargeRow(e.goal, nullptr)) RdF32(row + GDSA_DELAY, &delay);
+        e.armed = 0;
+        e.rolls = 0;
+        e.start = now;
+        e.deadline = now + static_cast<uint32_t>(static_cast<int64_t>(30000.0f * delay));
+    }
+}
+
 // X360 sub_8272ECF0 clears goal+1911 and the +1912 timer when the goal starts; PC sub_8143E0.
 extern "C" void __stdcall AiGoalStart(uint32_t goal) {
     AiChargeState* st = AiState(goal, false);
