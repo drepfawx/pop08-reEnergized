@@ -355,6 +355,7 @@ struct AiChargeState { uint32_t goal; uint8_t armed; uint32_t start; uint32_t de
 static AiChargeState g_aiCharge[8];
 static bool g_enemyCharge = true;        // cfg cc_no_enemy_charge, read once at init
 static bool g_noInstantEnemyClash = false;  // [D11] cfg cc_no_instant_enemy_clash
+static bool g_keepNoTimerReset = false;     // [D15] cfg cc_keep_no_timer_reset
 
 // Console: *(record + 0x34C). PC: record + 0x248 (see engine.h).
 static uint32_t RecPack(uint32_t rec) {
@@ -3425,6 +3426,140 @@ __declspec(naked) static void AiGoalStartStub() {
     }
 }
 
+// [D15] The charge timer restarts whenever the enemy acts in melee. Console's approach link sub_82739E20 and
+// its pending-action helper sub_8270A498 write the goal's +1912/+1920/+1928 timer (start = end = now, pause
+// 0 -- "idle") at three places: when the in-range branch hands the enemy an action (0x8273A588, 0x8273A5E4,
+// both of which also set goal+1056) and when sub_8270A498 finishes the pending action (0x8270A5F4). PC's goal
+// has no such timer (those writes were cut out with it), so the port's timer only ever restarted at the
+// goal start and after a charge. During a long melee it therefore expired, and the first approach tick out
+// of engage range after it rolled reason 5 at once; a successful roll armed the charge and the next tick
+// charged -- the Ballroom Part 3 King charging the instant a combo ends. Console's timer is idle again at
+// the end of every melee action, so the delay (row.Delay, 2.5 s) has to run out before the first roll.
+//   PC sub_81E7C0 loc_81EA68  `mov byte ptr [esi+420h],1`  (X360 sub_82739E20 +1056 = 1, both paths)
+//   PC sub_7EF960 0x7EFA49    `mov byte ptr [esi+5E8h],0`  (X360 sub_8270A498 tail)
+extern "C" void __stdcall AiTimerReset(uint32_t goal) {
+    if (!goal) return;
+    AiChargeState* st = AiState(goal, true);
+    st->start = st->deadline = GameClock();
+}
+
+static const uintptr_t ADDR_TIMER_RESET_A = 0x0081EA6C;
+static const uintptr_t ADDR_TIMER_RESET_B = 0x007EFA49;
+static uintptr_t g_timerResumeA = 0x0081EA73;
+static uintptr_t g_timerResumeB = 0x007EFA50;
+
+__declspec(naked) static void TimerResetStubA() {
+    __asm {
+        pushad
+        pushfd
+        push esi                                // the goal
+        call AiTimerReset
+        popfd
+        popad
+        mov  byte ptr [esi+420h], 1             // displaced: C6 86 20 04 00 00 01
+        jmp  dword ptr [g_timerResumeA]
+    }
+}
+
+__declspec(naked) static void TimerResetStubB() {
+    __asm {
+        pushad
+        pushfd
+        push esi
+        call AiTimerReset
+        popfd
+        popad
+        mov  byte ptr [esi+5E8h], 0             // displaced: C6 86 E8 05 00 00 00
+        jmp  dword ptr [g_timerResumeB]
+    }
+}
+
+// [D16] THE APPROACH-TIMER SETTER ALSO RESTARTS THE CHARGE TIMER.  Always on; cfg `cc_keep_no_approach_reset`.
+//      X360 sub_826CB388(goal, seconds) is "give the approach timer (+1264) `seconds` unless it has more
+//      left". Its body ends, inside the same `if`, with the charge fields PC's goal does not have:
+//          charge timer start = now, pause = 0, end = the approach timer's new end;  armed (+1911) = 0
+//      i.e. EVERY set of the approach timer also disarms the charge and restarts its timer as a RUNNING
+//      timer of the same length. It has 12 callers on X360 and PC's twin sub_7CB560 has 12, one for one:
+//          sub_826F1850 / sub_7E39B0      sub_8270A498 / sub_7EF960      sub_82719C18 / sub_8062B0
+//          sub_8272ECF0 / sub_8143E0      sub_82742D28 x8 / sub_8290A0 x8 (goal events)
+//      The goal events the King receives during a combo (hit reactions, Elika's hits, the combo end) all
+//      go through it, so on console the charge timer is always fresh when the combo is over: the first
+//      roll comes a full delay later and the Prince has the window to charge first. PC's sub_7CB560 only
+//      moved the approach timer, which nothing in the charge check reads again after the first approach.
+//      The hook runs the original as a normal call and, if it restarted the timer (start qword changed),
+//      applies the console's tail.
+static uintptr_t g_approachTrampoline = 0;           // displaced head of sub_7CB560 + jmp back
+
+extern "C" void __stdcall AiApproachTimerSet(uint32_t goal, float seconds) {
+    if (!goal) return;
+    AiChargeState* st = AiState(goal, true);
+    const uint32_t now = GameClock();
+    const uint32_t dur = static_cast<uint32_t>(static_cast<int64_t>(30000.0f * seconds));
+    st->start = now;
+    st->deadline = now + dur;
+    st->armed = 0;
+}
+
+__declspec(naked) static void ApproachTimerHook() {
+    __asm {
+        // thiscall(ecx = goal, float seconds on the stack); the caller pops it (retn 4)
+        push ecx
+        mov  eax, [ecx+4F0h]
+        mov  edx, [ecx+4F4h]
+        push edx
+        push eax
+        push dword ptr [esp+16]                 // the float argument, again
+        call dword ptr [g_approachTrampoline]   // original body; pops that copy
+        pop  eax
+        pop  edx
+        pop  ecx
+        cmp  eax, [ecx+4F0h]
+        jne  restarted
+        cmp  edx, [ecx+4F4h]
+        je   done
+    restarted:
+        push dword ptr [esp+4]                  // seconds
+        push ecx                                // goal
+        call AiApproachTimerSet
+    done:
+        retn 4
+    }
+}
+
+static void InstallApproachReset() {
+    static const uint8_t head[6] = { 0x8B, 0x81, 0x00, 0x05, 0x00, 0x00 };      // mov eax,[ecx+500h]
+    static const uint8_t next    = 0x56;                                         // push esi
+    uint8_t* a = reinterpret_cast<uint8_t*>(0x007CB560);
+    if (memcmp(a, head, 6) != 0 || a[6] != next) { Log("[cc] [D16] sub_7CB560 bytes not as expected -- not installed"); return; }
+    uint8_t* tr = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!tr) return;
+    memcpy(tr, head, 6);
+    tr[6] = 0xE9;
+    *reinterpret_cast<int32_t*>(tr + 7) = static_cast<int32_t>(0x007CB566 - (reinterpret_cast<uintptr_t>(tr) + 11));
+    g_approachTrampoline = reinterpret_cast<uintptr_t>(tr);
+    DWORD old = 0;
+    if (!VirtualProtect(a, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    a[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(a + 1) =
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ApproachTimerHook) - (0x007CB560 + 5));
+    a[5] = 0x90;
+    VirtualProtect(a, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+    Log("[cc] [D16] approach-timer setter hooked (X360 sub_826CB388 / PC sub_7CB560): it now disarms and restarts the charge");
+}
+
+static void InstallTimerReset(uintptr_t at, const uint8_t (&want)[7], void* stub, const char* what) {
+    uint8_t* a = reinterpret_cast<uint8_t*>(at);
+    if (memcmp(a, want, 7) != 0) { Log("[cc] [D15] %s bytes not as expected -- timer reset NOT installed", what); return; }
+    DWORD old = 0;
+    if (!VirtualProtect(a, 7, PAGE_EXECUTE_READWRITE, &old)) return;
+    a[0] = 0xE9;
+    *reinterpret_cast<int32_t*>(a + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(stub) - (at + 5));
+    a[5] = a[6] = 0x90;
+    VirtualProtect(a, 7, old, &old);
+    Log("[cc] [D15] charge-timer reset installed at %08x (%s)", static_cast<unsigned>(at), what);
+}
+
 static void InstallAiChargeHooks() {
     // 0x81E8B3: 0F 87 <rel32 to 0x81EAAE>
     uint8_t* ja = reinterpret_cast<uint8_t*>(ADDR_AI_APPROACH_JA);
@@ -3472,6 +3607,13 @@ static void InstallAiChargeHooks() {
             static_cast<int32_t>(reinterpret_cast<uintptr_t>(&SwcDeliverStub) - (ADDR_APPROACH_CALL + 5));
         VirtualProtect(ap, 5, old, &old);
         Log("[cc] [D7] StartWithClash delivery on the approach-link call at %08x", ADDR_APPROACH_CALL);
+    }
+    if (!(g_host && g_host->CfgHas && g_host->CfgHas("cc_keep_no_approach_reset"))) InstallApproachReset();
+    if (!g_keepNoTimerReset) {
+        static const uint8_t wantA[7] = { 0xC6, 0x86, 0x20, 0x04, 0x00, 0x00, 0x01 };
+        static const uint8_t wantB[7] = { 0xC6, 0x86, 0xE8, 0x05, 0x00, 0x00, 0x00 };
+        InstallTimerReset(ADDR_TIMER_RESET_A, wantA, reinterpret_cast<void*>(&TimerResetStubA), "sub_81E7C0 goal+1056 = 1");
+        InstallTimerReset(ADDR_TIMER_RESET_B, wantB, reinterpret_cast<void*>(&TimerResetStubB), "sub_7EF960 tail");
     }
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
     Log("[cc] [D7] enemy charge installed: sub_81E7C0 `ja` %08x -> charge branch, sub_8143E0 -> reset "
@@ -3806,6 +3948,7 @@ extern "C" __declspec(dllexport) bool ChargeClashInit(const ChargeClashHost* hos
     if (!(host->CfgHas && host->CfgHas("cc_keep_pc_ca_enter"))) InstallCaEnterSetLayerTime();
     g_enemyCharge = !(host->CfgHas && host->CfgHas("cc_no_enemy_charge"));
     g_noInstantEnemyClash = host->CfgHas && host->CfgHas("cc_no_instant_enemy_clash");
+    g_keepNoTimerReset = host->CfgHas && host->CfgHas("cc_keep_no_timer_reset");
     if (g_noInstantEnemyClash) Log("[cc] [D11] cc_no_instant_enemy_clash: enemy charges start outside TriggerClashDistance");
     if (g_enemyCharge) { InstallAiChargeHooks(); InstallBlockReason6(); }
     else Log("[cc] [D7] enemy charge off (cfg cc_no_enemy_charge set)");
