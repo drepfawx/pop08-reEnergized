@@ -4,6 +4,8 @@
 #include <cmath>
 #include <map>
 
+#include "core/xenon_texture.hpp"
+
 namespace pop {
 
 namespace {
@@ -13,6 +15,7 @@ constexpr uint32_t PLATFORM_VERSION_NH = 0xebb0281f;
 constexpr uint32_t SDK_VERSION_NH = 0xabedecac;
 constexpr uint32_t PS3_SDK_VERSION = 2359297;
 constexpr uint32_t PC_SDK_DEFAULT = 32;
+constexpr uint32_t X360_SDK_VERSION = 7776;   // SDKVersion stamped on the compiled resources in the Xbox 360 forges
 constexpr uint32_t PS3_PLATFORM_VERSION = 7;
 constexpr uint32_t PC_PLATFORM_VERSION = 2;
 constexpr uint32_t MESH_BLOB_NH = 0x0dc15c5d;
@@ -665,6 +668,19 @@ void Converter::parse_node_inner() {
 
 // ---------------------------------------------------------------------------------------------
 void Converter::parse_field(uint32_t nh, int64_t fth, uint32_t tr, const Field* next_field) {
+    // CompiledTextureMap texel blob, Xbox 360: tiled Xenos texels -> linear PC texels
+    if (be && nh == TEXTURE_BLOB_NH && cur_th && *cur_th == COMPILED_TEXTUREMAP_TH && p + 4 <= n) {
+        uint32_t blob_len = be32(s + p);
+        if (blob_len > kXenonTextureHeaderLen && blob_len <= n - p - 4 && looks_like_xenon_texture(s + p + 4, blob_len)) {
+            if (auto texels = xenon_texture_to_pc(s + p + 4, blob_len)) {
+                app32le(out, static_cast<uint32_t>(texels->size()));
+                out.insert(out.end(), texels->begin(), texels->end());
+                p += 4 + static_cast<size_t>(blob_len);
+                blob_shrink += static_cast<int64_t>(blob_len) - static_cast<int64_t>(texels->size());
+                return;
+            }
+        }
+    }
     // CompiledTextureMap texel blob
     if (be && nh == TEXTURE_BLOB_NH && cur_th && *cur_th == COMPILED_TEXTUREMAP_TH && p + 4 <= n) {
         uint32_t blob_len = be32(s + p);
@@ -739,6 +755,7 @@ void Converter::parse_field(uint32_t nh, int64_t fth, uint32_t tr, const Field* 
         std::optional<uint32_t> nv;
         if (nh == PLATFORM_VERSION_NH && (src_val == PS3_PLATFORM_VERSION || src_val == 1)) nv = PC_PLATFORM_VERSION;
         else if (nh == SDK_VERSION_NH && src_val == PS3_SDK_VERSION) nv = compiled_sdk_target(cur_th);
+        else if (nh == SDK_VERSION_NH && src_val == X360_SDK_VERSION) nv = compiled_sdk_target(cur_th);
         if (nv) { app32le(out, *nv); p += 4; return; }
     }
     if (S.optional_ref_array(nh) && p + 4 <= n) {
@@ -1337,6 +1354,15 @@ void Converter::fix_compiled_mesh_blob(size_t o0) {
     size_t nverts = s0size / stride;
     size_t s0 = base + vstart;
     for (size_t rel = 0; rel < vstart; rel += 4) rev4(buf, base + rel);
+    if (x360) {
+        // Xenos stores the byte-vector dwords (normals, tangents, colour) reversed against the PS3 order;
+        // put them back, then the PS3 permutations below apply unchanged.
+        const std::vector<size_t> rev_dwords = stride == 28 ? std::vector<size_t>{2, 3, 4}
+                                             : stride == 40 ? std::vector<size_t>{3, 4, 5} : std::vector<size_t>{2};
+        if (s0 + nverts * stride > buf.size()) throw PyError{};
+        for (size_t v = 0; v < nverts; ++v)
+            for (size_t dw : rev_dwords) rev4(buf, s0 + v * stride + dw * 4);
+    }
     if (stride == 28) perm_region(buf, s0, nverts, PERM_S0_28);
     else if (stride == 40) perm_region(buf, s0, nverts, PERM_S0_40);
     else perm_region(buf, s0, nverts, mesh_stride12_is_s16(buf, s0, nverts) ? PERM_S0_12_S16 : PERM_S0_12_F32);
@@ -1390,12 +1416,24 @@ void Converter::fix_compiled_environment_mesh_blob(size_t o0) {
     size_t p_tail = 0x14 + size_t(nsub) * 16;
     if (p_tail + 16 > ps3.size()) return;
     uint32_t s1size = be32(&ps3[p_tail]), isize = be32(&ps3[p_tail + 4]);
-    if (s1size == 0 || s1size % 8 || isize == 0 || isize % 2) return;
-    size_t totalV = s1size / 8, totalI = isize / 2;
     size_t p_ranges = p_tail + 16;
     size_t p_s0 = p_ranges + size_t(nsub) * 8;
-    size_t p_ib = p_s0 + totalV * 32;
-    if (p_ib + totalI * 2 > ps3.size()) return;
+    size_t totalV, totalI = isize / 2, p_ib;
+    if (x360) {
+        // the Xbox 360 blob has no second stream (s1size is 0) and stops 8 bytes (4 indices) short of the
+        // PS3 one, which the PC layout drops anyway: vertices fill what lies between the ranges and the indices
+        if (s1size != 0 || isize == 0 || isize % 2 || ps3.size() + 8 < p_s0 + isize) return;
+        size_t vbytes = ps3.size() + 8 - p_s0 - isize;
+        if (vbytes % 32) return;
+        totalV = vbytes / 32;
+        p_ib = p_s0 + totalV * 32;
+        if (totalI < 4 || p_ib + (totalI - 4) * 2 > ps3.size()) return;
+    } else {
+        if (s1size == 0 || s1size % 8 || isize == 0 || isize % 2) return;
+        totalV = s1size / 8;
+        p_ib = p_s0 + totalV * 32;
+        if (p_ib + totalI * 2 > ps3.size()) return;
+    }
     Bytes body;
     for (uint32_t k = 0; k < nsub; ++k)
         for (int w = 0; w < 4; ++w) app32le(body, be32(&ps3[0x14 + k * 16 + w * 4]));
@@ -1412,7 +1450,13 @@ void Converter::fix_compiled_environment_mesh_blob(size_t o0) {
         for (int w = 0; w < 4; ++w) app16le(body, be16(&ps3[b + w * 2]));
     }
     for (size_t i = 0; i < totalV; ++i) {
-        const uint8_t* v = &ps3[p_s0 + i * 32];
+        uint8_t vn[32];
+        std::memcpy(vn, &ps3[p_s0 + i * 32], 32);
+        if (x360) {   // Xenos order -> PS3 order: dwords 0, 1, 3 are reversed, dword 2 is rotated by one byte
+            for (int dw : {0, 1, 3}) std::reverse(vn + dw * 4, vn + dw * 4 + 4);
+            std::rotate(vn + 8, vn + 9, vn + 12);
+        }
+        const uint8_t* v = vn;
         body.insert(body.end(), v, v + 8);
         body.push_back(v[10]); body.push_back(v[9]); body.push_back(v[8]); body.push_back(v[11]);
         body.push_back(v[14]); body.push_back(v[13]); body.push_back(v[12]); body.push_back(v[15]);
@@ -1644,7 +1688,7 @@ static std::optional<Bytes> convert_contentpackage_tail(const Bytes& t) {
 }
 
 std::optional<Bytes> convert_resource(const Bytes& body, size_t off, size_t size, bool be, const std::string& name,
-                                      const std::function<void(Converter&, uint32_t)>& soundbao_hook) {
+                                      const std::function<void(Converter&, uint32_t)>& soundbao_hook, bool x360) {
     const Schema& S = Schema::get();
     if (size < 4) return std::nullopt;
     if (off + 4 > body.size()) return std::nullopt;   // Python: struct.error outside the try -> caller catches
@@ -1684,6 +1728,7 @@ std::optional<Bytes> convert_resource(const Bytes& body, size_t off, size_t size
             Converter c(body.data(), body.size(), be);
             c.cur_resource_name = name;
             c.soundbao_hook = soundbao_hook;
+            c.x360 = x360;
             c.p = off;
             c.parse_node();
             size_t consumed = c.p - off;

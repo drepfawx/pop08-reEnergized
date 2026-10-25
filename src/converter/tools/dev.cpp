@@ -19,7 +19,9 @@
 #include "core/codecs.hpp"
 #include "core/converter.hpp"
 #include "core/forge.hpp"
+#include "core/forge_write.hpp"
 #include "core/resources.hpp"
+#include "core/xenon_texture.hpp"
 #include "audio/atrac3.hpp"
 #include "audio/resample.hpp"
 #include "audio/vorbis.hpp"
@@ -28,7 +30,61 @@
 
 using namespace pop;
 
+static uint32_t be32(const uint8_t* b) { return (uint32_t(b[0]) << 24) | (uint32_t(b[1]) << 16) | (uint32_t(b[2]) << 8) | b[3]; }
+static uint16_t be16(const uint8_t* b) { return static_cast<uint16_t>((b[0] << 8) | b[1]); }
+
+// ---- tiny DXT decoder, for comparing two encodings of the same image ------------------------------
+static void dxt_color(const uint8_t* b, bool dxt1, uint8_t out[16][4]) {
+    uint16_t c0 = uint16_t(b[0] | (b[1] << 8)), c1 = uint16_t(b[2] | (b[3] << 8));
+    int col[4][3];
+    auto expand = [](uint16_t c, int* o) { o[0] = ((c >> 11) & 31) * 255 / 31; o[1] = ((c >> 5) & 63) * 255 / 63; o[2] = (c & 31) * 255 / 31; };
+    expand(c0, col[0]); expand(c1, col[1]);
+    for (int k = 0; k < 3; ++k) {
+        if (c0 > c1 || !dxt1) { col[2][k] = (2 * col[0][k] + col[1][k]) / 3; col[3][k] = (col[0][k] + 2 * col[1][k]) / 3; }
+        else { col[2][k] = (col[0][k] + col[1][k]) / 2; col[3][k] = 0; }
+    }
+    uint32_t idx = uint32_t(b[4]) | (uint32_t(b[5]) << 8) | (uint32_t(b[6]) << 16) | (uint32_t(b[7]) << 24);
+    for (int p = 0; p < 16; ++p) {
+        int i = (idx >> (2 * p)) & 3;
+        out[p][0] = uint8_t(col[i][0]); out[p][1] = uint8_t(col[i][1]); out[p][2] = uint8_t(col[i][2]); out[p][3] = 255;
+        if (dxt1 && c0 <= c1 && i == 3) out[p][3] = 0;
+    }
+}
+// decode one block (fmt 18 DXT1 / 19 DXT3 / 20 DXT5) to 16 RGBA texels
+static void dxt_block(uint32_t fmt, const uint8_t* b, uint8_t out[16][4]) {
+    if (fmt == 18) { dxt_color(b, true, out); return; }
+    dxt_color(b + 8, false, out);
+    if (fmt == 19) {
+        for (int p = 0; p < 16; ++p) out[p][3] = uint8_t(((b[p / 2] >> ((p & 1) * 4)) & 15) * 17);
+    } else {
+        int a[8]; a[0] = b[0]; a[1] = b[1];
+        if (a[0] > a[1]) for (int k = 1; k < 7; ++k) a[k + 1] = ((7 - k) * a[0] + k * a[1]) / 7;
+        else { for (int k = 1; k < 5; ++k) a[k + 1] = ((5 - k) * a[0] + k * a[1]) / 5; a[6] = 0; a[7] = 255; }
+        uint64_t bits = 0;
+        for (int k = 0; k < 6; ++k) bits |= uint64_t(b[2 + k]) << (8 * k);
+        for (int p = 0; p < 16; ++p) out[p][3] = uint8_t(a[(bits >> (3 * p)) & 7]);
+    }
+}
+// mean absolute RGBA error between two encodings of `blocks` blocks
+static double dxt_mae(uint32_t fmt, const uint8_t* a, const uint8_t* b, size_t blocks) {
+    const size_t bs = fmt == 18 ? 8 : 16;
+    double sum = 0;
+    for (size_t i = 0; i < blocks; ++i) {
+        uint8_t x[16][4], y[16][4];
+        dxt_block(fmt, a + i * bs, x); dxt_block(fmt, b + i * bs, y);
+        for (int p = 0; p < 16; ++p) for (int c = 0; c < 4; ++c) sum += std::abs(int(x[p][c]) - int(y[p][c]));
+    }
+    return blocks ? sum / (double(blocks) * 64.0) : 0;
+}
+
+static bool is_x360(const std::string& path) {
+    std::string l;
+    for (char ch : std::filesystem::path(path).filename().string()) l.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    return l.find("data360") != std::string::npos;
+}
+
 static bool is_be(const std::string& path) {
+    if (const char* e = std::getenv("POP2K8_ENDIAN")) return std::string(e) == "be";   // override: be | le
     std::string l;
     for (char ch : path) l.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     return l.find("dataps3") != std::string::npos || l.find("data360") != std::string::npos;
@@ -120,7 +176,7 @@ int main(int argc, char** argv) {
                         for (size_t k = 0; k < a.size() && k < c.size(); ++k) {
                             const ResInfo& r = *a[k];
                             std::optional<Bytes> conv;
-                            if (r.typehash) conv = convert_resource(b.body.data, r.body_off, r.size, true, r.name);
+                            if (r.typehash) conv = convert_resource(b.body.data, r.body_off, r.size, true, r.name, nullptr, is_x360(argv[2]));
                             Bytes got = conv ? *conv
                                              : Bytes(b.body.data.begin() + r.body_off, b.body.data.begin() + r.body_off + r.size);
                             const ResInfo& w = *c[k];
@@ -344,6 +400,36 @@ int main(int argc, char** argv) {
                 write_file(std::string(argv[4]) + std::to_string(k) + ".pcm",
                            Bytes(reinterpret_cast<uint8_t*>(layers[k].data()), reinterpret_cast<uint8_t*>(layers[k].data()) + layers[k].size() * 2));
             std::printf("%zu layers\n", layers.size());
+        } else if (cmd == "census") {
+            // per resource typehash: count / total bytes / how many the serialized walk converts cleanly
+            ForgeFile f(argv[2]);
+            bool be = is_be(argv[2]);
+            struct Agg { size_t n = 0, bytes = 0, conv = 0, none = 0; std::string sample; };
+            std::map<uint32_t, Agg> agg;
+            const Schema& S = Schema::get();
+            for (auto& e : f.entries()) {
+                if (!e.has_name) continue;
+                try {
+                    Bundle b = parse_bundle(f.read_resource(e), be);
+                    std::printf("bundle %s: %zu resources, layout %s, body %zu\n", e.name.c_str(), b.entries.size(),
+                                b.table_layout.c_str(), b.body.data.size());
+                    for (auto& r : list_resources(b, be)) {
+                        uint32_t th = r.typehash ? *r.typehash : 0;
+                        Agg& a = agg[th];
+                        ++a.n; a.bytes += r.size;
+                        if (a.sample.empty()) a.sample = r.name;
+                        if (S.has(th)) {
+                            auto c = convert_resource(b.body.data, r.body_off, r.size, be, r.name);
+                            if (c && c->size() == r.size) ++a.conv; else ++a.none;
+                        }
+                    }
+                } catch (const std::exception& ex) {
+                    std::printf("bundle %s: %s\n", e.name.c_str(), ex.what());
+                }
+            }
+            for (auto& [th, a] : agg)
+                std::printf("%08x\t%s\tn=%zu\tbytes=%zu\tsamesize=%zu\tother=%zu\t%s\n", th, S.has(th) ? "schema" : "-",
+                            a.n, a.bytes, a.conv, a.none, a.sample.c_str());
         } else if (cmd == "grep" && argc >= 4) {
             // grep <text> <forge or folder>...: every resource containing the text (ASCII,
             // UTF-16LE, UTF-16BE), decoded bundles searched in parallel
@@ -423,10 +509,459 @@ int main(int argc, char** argv) {
             Bundle b = parse_bundle(ps.read_resource(*e), true);
             auto rs = list_resources(b, true);
             const ResInfo& r = rs.at(std::stoul(argv[4]));
-            auto conv = convert_resource(b.body.data, r.body_off, r.size, true, r.name);
+            auto conv = convert_resource(b.body.data, r.body_off, r.size, true, r.name, nullptr, is_x360(argv[2]));
             write_file(argv[5], conv ? *conv : Bytes());
             std::printf("%s th=%08x size=%u -> %s %zu\n", r.name.c_str(), r.typehash.value_or(0), r.size,
                         conv ? "converted" : "None", conv ? conv->size() : 0);
+        } else if (cmd == "texcensus") {
+            // texcensus <forge> : one line per TextureMap: name, then the platform texture header summary
+            ForgeFile ff(argv[2]);
+            bool be = is_be(argv[2]);
+            std::string base = std::filesystem::path(argv[2]).filename().string();
+            for (char& ch : base) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            const bool x360 = base.find("data360") != std::string::npos;
+            for (auto& e : ff.entries()) {
+                if (!e.has_name) continue;
+                Bundle b;
+                try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
+                for (auto& r : list_resources(b, be)) {
+                    if (r.typehash.value_or(0) != 0xa2b7e917) continue;
+                    const uint8_t* s = b.body.data.data() + r.body_off;
+                    size_t n = r.size, ctm = 0;
+                    for (size_t k = 0; k + 8 < n; ++k)
+                        if (s[k] == 0x13 && s[k + 1] == 0x23 && s[k + 2] == 0x7f && s[k + 3] == 0xe9) { ctm = k; break; }
+                    if (!ctm) continue;
+                    uint32_t len = be32(s + ctm + 4);
+                    const uint8_t* h = s + ctm + 8;
+                    if (x360) {
+                        uint32_t d0 = be32(h + 32), d1 = be32(h + 36), d2 = be32(h + 40), d3 = be32(h + 44), d4 = be32(h + 48), d5 = be32(h + 52);
+                        std::printf("%s\t%s\tfmt=%u\tend=%u\ttiled=%u\t%ux%u\tpitch=%u\tdata=%u\td3=%08x d4=%08x d5=%08x\tD0=%08x\n",
+                                    e.name.c_str(), r.name.c_str(), d1 & 63, (d1 >> 6) & 3, d0 >> 31, (d2 & 0x1fff) + 1,
+                                    ((d2 >> 13) & 0x1fff) + 1, ((d0 >> 22) & 0x1ff) * 32, len - 84, d3, d4, d5, d0);
+                    } else {
+                        std::printf("%s\t%s\tfmt=%02x\tmips=%u\tcube=%u\t%ux%u\tdata=%u\n", e.name.c_str(), r.name.c_str(), h[4], h[5], h[7],
+                                    be16(h + 12), be16(h + 14), len - 80);
+                    }
+                }
+            }
+        } else if (cmd == "texcmp" && argc >= 4) {
+            // texcmp <x360 forge> <ps3 forge> : convert every X360 TextureMap and compare with the PS3 texels
+            ForgeFile xf(argv[2]), pf(argv[3]);
+            struct Tx { Bytes blob; std::string key; };
+            auto grab = [&](ForgeFile& ff, std::map<std::string, Bytes>& out) {
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
+                    for (auto& r : list_resources(b, true)) {
+                        if (r.typehash.value_or(0) != 0xa2b7e917) continue;
+                        const uint8_t* s = b.body.data.data() + r.body_off;
+                        for (size_t k = 0; k + 8 < r.size; ++k)
+                            if (s[k] == 0x13 && s[k + 1] == 0x23 && s[k + 2] == 0x7f && s[k + 3] == 0xe9) {
+                                uint32_t len = be32(s + k + 4);
+                                if (k + 8 + len <= r.size) out[e.name + "|" + r.name] = Bytes(s + k + 8, s + k + 8 + len);
+                                break;
+                            }
+                    }
+                }
+            };
+            std::map<std::string, Bytes> xm, pm;
+            grab(xf, xm); grab(pf, pm);
+            size_t n = 0, sizebad = 0, unsup = 0, good = 0, partial = 0, bad = 0;
+            std::map<std::string, std::pair<size_t, size_t>> byclass;   // class -> (ok, total)
+            std::map<std::string, size_t> unsup_by;
+            for (auto& [key, xb] : xm) {
+                auto it = pm.find(key);
+                if (it == pm.end()) continue;
+                ++n;
+                const Bytes& pb = it->second;
+                XenonTexInfo ti;
+                std::vector<size_t> lv;
+                auto out = xenon_texture_to_pc(xb.data(), xb.size(), &ti, &lv);
+                char cls[64];
+                std::snprintf(cls, sizeof cls, "fmt%u %ux%u m%u", ti.fmt, ti.width, ti.height, ti.mips);
+                auto& bc = byclass[cls];
+                ++bc.second;
+                if (!out) { ++unsup; char u[64]; std::snprintf(u, sizeof u, "unsupported: fmt %u dim %u tiled %d", ti.fmt, ti.dimension, int(ti.tiled)); ++unsup_by[u]; continue; }
+                if (pb.size() < 80 || out->size() > pb.size() - 80 || pb.size() - 80 - out->size() > 512) {   // PS3 pads the tail
+                    ++sizebad;
+                    if (sizebad <= 10) std::printf("size mismatch %s [%s]: x360->%zu ps3 %zu\n", key.c_str(), cls, out->size(), pb.size() - 80);
+                    continue;
+                }
+                // per-level error: decoded image difference for DXT, byte difference otherwise
+                const bool dxt = ti.fmt >= 18;
+                const size_t bs = ti.fmt == 18 ? 8 : 16;
+                std::vector<double> lerr;
+                {
+                    size_t o2 = 0;
+                    for (size_t l = 0; l < lv.size(); ++l) {
+                        double e;
+                        if (dxt) e = dxt_mae(ti.fmt, out->data() + o2, pb.data() + 80 + o2, lv[l] / bs);
+                        else {
+                            size_t df = 0;
+                            for (size_t i = 0; i < lv[l]; ++i) df += (*out)[o2 + i] != pb[80 + o2 + i];
+                            e = 100.0 * double(df) / double(lv[l]);
+                        }
+                        lerr.push_back(e);
+                        o2 += lv[l];
+                    }
+                }
+                if (const char* wn = std::getenv("TEXCMP_NAME"); wn && key.find(wn) != std::string::npos) {
+                    std::printf("%s [%s]\n", key.c_str(), cls);
+                    for (size_t l = 0; l < lv.size(); ++l) std::printf("  level %zu: %zu bytes, err %.2f\n", l, lv[l], lerr[l]);
+                }
+                double worst = 0;
+                for (size_t l = 0; l < lerr.size(); ++l)
+                    if (std::max(1u, ti.width >> (l % ti.mips)) * std::max(1u, ti.height >> (l % ti.mips)) >= 64 || l % ti.mips == 0) worst = std::max(worst, lerr[l]);   // tiny levels are encoded differently per platform
+                double ratio = lerr.empty() ? 0 : lerr[0];   // base level error
+                if (worst <= 12.0) {
+                    ++good; ++bc.first;
+                    if (const char* ed = std::getenv("TEXCMP_EXPORT")) {
+                        // DDS with the full mip chain
+                        Bytes dds(128, 0);
+                        auto w32 = [&](size_t o, uint32_t v) { for (int k = 0; k < 4; ++k) dds[o + k] = uint8_t(v >> (8 * k)); };
+                        std::memcpy(&dds[0], "DDS ", 4);
+                        w32(4, 124); w32(8, 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | (dxt ? 0x80000 : 0x8));
+                        w32(12, ti.height); w32(16, ti.width); w32(20, dxt ? uint32_t(lv[0]) : ti.width); w32(28, ti.mips);
+                        w32(76, 32);
+                        if (dxt) { w32(80, 4); std::memcpy(&dds[84], ti.fmt == 18 ? "DXT1" : ti.fmt == 19 ? "DXT3" : "DXT5", 4); }
+                        else { w32(80, 0x20000); w32(88, 8); w32(92, 0xff); }   // 8-bit luminance
+                        w32(108, 0x1000 | 0x400000);
+                        dds.insert(dds.end(), out->begin(), out->end());
+                        std::string nm = key;
+                        for (char& ch : nm) if (ch == '|') ch = '_';
+                        write_file(std::string(ed) + "/" + nm + ".dds", dds);
+                    }
+                }
+                else if (ratio <= 12.0) { ++partial; if (partial <= 12) std::printf("partial (base ok, worst level %.1f) %s [%s]\n", worst, key.c_str(), cls); }
+                else { ++bad; if (bad <= 12) std::printf("bad (base err %.1f) %s [%s]\n", ratio, key.c_str(), cls); }
+            }
+            std::printf("compared %zu: good %zu partial %zu bad %zu sizebad %zu unsupported %zu\n", n, good, partial, bad, sizebad, unsup);
+            for (auto& [u, c] : unsup_by) std::printf("  %s: %zu\n", u.c_str(), c);
+            for (auto& [c, v] : byclass) if (v.first != v.second) std::printf("  %-28s ok %zu / %zu\n", c.c_str(), v.first, v.second);
+        } else if (cmd == "texfit" && argc >= 6) {
+            // texfit <x360 forge> <ps3 forge> <bundle> <name> : best tail-tile position of every tail level
+            ForgeFile xf(argv[2]), pf(argv[3]);
+            auto find_ctm = [&](ForgeFile& ff, const char* bundle, const char* name) -> Bytes {
+                const ForgeEntry* e = ff.find(bundle);
+                if (!e) throw FormatError("no such bundle");
+                Bundle b = parse_bundle(ff.read_resource(*e), true);
+                for (auto& r : list_resources(b, true)) {
+                    if (r.typehash.value_or(0) != 0xa2b7e917 || r.name != name) continue;
+                    const uint8_t* s = b.body.data.data() + r.body_off;
+                    for (size_t k = 0; k + 8 < r.size; ++k)
+                        if (s[k] == 0x13 && s[k + 1] == 0x23 && s[k + 2] == 0x7f && s[k + 3] == 0xe9) {
+                            uint32_t len = be32(s + k + 4);
+                            return Bytes(s + k + 8, s + k + 8 + len);
+                        }
+                }
+                throw FormatError("no such texture");
+            };
+            Bytes xb = find_ctm(xf, argv[4], argv[5]), pb = find_ctm(pf, argv[4], argv[5]);
+            auto ti = parse_xenon_texture_header(xb.data(), xb.size());
+            Bytes d = xenon_swapped_data(*ti, xb.data(), xb.size());
+            auto plan = xenon_plan(*ti, xb.data());
+            std::printf("%ux%u fmt %u mips %u, data %zu\n", ti->width, ti->height, ti->fmt, ti->mips, d.size());
+            const size_t bs = ti->fmt == 18 ? 8 : 16;
+            size_t po = 80;
+            for (size_t l = 0; l < plan.size(); ++l) {
+                const XenonLevel& L = plan[l];
+                size_t nbytes = size_t(L.bw) * L.bh * bs;
+                const bool dxt = ti->fmt >= 18;
+                if (!L.tail || !dxt) { std::printf("level %zu %ux%u blocks start %llu%s\n", l, L.bw, L.bh, (unsigned long long)L.start, L.tail ? " tail" : ""); po += nbytes; continue; }
+                double best = 1e9; uint32_t bx0 = 0, by0 = 0;
+                for (uint32_t py = 0; py + L.bh <= 32; ++py)
+                    for (uint32_t px = 0; px + L.bw <= 32; ++px) {
+                        Bytes lv = xenon_read_level(d, *ti, L, px, py);
+                        double e = dxt_mae(ti->fmt, lv.data(), pb.data() + po, L.bw * L.bh);
+                        if (e < best) { best = e; bx0 = px; by0 = py; }
+                    }
+                std::printf("level %zu %ux%u texels %ux%u blocks: tail best (%u,%u) err %.2f  [rule (%u,%u)]\n", l, L.lw, L.lh, L.bw, L.bh, bx0, by0, best, L.px, L.py);
+                po += nbytes;
+            }
+        } else if (cmd == "texfitall" && argc >= 4) {
+            // texfitall <x360 forge> <ps3 forge> : tally the best tail position of each (format, size, level)
+            ForgeFile xf(argv[2]), pf(argv[3]);
+            std::map<std::string, Bytes> xm, pm;
+            auto grab = [&](ForgeFile& ff, std::map<std::string, Bytes>& out) {
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
+                    for (auto& r : list_resources(b, true)) {
+                        if (r.typehash.value_or(0) != 0xa2b7e917) continue;
+                        const uint8_t* s = b.body.data.data() + r.body_off;
+                        for (size_t k = 0; k + 8 < r.size; ++k)
+                            if (s[k] == 0x13 && s[k + 1] == 0x23 && s[k + 2] == 0x7f && s[k + 3] == 0xe9) {
+                                uint32_t len = be32(s + k + 4);
+                                if (k + 8 + len <= r.size) out[e.name + "|" + r.name] = Bytes(s + k + 8, s + k + 8 + len);
+                                break;
+                            }
+                    }
+                }
+            };
+            grab(xf, xm); grab(pf, pm);
+            std::map<std::string, std::map<std::string, int>> tally;
+            for (auto& [key, xb] : xm) {
+                auto it = pm.find(key);
+                if (it == pm.end()) continue;
+                auto ti = parse_xenon_texture_header(xb.data(), xb.size());
+                if (!ti || !ti->tiled || ti->dimension != 1) continue;
+                const bool isdxt = ti->fmt >= 18;
+                const Bytes& pb = it->second;
+                Bytes d = xenon_swapped_data(*ti, xb.data(), xb.size());
+                auto plan = xenon_plan(*ti, xb.data());
+                const size_t bs = ti->fmt == 18 ? 8 : ti->fmt == 2 ? 1 : ti->fmt == 6 ? 4 : 16;
+                size_t po = 80;
+                for (size_t l = 0; l < plan.size(); ++l) {
+                    const XenonLevel& L = plan[l];
+                    size_t nbytes = size_t(L.bw) * L.bh * bs;
+                    if (L.tail && po + nbytes <= pb.size()) {
+                        double best = 1e9, second = 1e9; uint32_t bx0 = 0, by0 = 0;
+                        for (uint32_t py = 0; py + L.bh <= 32; ++py)
+                            for (uint32_t px = 0; px + L.bw <= 32; ++px) {
+                                Bytes lv = xenon_read_level(d, *ti, L, px, py);
+                                double e;
+                                if (isdxt) e = dxt_mae(ti->fmt, lv.data(), pb.data() + po, L.bw * L.bh);
+                                else { size_t df = 0; for (size_t i = 0; i < lv.size(); ++i) df += lv[i] != pb[po + i]; e = 100.0 * double(df) / double(lv.size()); }
+                                if (e < best) { second = best; best = e; bx0 = px; by0 = py; } else if (e < second) second = e;
+                            }
+                        if (best < 1.5 && second > best + 3) {
+                            char k[96], v[32];
+                            std::snprintf(k, sizeof k, "%s fmt%u level texels %ux%u", ti->width > ti->height ? "wide  " : ti->width < ti->height ? "tall  " : "square", ti->fmt, L.lw, L.lh);
+                            std::snprintf(v, sizeof v, "(%u,%u)", bx0, by0);
+                            ++tally[k][v];
+                        }
+                    }
+                    po += nbytes;
+                }
+            }
+            for (auto& [k, m] : tally) {
+                std::printf("%s:", k.c_str());
+                for (auto& [v, c] : m) std::printf("  %s x%d", v.c_str(), c);
+                std::printf("\n");
+            }
+        } else if (cmd == "texconv" && argc >= 4) {
+            // texconv <x360 forge> <ps3 forge> : run both through convert_resource, compare everything but the texels
+            ForgeFile xf(argv[2]), pf(argv[3]);
+            struct R { Bytes out; std::string bundle; };
+            auto run = [&](ForgeFile& ff, std::map<std::string, Bytes>& res) {
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
+                    for (auto& r : list_resources(b, true)) {
+                        if (r.typehash.value_or(0) != 0xa2b7e917) continue;
+                        auto c = convert_resource(b.body.data, r.body_off, r.size, true, r.name, nullptr, is_x360(ff.path()));
+                        if (c) res[e.name + "|" + r.name] = std::move(*c);
+                        else res[e.name + "|" + r.name] = Bytes();
+                    }
+                }
+            };
+            std::map<std::string, Bytes> xr, pr;
+            run(xf, xr); run(pf, pr);
+            size_t n = 0, same_head = 0, same_tail = 0, none = 0, sizediff = 0;
+            for (auto& [k, xo] : xr) {
+                auto it = pr.find(k);
+                if (it == pr.end()) continue;
+                ++n;
+                const Bytes& po = it->second;
+                if (xo.empty() || po.empty()) { ++none; continue; }
+                auto find_ctm = [](const Bytes& o) -> size_t {
+                    for (size_t i = 0; i + 8 < o.size(); ++i) if (o[i] == 0xe9 && o[i + 1] == 0x7f && o[i + 2] == 0x23 && o[i + 3] == 0x13) return i;
+                    return size_t(-1);
+                };
+                size_t xi = find_ctm(xo), pi = find_ctm(po);
+                if (xi == size_t(-1) || pi == size_t(-1)) { ++none; continue; }
+                uint32_t xl = xo[xi + 4] | (xo[xi + 5] << 8) | (xo[xi + 6] << 16) | (uint32_t(xo[xi + 7]) << 24);
+                uint32_t pl = po[pi + 4] | (po[pi + 5] << 8) | (po[pi + 6] << 16) | (uint32_t(po[pi + 7]) << 24);
+                if (xl != pl) { ++sizediff; if (sizediff <= 5) std::printf("texel length differs %s: x360 %u ps3 %u\n", k.c_str(), xl, pl); continue; }
+                if (xi == pi && std::equal(xo.begin(), xo.begin() + xi + 8, po.begin())) ++same_head;
+                else if (same_head + 1 < 5) std::printf("header differs %s\n", k.c_str());
+                size_t xt = xi + 8 + xl, pt = pi + 8 + pl;
+                if (xo.size() - xt == po.size() - pt && std::equal(xo.begin() + xt, xo.end(), po.begin() + pt)) ++same_tail;
+                else if (n - same_tail < 8) {
+                    std::printf("tail differs %s (x %zu bytes, p %zu)\n  x:", k.c_str(), xo.size() - xt, po.size() - pt);
+                    for (size_t i = xt; i < std::min(xo.size(), xt + 40); ++i) std::printf(" %02x", xo[i]);
+                    std::printf("\n  p:");
+                    for (size_t i = pt; i < std::min(po.size(), pt + 40); ++i) std::printf(" %02x", po[i]);
+                    std::printf("\n");
+                }
+            }
+            std::printf("compared %zu: header-equal %zu, tail-equal %zu, texel-length-differs %zu, not converted %zu\n", n, same_head, same_tail, sizediff, none);
+        } else if (cmd == "rescmp" && argc >= 4) {
+            // rescmp <x360 forge> <ps3 forge> [typehash] : convert both with convert_resource and compare, per type
+            ForgeFile xf(argv[2]), pf(argv[3]);
+            std::string only = argc >= 5 ? argv[4] : "";
+            struct Item { uint32_t th; Bytes out; bool conv; size_t raw; };
+            auto run = [&](ForgeFile& ff, std::map<std::string, Item>& res) {
+                for (auto& e : ff.entries()) {
+                    if (!e.has_name) continue;
+                    Bundle b;
+                    try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
+                    std::map<std::string, int> occ;
+                    for (auto& r : list_resources(b, true)) {
+                        uint32_t th = r.typehash.value_or(0);
+                        char tb[16]; std::snprintf(tb, sizeof tb, "%08x", th);
+                        if (!only.empty() && only != tb) continue;
+                        if (th == kSoundBaoTh) continue;
+                        std::string key = e.name + "|" + tb + "|" + r.name + "|" + std::to_string(occ[tb + std::string(r.name)]++);
+                        auto c = convert_resource(b.body.data, r.body_off, r.size, true, r.name, nullptr, is_x360(ff.path()));
+                        res[key] = Item{th, c ? std::move(*c) : Bytes(), c.has_value(), r.size};
+                    }
+                }
+            };
+            std::map<std::string, Item> xr, pr;
+            run(xf, xr); run(pf, pr);
+            struct St { size_t n = 0, xconv = 0, pconv = 0, equal = 0, samesize = 0, diffsize = 0, xonly = 0; std::string ex; size_t difbytes = 0, totbytes = 0; };
+            std::map<uint32_t, St> st;
+            for (auto& [k, xi] : xr) {
+                St& a = st[xi.th];
+                ++a.n;
+                if (xi.conv) ++a.xconv;
+                auto it = pr.find(k);
+                if (it == pr.end()) { ++a.xonly; continue; }
+                const Item& pi = it->second;
+                if (pi.conv) ++a.pconv;
+                if (xi.out == pi.out && xi.conv && pi.conv) ++a.equal;
+                else if (xi.out.size() == pi.out.size()) {
+                    ++a.samesize; if (a.ex.empty()) a.ex = k;
+                    for (size_t q = 0; q < xi.out.size(); ++q) a.difbytes += xi.out[q] != pi.out[q];
+                    a.totbytes += xi.out.size();
+                }
+                else { ++a.diffsize; if (a.ex.empty()) a.ex = k; if (a.diffsize <= 4 && std::getenv("RESCMP_LIST")) std::printf("size-diff %s: x360 %zu ps3 %zu (raw %zu / %zu)\n", k.c_str(), xi.out.size(), pi.out.size(), xi.raw, pi.raw); }
+            }
+            std::printf("type\tn\tx360conv\tps3conv\tequal\tsamesize-diff\tsize-diff\tx360-only\texample\n");
+            for (auto& [th, a] : st)
+                std::printf("%08x\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%s\n", th, a.n, a.xconv, a.pconv, a.equal, a.samesize, a.diffsize, a.xonly, a.ex.c_str());
+        } else if (cmd == "meshstats" && argc >= 3) {
+            // meshstats <forge> : strides of the CompiledMesh blobs inside Mesh resources
+            ForgeFile ff(argv[2]);
+            bool be = is_be(argv[2]);
+            std::map<uint32_t, std::pair<size_t, std::string>> by;   // stride -> (count, example)
+            for (auto& e : ff.entries()) {
+                if (!e.has_name) continue;
+                Bundle b;
+                try { b = parse_bundle(ff.read_resource(e), be); } catch (...) { continue; }
+                for (auto& r : list_resources(b, be)) {
+                    if (r.typehash.value_or(0) != 0x415d9568) continue;
+                    const uint8_t* s = b.body.data.data() + r.body_off;
+                    for (size_t k = 0; k + 24 < r.size; ++k)
+                        if (s[k] == 0xfc && s[k + 1] == 0x9e && s[k + 2] == 0x15 && s[k + 3] == 0x95) {
+                            uint32_t stride = be32(s + k + 12);
+                            auto& v = by[stride];
+                            if (!v.first++) v.second = e.name + "|" + r.name;
+                            break;
+                        }
+                }
+            }
+            for (auto& [st, v] : by) std::printf("stride %u: %zu meshes, e.g. %s\n", st, v.first, v.second.c_str());
+        } else if (cmd == "sbstats" && argc >= 3) {
+            // sbstats <forge> : histogram of the SoundBao blobs (class byte, subtype, codec words)
+            ForgeFile ff(argv[2]);
+            std::map<std::string, std::pair<size_t, std::string>> h;
+            size_t nres = 0, nblob = 0;
+            for (auto& e : ff.entries()) {
+                if (!e.has_name) continue;
+                Bundle b;
+                try { b = parse_bundle(ff.read_resource(e), true); } catch (...) { continue; }
+                for (auto& r : list_resources(b, true)) {
+                    if (r.typehash.value_or(0) != kSoundBaoTh) continue;
+                    ++nres;
+                    std::vector<sb::Blob> blobs;
+                    try { blobs = sb::walk_blobs(b.body.data, r.body_off, true); } catch (...) { continue; }
+                    for (auto& bl : blobs) {
+                        ++nblob;
+                        const Bytes& d = bl.data;
+                        if (d.size() < 0x30) { ++h["short"].first; continue; }
+                        char k[128];
+                        uint32_t cls = (be32(&d[0x20]) >> 24) & 0xff, sub = be32(&d[0x2c]);
+                        uint32_t codec = d.size() > 0x90 ? be32(&d[0x8c]) : 0xffffffff;
+                        std::snprintf(k, sizeof k, "class %02x sub %u codec(+8c) %08x", cls, sub, sub == 1 ? codec : 0u);
+                        auto& v = h[k];
+                        if (!v.first++) v.second = e.name + "|" + r.name;
+                    }
+                }
+            }
+            std::printf("%zu SoundBao resources, %zu blobs\n", nres, nblob);
+            for (auto& [k, v] : h) std::printf("%-44s %6zu  e.g. %s\n", k.c_str(), v.first, v.second.c_str());
+        } else if (cmd == "sbdump" && argc >= 6) {
+            // sbdump <forge> <bundle> <resource name> <outdir> : every SoundBao blob of the resource, as <name>_<j>.bin
+            ForgeFile ff(argv[2]);
+            const ForgeEntry* e = ff.find(argv[3]);
+            if (!e) throw FormatError("no such bundle");
+            Bundle b = parse_bundle(ff.read_resource(*e), true);
+            for (auto& r : list_resources(b, true)) {
+                if (r.typehash.value_or(0) != kSoundBaoTh || r.name != argv[4]) continue;
+                auto blobs = sb::walk_blobs(b.body.data, r.body_off, true);
+                for (size_t j = 0; j < blobs.size(); ++j) {
+                    write_file(std::string(argv[5]) + "/" + r.name + "_" + std::to_string(j) + ".bin", blobs[j].data);
+                    const Bytes& d = blobs[j].data;
+                    std::printf("blob %zu: %zu bytes, tag %lld, class %02x sub %u id %08x companion(+44) %08x\n", j, d.size(),
+                                (long long)blobs[j].tag, d.size() > 0x20 ? be32(&d[0x20]) >> 24 : 0, d.size() > 0x2c ? be32(&d[0x2c]) : 0,
+                                d.size() > 0x28 ? be32(&d[0x28]) : 0, d.size() > 0x44 ? be32(&d[0x44]) : 0);
+                }
+            }
+        } else if (cmd == "x360forge" && argc >= 4) {
+            // x360forge <Data360_*.forge> <out PC forge> : convert every resource (no audio work: SoundBao stays XMA)
+            ForgeFile src(argv[2]);
+            const auto& ents = src.entries();
+            std::map<size_t, Bytes> converted;
+            size_t nconv = 0, nraw = 0, nbundles = 0;
+            for (size_t i = 0; i < ents.size(); ++i) {
+                Bytes raw = src.read_resource(ents[i]);
+                Bundle b;
+                bool ok = ents[i].has_name && !raw.empty();
+                if (ok) { try { b = parse_bundle(raw, true); } catch (...) { ok = false; } }
+                if (!ok) { converted[i] = std::move(raw); continue; }
+                ++nbundles;
+                const Bytes& body = b.body.data;
+                auto rs = list_resources(b, true);
+                Bytes table, nbody;
+                table.push_back(uint8_t(rs.size() & 0xff)); table.push_back(uint8_t(rs.size() >> 8));
+                auto put32le = [](Bytes& o, uint32_t v) { for (int k = 0; k < 4; ++k) o.push_back(uint8_t(v >> (8 * k))); };
+                for (auto& r : rs) {
+                    Bytes srcres(body.begin() + std::min<size_t>(r.body_off, body.size()), body.begin() + std::min<size_t>(r.body_off + r.size, body.size()));
+                    std::optional<Bytes> conv;
+                    if (r.size && r.typehash) conv = convert_resource(body, r.body_off, r.size, true, r.name, nullptr, true);
+                    Bytes& use = conv ? *conv : srcres;
+                    conv ? ++nconv : ++nraw;
+                    put32le(table, r.hash); put32le(table, uint32_t(use.size()));
+                    nbody.insert(nbody.end(), use.begin(), use.end());
+                }
+                Bytes out(raw.begin(), raw.begin() + kSection1Off);
+                Bytes s1 = build_section(b.table.ver, b.table.comptype, table.data(), table.size());
+                Bytes s2 = build_section(b.body.ver, b.body.comptype, nbody.data(), nbody.size());
+                uint32_t tot = uint32_t(s1.size() + s2.size());
+                for (int k = 0; k < 4; ++k) out[kScalarHeaderOff + 4 + k] = uint8_t(tot >> (8 * k));
+                out.insert(out.end(), s1.begin(), s1.end());
+                out.insert(out.end(), s2.begin(), s2.end());
+                std::printf("bundle %s: %zu resources (table comptype %u ver %u, body comptype %u ver %u)\n", ents[i].name.c_str(), rs.size(),
+                            b.table.comptype, b.table.ver, b.body.comptype, b.body.ver);
+                converted[i] = std::move(out);
+            }
+            write_converted_forge(src, converted, argv[3]);
+            std::printf("%zu bundles, %zu resources converted, %zu copied raw -> %s\n", nbundles, nconv, nraw, argv[3]);
+        } else if (cmd == "rawres" && argc >= 6) {
+            // rawres <forge> <bundle> <typehash hex|*> <nth> [out]   raw (unconverted) resource; lists when no out
+            ForgeFile ff(argv[2]);
+            bool be = is_be(argv[2]);
+            const ForgeEntry* e = ff.find(argv[3]);
+            if (!e) throw FormatError("no such bundle");
+            Bundle b = parse_bundle(ff.read_resource(*e), be);
+            std::string want = argv[4];
+            const bool byname = !std::isdigit(static_cast<unsigned char>(argv[5][0]));
+            size_t nth = byname ? 0 : std::stoul(argv[5]), seen = 0;
+            for (auto& r : list_resources(b, be)) {
+                char buf[16];
+                std::snprintf(buf, sizeof buf, "%08x", r.typehash.value_or(0));
+                if (want != "*" && want != buf) continue;
+                if (byname ? r.name != argv[5] : seen++ != nth) continue;
+                std::printf("%zu %s th=%s size=%u off=%zu\n", r.i, r.name.c_str(), buf, r.size, r.body_off);
+                if (argc >= 7)
+                    write_file(argv[6], Bytes(b.body.data.begin() + r.body_off, b.body.data.begin() + r.body_off + r.size));
+                break;
+            }
         } else if (cmd == "shaders" && argc >= 5) {
             // shaders <retail ekshaderspccompress.bin> <console dlc bank|-> <out .bin> [logical out] [d3dcompiler dll]
             auto ts = std::chrono::steady_clock::now();

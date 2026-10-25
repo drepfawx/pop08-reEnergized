@@ -43,6 +43,7 @@ add_library(pop2k8core STATIC
     core/converter.cpp
     core/resources.cpp
     core/forge_write.cpp
+    core/xenon_texture.cpp
     audio/atrac3.cpp
     audio/resample.cpp
     audio/vorbis.cpp
