@@ -10,6 +10,7 @@
 
 #include "audio/adpcm.hpp"
 #include "audio/atrac3.hpp"
+#include "audio/xma.hpp"
 #include "audio/resample.hpp"
 #include "audio/vorbis.hpp"
 #include "sb/util.hpp"
@@ -77,21 +78,43 @@ LazyStreamed::LazyStreamed(const std::string& p) : path(p) {
     if (!rd(0, hdr, sizeof hdr) || std::memcmp(hdr, "scimitar", 8) != 0) { fclose(f); throw FormatError(p + ": not a forge"); }
     uint64_t io;
     std::memcpy(&io, hdr + 0xD, 8);
-    for (size_t k = 0;; ++k) {
-        uint64_t o = io + 0x68 + k * 16;
-        uint8_t ent[16];
-        if (o + 16 > fsize || !rd(o, ent, 16)) break;
-        uint64_t off;
-        uint32_t uid, size;
-        std::memcpy(&off, ent, 8);
-        std::memcpy(&uid, ent + 8, 4);
-        std::memcpy(&size, ent + 12, 4);
-        uint8_t fd[0x180 + 8];
-        size_t avail = static_cast<size_t>(std::min<uint64_t>(sizeof fd, off + 8 <= fsize ? fsize - off : 0));
-        if (!off || off + 8 > fsize || !rd(off, fd, avail) || std::memcmp(fd, "FILEDATA", 8) != 0) break;
-        size_t e = 8;
-        while (e < avail && fd[e]) ++e;
-        entries.push_back({off, uid, size, std::string(reinterpret_cast<char*>(fd + 8), e - 8)});
+    // The entry table is chunked: the first holds up to 5000 slots at io + 0x68; a forge that grew past that (the
+    // retail language forges: 6260 entries) points to the next chunk at io + 0x38, whose header (8 bytes in) gives
+    // where its table starts. Stopping at the first chunk lost ~1260 retail sounds per language.
+    auto walk = [&](uint64_t table) {
+        for (size_t k = 0;; ++k) {
+            uint64_t o = table + k * 16;
+            uint8_t ent[16];
+            if (o + 16 > fsize || !rd(o, ent, 16)) break;
+            uint64_t off;
+            uint32_t uid, size;
+            std::memcpy(&off, ent, 8);
+            std::memcpy(&uid, ent + 8, 4);
+            std::memcpy(&size, ent + 12, 4);
+            uint8_t fd[0x180 + 8];
+            size_t avail = static_cast<size_t>(std::min<uint64_t>(sizeof fd, off + 8 <= fsize ? fsize - off : 0));
+            if (!off || off + 8 > fsize || !rd(off, fd, avail) || std::memcmp(fd, "FILEDATA", 8) != 0) break;
+            size_t e = 8;
+            while (e < avail && fd[e]) ++e;
+            entries.push_back({off, uid, size, std::string(reinterpret_cast<char*>(fd + 8), e - 8)});
+        }
+    };
+    walk(io + 0x68);
+    {
+        uint64_t next = 0;
+        uint8_t np[8];
+        if (rd(io + 0x38, np, 8)) std::memcpy(&next, np, 8);
+        for (int chunk = 0; chunk < 16 && next && next + 0x10 <= fsize; ++chunk) {
+            uint8_t hd[0x10];
+            if (!rd(next, hd, sizeof hd)) break;
+            uint64_t table = 0;
+            std::memcpy(&table, hd + 8, 8);
+            if (!table || table >= fsize) break;
+            const size_t before = entries.size();
+            walk(table);
+            if (entries.size() == before) break;
+            break;   // the header of a third chunk is not known; the retail forges have two
+        }
     }
     fclose(f);
     for (size_t i = 0; i < entries.size(); ++i) {
@@ -134,6 +157,7 @@ struct Ctx {
     std::map<BlobKey, size_t> nblobs;
     // s3/src_audio: DLC companions (+ nothing from the base: never decisive, see header note)
     std::map<std::pair<uint32_t, int64_t>, std::vector<const Bytes*>> comp_s3;   // (id, tag)
+    std::map<std::pair<uint32_t, int64_t>, std::vector<const Bytes*>> comp_tw;   // the same, only blobs that are twins of retail data
     std::map<uint32_t, std::vector<std::pair<int64_t, const Bytes*>>> comp;       // id -> (tag, blob)
     // retail streamed (rs) and PS3 streamed (ds / base)
     std::map<std::string, std::unique_ptr<LazyStreamed>> rs, ds, bs;
@@ -212,7 +236,7 @@ std::vector<int16_t> render_loop(const std::vector<int16_t>& one, int ch, size_t
 }
 
 // ---- src_audio.decode (vgmstream semantics) ----
-std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull) {
+std::optional<Decoded> decode_impl(const Bytes& rec, const Bytes& compfull, const std::string& how) {
     uint32_t codec = B(rec, 0x8c), ch = B(rec, 0x6c), rate = B(rec, 0x74);
     if (compfull.size() < 0x28) return std::nullopt;
     const uint8_t* data = compfull.data() + 0x28;
@@ -237,6 +261,16 @@ std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull) {
         size_t n = pcm.size() / ch;
         return Decoded{std::move(pcm), static_cast<int>(ch), static_cast<int>(rate), n};
     }
+    if (codec == 5) {   // Xbox 360 XMA: vgmstream-cli renders it (loops included, like it did for the PS3 ATRAC3 build)
+        // a memory prefetch joined to its streamed rest is not a file vgmstream can open next to the record (it would
+        // stop at the join): feed it the joined packets as one raw stream instead
+        std::optional<audio::XmaDecoded> d;
+        if (how == "prefetch+stream") d = audio::vgmstream_decode_xma1_raw(Bytes(compfull.begin() + 0x28, compfull.end()), static_cast<int>(ch), static_cast<int>(rate), ns);
+        else d = audio::vgmstream_decode(rec, compfull);
+        if (!d || d->ch < 1) return std::nullopt;
+        size_t n = d->pcm.size() / d->ch;
+        return Decoded{std::move(d->pcm), d->ch, d->rate, n};
+    }
     if (codec == 3) {
         auto one = audio::ubi_ima_decode(data, len, static_cast<int>(ch), loop ? le : ns);
         if (loop) one = render_loop(one, static_cast<int>(ch), ls, le, rate);
@@ -244,6 +278,23 @@ std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull) {
         return Decoded{std::move(one), static_cast<int>(ch), static_cast<int>(rate), n};
     }
     return std::nullopt;
+}
+
+// DEV (POP2K8_AUDLOG): one line per decoded sound -- id, codec, length, and how much of the tail is silent
+std::optional<Decoded> decode(const Bytes& rec, const Bytes& compfull, const std::string& how) {
+    auto d = decode_impl(rec, compfull, how);
+    if (d && std::getenv("POP2K8_AUDLOG")) {
+        size_t n = d->pcm.size() / std::max(1, d->ch), last = n;
+        while (last > 0) {
+            bool zero = true;
+            for (int k = 0; k < d->ch && zero; ++k) zero = std::abs(d->pcm[(last - 1) * d->ch + k]) < 8;
+            if (!zero) break;
+            --last;
+        }
+        std::fprintf(stderr, "AUDLEN %08x codec %u rate %d ch %d total %zu tail_silence %zu rec_ns %u rec_rate %u loop_end %u how %s\n", B(rec, 0x28), B(rec, 0x8c), d->rate, d->ch, n, n - last,
+                     B(rec, 0x7c), B(rec, 0x74), B(rec, 0x84), how.c_str());
+    }
+    return d;
 }
 
 Bytes swap_rec_pc(const Bytes& ps3) {
@@ -421,6 +472,7 @@ ProductResult make_products(const ProductInputs& in) {
                     auto id = blob_id(r.key.res, bl, true);
                     if (id) {
                         c.comp_s3[{*id, b.tag}].push_back(&bl);
+                        if (in.twin->count(k)) c.comp_tw[{*id, b.tag}].push_back(&bl);
                         c.comp[*id].push_back({b.tag, &bl});
                     }
                 }
@@ -435,13 +487,17 @@ ProductResult make_products(const ProductInputs& in) {
     c.rs["Common"] = std::make_unique<LazyStreamed>(rpath("DataPC_StreamedSounds.forge"));
     for (int i = 0; i < 5; ++i) c.rs[kLangs[i]] = std::make_unique<LazyStreamed>(rpath(std::string("DataPC_StreamedSounds") + kCaps[i] + ".forge"));
     auto lower = [](std::string s) { for (auto& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch))); return s; };
-    c.ds["Common"] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / "dataps3_streamedsounds_dlc.forge").string());
+    // streamed forge file name: dataps3_streamedsounds<lang>[_dlc].forge (PS3) / Data360_StreamedSounds<Lang>[_dlc].forge (Xbox 360)
+    auto sname = [&](const std::string& cap, const char* suffix) {
+        return in.x360 ? "Data360_StreamedSounds" + cap + suffix : "dataps3_streamedsounds" + lower(cap) + suffix;
+    };
+    c.ds["Common"] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / sname("", "_dlc.forge")).string());
     for (int i = 0; i < 5; ++i)
-        c.ds[kLangs[i]] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / ("dataps3_streamedsounds" + lower(kCaps[i]) + "_dlc.forge")).string());
+        c.ds[kLangs[i]] = std::make_unique<LazyStreamed>((fs::path(in.ps3_dlc_dir) / sname(kCaps[i], "_dlc.forge")).string());
     if (in.ps3_base_dir) {
         auto bp = [&](const std::string& fn) { return (fs::path(*in.ps3_base_dir) / fn).string(); };
-        c.bs["Common"] = std::make_unique<LazyStreamed>(bp("dataps3_streamedsounds.forge"));
-        for (int i = 0; i < 5; ++i) c.bs[kLangs[i]] = std::make_unique<LazyStreamed>(bp("dataps3_streamedsounds" + lower(kCaps[i]) + ".forge"));
+        c.bs["Common"] = std::make_unique<LazyStreamed>(bp(sname("", ".forge")));
+        for (int i = 0; i < 5; ++i) c.bs[kLangs[i]] = std::make_unique<LazyStreamed>(bp(sname(kCaps[i], ".forge")));
     }
     for (const char* L : {"Common", "English", "French", "Spanish", "German", "Italian"}) {
         c.st.push_back({L, c.ds[L].get()});
@@ -476,18 +532,25 @@ ProductResult make_products(const ProductInputs& in) {
                 for (int64_t t : ts) if (auto it = c.comp_s3.find({id, t}); it != c.comp_s3.end() && !it->second.empty()) return true;
                 return false;
             };
+            // Xbox 360 DLCs also carry in-memory data for sounds whose PC copy is retail's own; for those only a
+            // companion that IS retail's counts, exactly as in the PS3 files (where the other data is simply absent)
+            auto has_comp_tw = [&](uint32_t id, std::initializer_list<int64_t> ts) {
+                const auto& m = in.x360 ? c.comp_tw : c.comp_s3;
+                for (int64_t t : ts) if (auto it = m.find({id, t}); it != m.end() && !it->second.empty()) return true;
+                return false;
+            };
             std::string s;
             if (tw != twin.end()) {
                 const Bytes& t = tw->second;
                 uint32_t pf58 = L(t, 0x58), pf54 = L(t, 0x54), pc = L(t, 0x44);
                 if (pf58 == 0) {
-                    bool ok = a.lang ? has_comp(pc, {tag, 0}) : has_comp(pc, {tag, 0, 1});
+                    bool ok = a.lang ? has_comp_tw(pc, {tag, 0}) : has_comp_tw(pc, {tag, 0, 1});
                     s = std::string("TWIN_MEM_") + (ok ? "COMP" : "NOCOMP");
                 } else {
                     std::string prim = a.lang ? *a.lang : "Common";
                     bool hit = in_rs(c, prim, pc) || in_rs(c, "Common", pc);
                     s = std::string("TWIN_STR_") + (hit ? "RETAIL" : "NOENTRY") + (pf54 ? "_PRE" : "");
-                    if (pf54 && !has_comp(pc, {tag, 0})) s += "_NOPRECOMP";
+                    if (pf54 && !has_comp_tw(pc, {tag, 0})) s += "_NOPRECOMP";
                 }
             } else {
                 if (f58 == 0) {
@@ -607,7 +670,7 @@ ProductResult make_products(const ProductInputs& in) {
             prods[wi] = std::move(p);
             return;
         }
-        auto d = decode(b, *comp);
+        auto d = decode(b, *comp, how);
         if (!d) {
             p.kind = "decode_fail";
             p.how = how;
@@ -734,8 +797,15 @@ ProductResult make_products(const ProductInputs& in) {
                 for (uint32_t kk = 0; kk < Lc; ++kk) {
                     size_t e = 0xa4 + 40 * size_t(kk);
                     uint32_t lrate = B(rec, e + 0), lch = B(rec, e + 4), lcodec = B(rec, e + 8), lns = B(rec, e + 0x10);
-                    if (lcodec != 3 || lns != want) { ok = false; break; }
-                    auto pcm = audio::ubi_ima_decode((*streams)[kk].data(), (*streams)[kk].size(), static_cast<int>(lch), lns);
+                    if ((lcodec != 3 && lcodec != 5) || lns != want) { ok = false; break; }
+                    std::vector<int16_t> pcm;
+                    if (lcodec == 5) {   // Xbox 360: each layer is a raw XMA1 stream
+                        auto d = audio::vgmstream_decode_xma1_stream((*streams)[kk], static_cast<int>(lch), static_cast<int>(lrate), lns);
+                        if (!d || d->ch != static_cast<int>(lch)) { ok = false; break; }
+                        pcm = std::move(d->pcm);
+                    } else {
+                        pcm = audio::ubi_ima_decode((*streams)[kk].data(), (*streams)[kk].size(), static_cast<int>(lch), lns);
+                    }
                     std::vector<float> x(pcm.size());
                     for (size_t z = 0; z < pcm.size(); ++z) x[z] = static_cast<float>(pcm[z]) / 32768.0f;
                     oggs.push_back(audio::vorbis_encode(x, static_cast<int>(lch), static_cast<int>(lrate), serial_for(k, ("layer" + std::to_string(kk)).c_str()), 65536));

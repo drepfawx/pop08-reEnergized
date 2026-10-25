@@ -13,6 +13,7 @@
 namespace pop::shaders {
 
 #include "shaders/shader_tables.inc"
+#include "shaders/ps3_dlc_keys.inc"
 
 // ---------------------------------------------------------------------------------------------
 // engine tables
@@ -254,8 +255,8 @@ BuildResult build_shader_bank(const std::string& retailPath, const std::string& 
         if (canonicalize(k) != k) throw std::runtime_error("retail key not canonical: the engine tables do not match this exe");
 
     std::set<uint64_t> requested(std::begin(kRuntimeKeys), std::end(kRuntimeKeys));
-    if (!consolePath.empty())
-        for (uint64_t k : bank_keys(container_decompress(read_file(consolePath)))) requested.insert(k);
+    (void)consolePath;   // the DLC's permutation list is compiled in: PS3 and Xbox 360 files ask for the same set
+    requested.insert(std::begin(kDlcBankKeys), std::end(kDlcBankKeys));
     std::set<uint64_t> need;
     for (uint64_t k : requested) {
         const uint8_t e = k & 0xFF;

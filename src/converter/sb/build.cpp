@@ -12,6 +12,7 @@
 #include <unordered_map>
 
 #include "core/converter.hpp"
+#include "audio/xma.hpp"
 #include "core/forge_write.hpp"
 #include "sb/products.hpp"
 #include "sb/pyset.hpp"
@@ -67,7 +68,8 @@ std::vector<Blob> walk_blobs(const Bytes& body, size_t off, bool be) {
 
 namespace {
 
-const char* const kPs3Forges[2] = {"dataps3_dlcworld.forge", "dataps3_lod_dlc.forge"};
+const char* const kPs3Forges[2] = {"dataps3_dlcworld.forge", "dataps3_lod_dlc.forge"};   // also the keys of the twin plan
+const char* const kX360Forges[2] = {"Data360_DLCWorld.forge", "Data360_lod_dlc.forge"};
 const char* const kPcForges[2] = {"DataPC_DLCWorld.forge", "DataPC_lod_dlc.forge"};
 constexpr uint32_t TEMPLATE_CID = 0x46a48a;
 
@@ -186,7 +188,7 @@ struct Ctx {
 void load_ps3(Ctx& c) {
     for (int f = 0; f < 2; ++f) {
         Ps3Forge& pf = c.ps3[f];
-        pf.file = kPs3Forges[f];
+        pf.file = c.in.x360 ? kX360Forges[f] : kPs3Forges[f];
         pf.fo = std::make_unique<ForgeFile>((fs::path(c.in.ps3_dlc_dir) / pf.file).string());
         size_t ne = pf.fo->entries().size();
         pf.bundles.resize(ne);
@@ -427,6 +429,23 @@ void s5_preload(Ctx& c) {
     std::printf("  retail companion resources: %zu\n", c.retail_res.size());
 }
 
+// An Xbox 360 in-memory data companion that nothing converts (no product, not retail's own data) would reach
+// the PC forge as raw XMA. The PS3 files simply do not carry such data, so the build drops these resources.
+bool x360_unused_companion(const Ctx& c, const ResKey& rk) {
+    if (!c.in.x360) return false;
+    auto it = c.ps3res_by_key.find(rk);
+    if (it == c.ps3res_by_key.end() || !it->second->blobs || it->second->blobs->empty()) return false;
+    const auto& blobs = *it->second->blobs;
+    for (size_t j = 0; j < blobs.size(); ++j) {
+        const Bytes& bd = blobs[j].data;
+        const uint32_t cls = bd.size() >= 0x24 ? B(bd, 0x20) >> 24 : 0;
+        if (cls != 0x30 && cls != 0x50) return false;
+        auto cid = blob_id(rk.res, bd, true);
+        if (c.is_twin({rk, static_cast<int>(j)}) || (cid && c.memcomp.count({rk.forge, rk.bundle, *cid}))) return false;
+    }
+    return true;
+}
+
 // s5_build.plan_names
 void s5_plan_names(Ctx& c) {
     long long multi = 0;
@@ -434,7 +453,10 @@ void s5_plan_names(Ctx& c) {
         const Ps3Forge& pf = c.ps3[f];
         for (size_t i = 0; i < pf.bundles.size(); ++i) {
             if (!pf.bundles[i]) continue;
+            std::map<std::string, int> occ;
             for (auto& r : pf.res[i]) {
+                const int o = r.typehash == kSoundBaoTh ? ++occ[r.name] : 0;
+                if (r.typehash == kSoundBaoTh && x360_unused_companion(c, {f, pf.fo->entries()[i].name, r.name, o})) continue;
                 if (r.typehash == kSoundBaoTh && r.name.rfind("BAO_0x", 0) == 0) {
                     auto it = c.dlc_names.find(r.name);
                     if (it == c.dlc_names.end()) c.dlc_names[r.name] = r.hash;
@@ -720,7 +742,7 @@ Prepared prepare_bundle(Ctx& c, int f, size_t entry) {
         if (r.size == 0) { P.outres[i] = Bytes(); continue; }
         if (r.typehash != kSoundBaoTh) {
             std::optional<Bytes> conv;
-            if (r.typehash) conv = convert_resource(body, r.body_off, r.size, true, r.name);
+            if (r.typehash) conv = convert_resource(body, r.body_off, r.size, true, r.name, nullptr, c.in.x360);
             P.outres[i] = conv ? std::move(*conv) : src;
             continue;
         }
@@ -734,6 +756,11 @@ Prepared prepare_bundle(Ctx& c, int f, size_t entry) {
         }
         const Ps3Res* pr = nullptr;
         if (auto it = c.ps3res_by_key.find(rk); it != c.ps3res_by_key.end()) pr = it->second;
+        if (x360_unused_companion(c, rk)) {
+            c.L.stat("x360_companion_dropped");
+            P.names.erase(r.name);
+            continue;
+        }
         std::vector<Bytes> nb;
         if (pr && pr->blobs) {
             for (size_t j = 0; j < pr->blobs->size(); ++j) {
@@ -771,6 +798,7 @@ Prepared prepare_bundle(Ctx& c, int f, size_t entry) {
             };
             try {
                 Converter cv(body.data(), body.size(), true);
+                cv.x360 = c.in.x360;
                 cv.cur_resource_name = r.name;
                 cv.soundbao_hook = hook;
                 cv.p = r.body_off;
@@ -1021,7 +1049,16 @@ void check_products(Ctx& c, const std::string& file) {
 }
 }  // namespace
 
+bool is_x360_dir(const std::string& dir) {
+    return fs::exists(fs::path(dir) / kX360Forges[0]) && !fs::exists(fs::path(dir) / kPs3Forges[0]);
+}
+
 int build_all(const Inputs& in) {
+    if (in.vgmstream) audio::set_vgmstream(*in.vgmstream);
+    if (in.x360 && !audio::vgmstream_available()) {
+        std::fprintf(stderr, "error: Xbox 360 audio needs vgmstream-cli (use --vgmstream <folder> or set POP2K8_VGMSTREAM)\n");
+        return 1;
+    }
     auto t0 = std::chrono::steady_clock::now();
     auto el = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
     Ctx c;
@@ -1032,7 +1069,7 @@ int build_all(const Inputs& in) {
     c.ret = std::make_unique<Retail>(in.retail_dir, in.threads);
     std::printf("      %zu forges, %zu SoundBao resources, %zu table hashes (%.1f s, peak %.1f GB)\n", c.ret->forges.size(),
                 c.ret->sb.size(), c.ret->table_hashes.size(), el(), mem_gb());
-    std::printf("[2/6] decoding PS3 DLC forges\n");
+    std::printf("[2/6] decoding %s DLC forges\n", in.x360 ? "Xbox 360" : "PS3");
     load_ps3(c);
     std::printf("      %zu SoundBao resources (%.1f s, peak %.1f GB)\n", c.ps3res.size(), el(), mem_gb());
     std::printf("[3/6] twin plan\n");
@@ -1043,13 +1080,26 @@ int build_all(const Inputs& in) {
     } else {
         Ps3Blobs pb;
         for (auto& r : c.ps3res) pb.res.push_back({r.key, r.blobs ? &*r.blobs : nullptr});
-        ProductInputs pi{&pb, &c.twin, c.ret.get(), in.ps3_dlc_dir, in.ps3_base_dir, in.threads};
+        ProductInputs pi{&pb, &c.twin, c.ret.get(), in.ps3_dlc_dir, in.x360, in.ps3_base_dir, in.threads};
         ProductResult R = make_products(pi);
         for (auto& a : R.recs) { c.recs[a.key] = c.recs_list.size(); c.recs_list.push_back(a); }
         for (auto& [k, p] : R.products) { c.prod[k] = c.prod_list.size(); c.prod_list.push_back({k, std::move(p)}); }
         for (auto& [id, v] : R.layers) { c.layers_order.push_back(id); c.layers[id] = v; }
         for (auto& [k, v] : R.stats) c.L.stat("product_" + k, v);
         std::printf("      %zu audio records, %zu products, %zu layers\n", c.recs_list.size(), c.prod_list.size(), c.layers.size());
+        if (std::getenv("POP2K8_RECLOG")) {   // DEV: one line per audio record, to diff a PS3 run against an Xbox 360 run
+            FILE* rf = nullptr;
+            if (fopen_s(&rf, (fs::path(in.out_dir) / "records.txt").string().c_str(), "w") == 0 && rf) {
+                for (auto& a : c.recs_list) {
+                    const Product* p = c.product(a.key);
+                    auto tw = c.twin.find(a.key);
+                    std::fprintf(rf, "%d|%s|%s|%d|%d\t%s\t%s\t%s\t%s\t%08x\t%08x\t%s\n", a.key.r.forge, a.key.r.bundle.c_str(), a.key.r.res.c_str(), a.key.r.occ, a.key.j,
+                                 a.verdict.c_str(), a.status.c_str(), p ? p->kind.c_str() : "-", p ? p->how.c_str() : "", a.cid,
+                                 tw != c.twin.end() ? L(tw->second, 0x44) : 0u, a.lang ? a.lang->c_str() : "");
+                }
+                std::fclose(rf);
+            }
+        }
         if (in.check_products) check_products(c, *in.dev_products);
     }
     std::printf("      (%.1f s, peak %.1f GB)\n", el(), mem_gb());
@@ -1086,7 +1136,7 @@ int build_all(const Inputs& in) {
         // after an install the game's own bank is ours; the original is kept as *.retail_bak
         fs::path retailBank = fs::path(in.retail_dir) / "ekshaderspccompress.bin.retail_bak";
         if (!fs::exists(retailBank)) retailBank = fs::path(in.retail_dir) / "ekshaderspccompress.bin";
-        const fs::path dlcBank = fs::path(in.ps3_dlc_dir) / "ekshadersps3compress_dlc.bin";
+        const fs::path dlcBank;   // unused: the DLC's permutation list is compiled in (shaders/ps3_dlc_keys.inc)
         auto R = pop::shaders::build_shader_bank(retailBank.string(), fs::exists(dlcBank) ? dlcBank.string() : "",
                                                  (fs::path(in.out_dir) / "ekshaderspccompress.bin").string());
         std::printf("      %d retail + %d generated permutations, %d failed (%.1f s)\n", R.retail, R.generated, R.failed, el());

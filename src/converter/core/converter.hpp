@@ -31,6 +31,9 @@ public:
     // `size` source bytes and may rewrite the size word the caller emitted (at out.size()-4).
     std::function<void(Converter&, uint32_t size)> soundbao_hook;
 
+    // Source platform: false = PS3 (default), true = Xbox 360. Both are big-endian; the compiled blobs differ.
+    bool x360 = false;
+
     const uint8_t* s;
     size_t n;
     size_t p = 0;
@@ -114,6 +117,7 @@ private:
 // converter" (the caller copies the source bytes). `soundbao_hook` as above (may be empty).
 std::optional<Bytes> convert_resource(const Bytes& body, size_t off, size_t size, bool be,
                                       const std::string& name,
-                                      const std::function<void(Converter&, uint32_t)>& soundbao_hook = nullptr);
+                                      const std::function<void(Converter&, uint32_t)>& soundbao_hook = nullptr,
+                                      bool x360 = false);
 
 }  // namespace pop

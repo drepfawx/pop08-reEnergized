@@ -132,8 +132,6 @@ Saved load_saved() {
         const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         if (k == "ps3_dlc") s.ps3_dlc = v;
         else if (k == "game") s.game = v;
-        else if (k == "ps3_base") s.ps3_base = v;
-        else if (k == "use_ps3_base") s.use_ps3_base = v == "1";
     }
     return s;
 }
@@ -144,8 +142,7 @@ void store_saved(const Saved& s) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
     std::ofstream f(p, std::ios::trunc);
-    f << "ps3_dlc=" << s.ps3_dlc << "\ngame=" << s.game << "\nps3_base=" << s.ps3_base
-      << "\nuse_ps3_base=" << (s.use_ps3_base ? 1 : 0) << "\n";
+    f << "ps3_dlc=" << s.ps3_dlc << "\ngame=" << s.game << "\n";
 }
 
 }
