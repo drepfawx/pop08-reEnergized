@@ -1204,6 +1204,9 @@ int main(int argc, char** argv) {
             std::fprintf(f, "%s};\n", n % 4 ? "\n" : "");
             std::fclose(f);
             std::printf("%zu keys\n", keys.size());
+        } else if (cmd == "bankpack" && argc >= 4) {
+            // bankpack <logical bank> <out compressed container>
+            write_file(argv[3], pop::shaders::container_compress(read_file(argv[2])));
         } else if (cmd == "encode" && argc >= 4) {
             Bytes in = read_file(argv[2]);
             write_file(argv[3], lzss_encode(in.data(), in.size()));

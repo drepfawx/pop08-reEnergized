@@ -17,7 +17,7 @@ from container import bank_keys
 
 tables = json.load(open(os.path.join(SG, 'data', 'engine_tables.json')))
 effs = effect_tables_from_log(); rules = canon_rules_from_log()
-retail = set(bank_keys(r'D:\SteamLibrary\steamapps\common\Prince of Persia\ekshaderspccompress.bin'))
+retail = set(bank_keys(r'D:\SteamLibrary\steamapps\common\Prince of Persia\ekshaderspccompress.bin.retail_bak'))   # the untouched retail bank, never the deployed one
 need = sorted({canonicalize(effs, rules, r.key) for r in Bank(sys.argv[2]).records if r.key not in retail} - retail)
 
 o = []
