@@ -206,7 +206,8 @@ enum : uint32_t {
     PC_SET_BASIS         = 0x00A382F0,   // X360 sub_822954E0   (ent, &axis, &up), retn 8
     PC_UNLOCKS           = 0x00F3821C,   // dword; X360 dword_82E098B8 via sub_826C7C68
     PC_REFMGR            = 0x00E483B0,
-    PC_GAME_CLOCK        = 0x00F33318,   // X360 qword_82E33D18, 30000 ticks per second on both
+    PC_GAME_CLOCK        = 0x00F33318,   // X360 qword_82E33D18, 30000 ticks per second on both; keeps running while paused
+    PC_PAUSABLE_CLOCK    = 0x00F33320,   // the same rate, but stops while the game is paused (console timers freeze on pause)
 };
 
 enum : uint32_t {
@@ -250,6 +251,18 @@ static uint64_t GameClock() {
     RdU32(PC_GAME_CLOCK, &lo); RdU32(PC_GAME_CLOCK + 4, &hi);
     return (static_cast<uint64_t>(hi) << 32) | lo;
 }
+
+// Timers that must not run while the game is paused (the revert delay, the UNLOAD delay, the [S7] safety nets).
+// qword_F33318 above keeps counting through a pause; console timers freeze their reading while paused, which
+// qword_F33320 reproduces without a registered timer.
+static uint64_t PausableClock() {
+    uint32_t lo = 0, hi = 0;
+    RdU32(PC_PAUSABLE_CLOCK, &lo); RdU32(PC_PAUSABLE_CLOCK + 4, &hi);
+    return (static_cast<uint64_t>(hi) << 32) | lo;
+}
+// The [S7] safety nets count paused-aware time too: a long pause must not withdraw a pending move or force a
+// phase done (a withdrawn move leaves the duels it parked frozen).
+static uint64_t SafetyMs() { return PausableClock() / 30; }
 
 static uint32_t SubtypeRaw(uint32_t ent) {       // X360 sub_82186B18 / PC sub_58BC40: [channel+8]
     uint32_t v = 0; if (ent) RdU32(ent + ENT_GRAPH_CHANNEL + 8, &v); return v;
@@ -644,7 +657,7 @@ static bool Bind(uint32_t fm) {
 
     FireDuelEvent(DE_WAIT_FOR_DUELNODE_START, RecEntity(t.recA), 0, 0);
     FireDuelEvent(DE_WAIT_FOR_DUELNODE_START, RecEntity(t.recB), 0, 0);
-    const uint64_t now = GameClock();
+    const uint64_t now = PausableClock();
     t.tStart = t.tEnd = now;
     t.tOverride = 0;
     t.savedHealth = t.saved1900 = 0;
@@ -736,7 +749,7 @@ static void UnloadEnter() {
     }
     float dur = 0.0f;
     RdF32(RecPack(m.recB) + SS_LOAD_TIME, &dur);
-    m.tStart = GameClock();
+    m.tStart = PausableClock();
     m.tOverride = 0;
     m.tEnd = m.tStart + static_cast<uint64_t>(static_cast<int64_t>(30000.0f * dur));
     Log("[ss] UNLOAD enter: B controller vt[+148]; load action %08x; health %u; +1900 %08x; "
@@ -758,9 +771,9 @@ static void UnloadEnter() {
 // sub_827E67A0 -- UNLOAD update.
 static void UnloadUpdate() {
     if (m.tEnd != m.tStart) {
-        const uint64_t now = m.tOverride ? m.tOverride : GameClock();
+        const uint64_t now = m.tOverride ? m.tOverride : PausableClock();
         if (now >= m.tEnd) {
-            m.tStart = m.tEnd = GameClock();
+            m.tStart = m.tEnd = PausableClock();
             m.tOverride = 0;
             Log("[ss] UNLOAD: timer elapsed -> respawn");
             if (const uint32_t fm = FightManager()) FmRespawn(fm);
@@ -850,7 +863,7 @@ static void FinishUpdate() {
 
 static void EnterPhase(Phase p) {
     m.phase = p;
-    m.phaseSinceMs = GetTickCount64();
+    m.phaseSinceMs = SafetyMs();
     Log("[ss] -> phase %s", p == PH_START ? "START" : p == PH_UNLOAD ? "UNLOAD" : p == PH_FINISH ? "FINISH" : "IDLE");
     switch (p) {
         case PH_START:  StartEnter();  break;
@@ -861,7 +874,7 @@ static void EnterPhase(Phase p) {
 }
 
 static void Step() {
-    const uint64_t now = GetTickCount64();
+    const uint64_t now = SafetyMs();
     if (!g_forceDone) {                                                     // [S7]
         if (!m.done && m.phaseSinceMs && now - m.phaseSinceMs > 30000) {
             Log("[ss] [S7] SAFETY: phase %d made no progress for 30 s -- slot 6 will report done", (int)m.phase);
@@ -1147,7 +1160,7 @@ static bool StartShapeShiftMove(uint32_t fm) {
     MoveSlot1_Init(obj, 0, fm);
     g_moveObj = obj;
     g_moveRunning = false;
-    g_movePendingT = GetTickCount64();
+    g_movePendingT = SafetyMs();
     WrU32(fm + FM_PENDING_MOVE, obj);
     WrU32(fm + FM_PENDING_TYPE, MOVE_TYPE_SHAPESHIFT);
     Log("[ss] StartMove(fightMgr, 32): move %08x pending -- sub_826EA478", obj);
@@ -1773,7 +1786,7 @@ static bool __fastcall SsRevertTimer(uint32_t goal) {
         if (diff > 4) diff = 0;
         const float a = *reinterpret_cast<float*>(addon + 52 * diff + 4);
         const float b = *reinterpret_cast<float*>(addon + 52 * diff + 8);
-        const uint64_t now = GameClock();
+        const uint64_t now = PausableClock();
         RevertTimer& t = RevertFor(goal);
         if (t.end == t.start) {
             t.start = now;
@@ -1810,7 +1823,7 @@ static void __cdecl SsRevertOnEvent27(uint32_t goal) {
         RdU32(goal + GOAL_CTRL, &ctrl);
         if (!ctrl || !RdU32(goal + GOAL_ENTITY, &ent) || !ent || SubtypeRaw(ent) == SUBTYPE_BIG_DEFENSE) return;
         RevertTimer& t = RevertFor(goal);
-        t.start = t.end = GameClock();
+        t.start = t.end = PausableClock();
         Log("[ss] REVERT (event 27): goal %08x -> slot 113", goal);
         ControllerSlot113(ctrl);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -2093,7 +2106,7 @@ extern "C" __declspec(dllexport) void ShapeShiftTick(void) {
     if (fm) { RdU32(fm + FM_PENDING_MOVE, &pending); RdU32(fm + FM_RUNNING_MOVE, &running); }
     if (running == g_moveObj) return;
     if (pending == g_moveObj) {
-        if (GetTickCount64() - g_movePendingT > 5000) {                                    // [S7]
+        if (SafetyMs() - g_movePendingT > 5000) {                                          // [S7]
             Log("[ss] [S7] SAFETY: move %08x never accepted in 5 s -- withdrawing it", g_moveObj);
             WrU32(fm + FM_PENDING_MOVE, 0);
             WrU32(fm + FM_PENDING_TYPE, 0);

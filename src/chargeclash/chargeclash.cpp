@@ -338,6 +338,14 @@ static bool  g_forceDone  = false;       // [D5]
 // The engine-side move object (see [D1]).
 static uint32_t g_moveObj      = 0;
 static uint64_t g_movePendingT = 0;
+// The [D5] safety nets count GAME time (qword_F33320, 30000/s, stopped while paused), not wall-clock time: a
+// pause of more than 5 s with the opening charge pending withdrew the move, and the duels it had parked
+// (DuelEvent 36) stayed parked -- neither the enemy nor the Prince could move after unpausing.
+static uint64_t SafetyMs() {
+    uint32_t lo = 0, hi = 0;
+    RdU32(0x00F33320, &lo); RdU32(0x00F33324, &hi);
+    return ((static_cast<uint64_t>(hi) << 32) | lo) / 30;
+}
 static bool     g_moveRunning  = false;
 
 // [D3] The entity whose duel asked for the charge -- our stand-in for controller[+0x459], written
@@ -2574,7 +2582,7 @@ static bool SprintToRtW() {
         if (expired) {
             const float p = ActionProgressRec(s.recA);
             s.wasEarly = (p < 0.5f) ? 1 : 0;
-            s.lapsedSince = GetTickCount64();
+            s.lapsedSince = SafetyMs();
             Log("[cc] state[64]: mash window lapsed after %u mash(es); action %.0f%% through so "
                 "state[65]=%u -- sub_827E8AB8", s.mashes, p * 100.0f, s.wasEarly);
         }
@@ -2612,7 +2620,7 @@ static void RtWUpdate() {
 // =============================================================================================
 static void Enter(Phase p) {
     s.phase = p;
-    s.phaseStart = GetTickCount64();
+    s.phaseStart = SafetyMs();
     switch (p) {
         case PH_START:  StartEnter();  break;
         case PH_SPRINT: SprintEnter(); break;
@@ -2623,7 +2631,7 @@ static void Enter(Phase p) {
 
 // Ticked while the fight manager holds our move as RUNNING ([D1]).
 static void Step() {
-    const uint64_t now = GetTickCount64();
+    const uint64_t now = SafetyMs();
 
     // [D5]
     if (!g_forceDone) {
@@ -2989,7 +2997,7 @@ static bool StartChargeMove(uint32_t instigatorEnt) {
     MoveSlot1_Init(obj, 0, mgr);
     g_moveObj = obj;
     g_moveRunning = false;
-    g_movePendingT = GetTickCount64();
+    g_movePendingT = SafetyMs();
     WrU32(mgr + FM_PENDING_MOVE, obj);
     WrU32(mgr + FM_PENDING_TYPE, MOVE_TYPE_COMPLEX_CHARGE);
     Log("[cc] StartMove(fightMgr, 16): move %08x pending (fightMgr+%u), running slot was %08x -- "
@@ -3990,7 +3998,7 @@ extern "C" __declspec(dllexport) void ChargeClashTick(void) {
         if (running == g_moveObj) {
             return;         // ticked from slot 6, inside the fight manager's update (see MoveSlot6_Done)
         } else if (pending == g_moveObj) {
-            if (GetTickCount64() - g_movePendingT > 5000) {                  // [D5]
+            if (SafetyMs() - g_movePendingT > 5000) {                        // [D5]
                 Log("[cc] [D5] SAFETY: move %08x never accepted in 5 s -- withdrawing it", g_moveObj);
                 WrU32(mgr + FM_PENDING_MOVE, 0);
                 WrU32(mgr + FM_PENDING_TYPE, 0);
