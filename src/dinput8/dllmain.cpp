@@ -147,6 +147,7 @@ static uint32_t g_lastReason = 0;
 #include "graph_rules.inc"
 #include "duel_packs.inc"
 #include "clip_guards.inc"
+#include "outro_teleport.inc"
 #include "weak_states.inc"
 #include "world_state.inc"
 #include "localization.inc"
@@ -255,6 +256,8 @@ static void InstallPatches() {
         Log("[dlc] DLC_NO_FIELD_SEED set: DLC objects keep zeroed reference/embedded fields (old behaviour)");
     }
     PatchResetCamera();
+    g_keepOutroTeleport = disabled("DLC_SHAPESHIFTER4_TELEPORT");
+    PatchOutroTeleport();
     PatchPageShowGate();
     g_noComponentDetach = disabled("DLC_NO_COMPONENT_DETACH");
     g_noUnitReload      = disabled("DLC_NO_GLOBAL_UNIT_RELOAD");
