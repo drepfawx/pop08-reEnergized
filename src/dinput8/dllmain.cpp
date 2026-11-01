@@ -139,6 +139,7 @@ static uint32_t g_lastReason = 0;
 #include "epilogue_alert.inc"
 #include "pause_debug_menu.inc"
 #include "main_menu.inc"
+#include "controls_menu.inc"
 #include "mk_materials.inc"
 #include "bundle_loading.inc"
 #include "duel_helpers.inc"
@@ -253,6 +254,7 @@ static void InstallPatches() {
         g_dlcFieldSeed = false;
         Log("[dlc] DLC_NO_FIELD_SEED set: DLC objects keep zeroed reference/embedded fields (old behaviour)");
     }
+    PatchResetCamera();
     PatchPageShowGate();
     g_noComponentDetach = disabled("DLC_NO_COMPONENT_DETACH");
     g_noUnitReload      = disabled("DLC_NO_GLOBAL_UNIT_RELOAD");
