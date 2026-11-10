@@ -53,6 +53,13 @@ static void MissionWatchTick() {
     (void)&WorldFxReport;   // disabled: diagnostic only, called RtClassName on a vtable pointer
     LoadingWatchTick();
     LoadMuteTick();
+    if (!g_epilogueOn) {   // base game: only what the menus and the world switches need
+        WorldEpochTick();
+        DlcLocalizationTick();   // the Epilogue strings (menu entry, save titles) must resolve in the menus
+        SaveLoadHostTick();
+        OptionsCarryTick();
+        return;
+    }
     LodDlcQueueTick();
     MourningKingProbe();
     KingPackTick();

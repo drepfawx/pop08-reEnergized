@@ -78,7 +78,7 @@ static ChargeClashHost g_ccHost = {
     &CcGetDlcActionBlock, &CcTakeAttackPress, &CcGetDuelDataAddon, g_fmDlcBytes
 };
 
-static void ChargeClashHostTick() {
+static void ChargeClashHostTickImpl() {
     if (!g_ccTried) {
         g_ccTried = true;
         char cfgPath[MAX_PATH];
@@ -112,6 +112,16 @@ static void ChargeClashHostTick() {
     }
 }
 
+// The helper DLLs install their own hooks when they are loaded. They load when the Epilogue is entered, and the
+// bytes they change in the exe are recorded as a group (epilogue_mode.inc), so leaving the Epilogue takes them out.
+static void ChargeClashHostTick() {
+    if (!g_epilogueOn) return;   // chargeclash.dll hooks the duel/camera code: loaded only when the Epilogue is entered
+    const bool first = !g_ccTried;
+    if (first) epm::Begin("Helper:chargeclash.dll");
+    ChargeClashHostTickImpl();
+    if (first) epm::End(true);
+}
+
 // shapeshift.dll host side. The DLL installs its own hooks and ticks inside the fight manager;
 // the host loads it, passes the host table and a heartbeat. Kill switch: DLC_NO_SHAPESHIFT.
 static HMODULE          g_ssModule = nullptr;
@@ -127,7 +137,7 @@ static ShapeShiftHost g_ssHost = {
     &CcLogV, &CcCfgHas, &CcGetDlcActionBlock, g_fmDlcBytes, &SsDlcWorldLoaded, &SsDuelAddonFor
 };
 
-static void ShapeShiftHostTick() {
+static void ShapeShiftHostTickImpl() {
     if (!g_ssTried) {
         g_ssTried = true;
         if (CcCfgHas("DLC_NO_SHAPESHIFT")) { Log("[ss] DLC_NO_SHAPESHIFT: shapeshift.dll NOT loaded"); return; }
@@ -152,6 +162,14 @@ static void ShapeShiftHostTick() {
         }
     }
 }
+static void ShapeShiftHostTick() {
+    if (!g_epilogueOn) return;
+    const bool first = !g_ssTried;
+    if (first) epm::Begin("Helper:shapeshift.dll");
+    ShapeShiftHostTickImpl();
+    if (first) epm::End(true);
+}
+
 
 // saveload.dll host side. Loaded on the first main-menu tick (so the Load Game list is covered);
 // the host also tells it when the Epilogue's Load Game is open. Kill switch: DLC_NO_SAVELOAD.
@@ -263,7 +281,7 @@ static EnergizeHost g_enHost = {
     &CcLogV, &EnCfgHas, &EnCfgFloat, &g_energizeObjectVtable
 };
 
-static void EnergizeHostTick() {
+static void EnergizeHostTickImpl() {
     if (!g_enTried) {
         g_enTried = true;
         if (CfgHas("DLC_NO_ENERGIZE_DLL")) { Log("[dlc] DLC_NO_ENERGIZE_DLL: energize.dll NOT loaded"); return; }
@@ -289,10 +307,18 @@ static void EnergizeHostTick() {
         }
     }
 }
+static void EnergizeHostTick() {
+    if (!g_epilogueOn) return;   // energize.dll is loaded when the Epilogue is entered
+    const bool first = !g_enTried;
+    if (first) epm::Begin("Helper:energize.dll");
+    EnergizeHostTickImpl();
+    if (first) epm::End(true);
+}
+
 
 // every PeekMessageA pass: the energize wall timers run per frame, as on console
 static void EnergizeHostFrameTick() {
-    if (!g_enFrameTick) return;
+    if (!g_enFrameTick || !g_epilogueOn) return;
     __try { g_enFrameTick(); }
     __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[dlc] EnergizeFrameTick FAULTED %08X -- disabling", GetExceptionCode());

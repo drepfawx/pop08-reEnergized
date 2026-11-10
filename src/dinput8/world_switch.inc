@@ -1039,6 +1039,7 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
         g_loadSaveWorld = want;
     }
 
+    if (want == WORLD_UID_DLC) EpilogueHooks(true, "a transition to DLCWorld starts");
     if (want == WORLD_UID_DLC) LoadMuteBegin(key == NEW_GAME_STATE_KEY ? "Epilogue new game" : "Epilogue save load");
     uint32_t cur = CurrentWorldUid();
     if (g_pwt.active && !g_pwt.leaving && g_pwt.key == key && g_pwt.world == want) {
@@ -1046,6 +1047,7 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
         Log("[world] transition %u released: world %08x is current", key, want);
         g_pwt.active = false;
         if (want == WORLD_UID_POP0) RestartBootMissionRoot("switch to POP0WORLD");
+        if (want == WORLD_UID_POP0) EpilogueHooks(false, "POP0WORLD is current again");
         g_loadingWatchUntil = GetTickCount() + 180000;
         return true;
     }
@@ -1064,6 +1066,7 @@ extern "C" bool __cdecl TransitionGate(void* sm, uint32_t key) {
         ReleaseDlcRuleBooks();
         ReleaseDlcModels();
     } else if (cur == want && WorldReady(want)) {
+        if (want == WORLD_UID_POP0) EpilogueHooks(false, "the base world is current -- retail behaviour");
         return true;                                     // already there -- retail behaviour
     }
     g_modelsRequested = false;
