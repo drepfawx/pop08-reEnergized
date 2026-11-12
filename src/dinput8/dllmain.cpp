@@ -225,6 +225,7 @@ static void InstallPatches() {
     }
     BP(PatchRuleProbes());
     Log("[cc] charge/clash engine hooks NOT installed -- the mechanic is chargeclash.dll's");
+    BP(PatchPeekMessageCallSite());
     BP(PatchSetRootMission());
     BP(PatchLoadBundle());
     BP(PatchLoaderBundleCallSite());

@@ -12,7 +12,28 @@ static BOOL WINAPI MyPeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UI
         LightTweakTick();
     }
     EnergizeHostFrameTick();
-    return g_realPeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg);
+    // A window-mode wrapper (dxwnd for example) replaces the import slot after us: call whatever it holds now, so the wrapper still runs. If the slot is still ours, call the real function.
+    PeekMessageA_t next = *reinterpret_cast<PeekMessageA_t volatile*>(0x00D25394);
+    if (next == &MyPeekMessageA || !next) next = g_realPeekMessageA;
+    return next(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg);
+}
+
+static PeekMessageA_t g_peekThunk = &MyPeekMessageA;
+static void PatchPeekMessageCallSite() {
+    static const uintptr_t kLoad = 0x00846118;
+    static const uint8_t want[6] = { 0x8B, 0x3D, 0x94, 0x53, 0xD2, 0x00 };
+    if (memcmp(reinterpret_cast<void*>(kLoad), want, sizeof want) != 0) {
+        Log("[dlc] message pump: unexpected bytes at %08x -- tick stays on the import slot", static_cast<unsigned>(kLoad));
+        return;
+    }
+    DWORD old;
+    uint8_t* p = reinterpret_cast<uint8_t*>(kLoad);
+    if (!VirtualProtect(p, 6, PAGE_EXECUTE_READWRITE, &old)) return;
+    const uintptr_t slot = reinterpret_cast<uintptr_t>(&g_peekThunk);
+    memcpy(p + 2, &slot, 4);
+    VirtualProtect(p, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 6);
+    Log("[dlc] message pump: PeekMessageA load at %08x points at the tick (DxWnd-proof)", static_cast<unsigned>(kLoad));
 }
 
 static bool HookMainLoop() {
