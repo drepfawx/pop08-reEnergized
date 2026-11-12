@@ -643,7 +643,7 @@ float App::draw_progress(ImDrawList* dl) {
 
 void App::draw_logo(ImDrawList* dl) {
     if (!look_.logo) return;
-    const float w = 600.0f * scale_, h = w * look_.logoSize.y / look_.logoSize.x;
+    const float w = 550.0f * scale_, h = w * look_.logoSize.y / look_.logoSize.x;
     const ImVec2 c = to_screen(kCenterX, 305);
     const ImVec2 p0{c.x - w * 0.5f, c.y - h * 0.5f}, p1{c.x + w * 0.5f, c.y + h * 0.5f};
 
