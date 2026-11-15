@@ -29,7 +29,7 @@ static const char* const kAlways[] = {
     "PatchSubAE8C30", "PatchStreamedMount", "PatchNewGamePrep", "PatchBonusContentMenu", "PatchMainMenuBuilder",
     "PatchMenuStateProbe", "PatchLoadGameProbe", "PatchLeaveSessionProbe", "PatchLoadSaveFinishGuard",
     "PatchAlertConsoleInputs", "PatchLoadGate", "PatchWorldSetDirectMenuPass", "PatchPauseListProbe",
-    "PatchSetRootMission", "PatchPeekMessageCallSite", "PatchContentPackageCtor", "PatchMenuInputProbe", "PatchAddItemProbe",
+    "PatchSetRootMission", "PatchPeekMessageCallSite", "PatchWindowTitle","PatchContentPackageCtor", "PatchMenuInputProbe", "PatchAddItemProbe",
     "PatchPageActivateProbe", "PatchMenuCloseProbe", "PatchPageShowProbe", "PatchTransitionProbe",
     "PatchMenuEventProbe", "PatchPageShowGate", "PatchLoadExitGlobalEntities", "PatchGraphTreeBuild",
     "InstallShaderKeyProbe", "PatchShaderMissProbe", "PatchBootWorld", "PatchBankOpenProbe",

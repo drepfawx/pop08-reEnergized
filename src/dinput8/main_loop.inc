@@ -2,6 +2,26 @@
 typedef BOOL (WINAPI* PeekMessageA_t)(LPMSG, HWND, UINT, UINT, UINT);
 static PeekMessageA_t g_realPeekMessageA = nullptr;
 
+// Window title: the exe pushes "Prince of Persia" (0xD29B6C) for CreateWindowExA at 0x4018BA; point it at our
+// title. The class name stays.
+static const char kWindowTitle[] = "Prince of Persia: reEnergized";
+static void PatchWindowTitle() {
+    static const uintptr_t kPush = 0x004018BA;
+    static const uint8_t want[5] = { 0x68, 0x6C, 0x9B, 0xD2, 0x00 };   // push 0xD29B6C
+    uint8_t* p = reinterpret_cast<uint8_t*>(kPush);
+    if (memcmp(p, want, sizeof want) != 0) {
+        Log("[dlc] window title: unexpected bytes at %08x -- title unchanged", static_cast<unsigned>(kPush));
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    const uintptr_t title = reinterpret_cast<uintptr_t>(kWindowTitle);
+    memcpy(p + 1, &title, 4);
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
+    Log("[dlc] window title: \"%s\"", kWindowTitle);
+}
+
 static BOOL WINAPI MyPeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg) {
     static uint32_t s_lastCheck = 0;
     uint32_t now = GetTickCount();
