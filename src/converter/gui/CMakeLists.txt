@@ -17,6 +17,7 @@ add_executable(reEnergized-gui WIN32
     app.cpp
     platform.cpp
     resources.rc
+    ${POP_GAME_DLLS_RC}
     ../tools/install.cpp)
 target_include_directories(reEnergized-gui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(reEnergized-gui PRIVATE pop2k8core imgui_dx11 ole32 shell32 advapi32 windowscodecs)

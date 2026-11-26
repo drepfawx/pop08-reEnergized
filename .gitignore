@@ -42,3 +42,6 @@ dlc_dll.cfg
 # ---------------------------------------------------------------------------
 build/
 CMakeUserPresets.json
+
+# local release tooling
+scripts/

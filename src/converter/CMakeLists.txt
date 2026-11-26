@@ -68,8 +68,35 @@ endif()
 target_include_directories(pop2k8core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pop2k8core PUBLIC vorbis_static psapi shell32 ole32)
 
+# ---- game DLLs packed into the end-user tools --------------------------------------------------
+# POP_EMBED_DLL_DIR = the Win32 Release output of the "dlls" preset. The tools install the DLLs from
+# their own resources (type GAMEDLL, ids 201.. in this order -- tools/install.cpp kGameDlls matches it).
+set(POP_EMBED_DLL_DIR "" CACHE PATH "folder with the built game DLLs to pack into reEnergized-cli/-gui (empty = none)")
+set(POP_GAME_DLLS dinput8 chargeclash dlcworldcomponent energize saveload shapeshift)
+set(POP_GAME_DLLS_RC ${CMAKE_CURRENT_BINARY_DIR}/game_dlls.rc)
+set(rc_text "// generated from POP_EMBED_DLL_DIR\n")
+set(rc_deps "")
+if(POP_EMBED_DLL_DIR)
+    set(id 201)
+    foreach(d ${POP_GAME_DLLS})
+        set(f "${POP_EMBED_DLL_DIR}/${d}.dll")
+        if(NOT EXISTS "${f}")
+            message(FATAL_ERROR "POP_EMBED_DLL_DIR: ${f} not found -- build the dlls preset first")
+        endif()
+        file(TO_CMAKE_PATH "${f}" f)
+        string(APPEND rc_text "${id} GAMEDLL \"${f}\"\n")
+        list(APPEND rc_deps "${f}")
+        math(EXPR id "${id} + 1")
+    endforeach()
+    message(STATUS "reEnergized tools: packing the game DLLs from ${POP_EMBED_DLL_DIR}")
+else()
+    message(STATUS "reEnergized tools: no game DLLs packed (set POP_EMBED_DLL_DIR for a release)")
+endif()
+file(CONFIGURE OUTPUT ${POP_GAME_DLLS_RC} CONTENT "${rc_text}" @ONLY)
+set_source_files_properties(${POP_GAME_DLLS_RC} PROPERTIES OBJECT_DEPENDS "${rc_deps}")
+
 # end-user tool
-add_executable(reEnergized-cli tools/main.cpp tools/install.cpp audio/vgmstream.rc)
+add_executable(reEnergized-cli tools/main.cpp tools/install.cpp audio/vgmstream.rc ${POP_GAME_DLLS_RC})
 # developer tool: validation commands against the Python pipeline, codec tests
 add_executable(pop2k8dev tools/dev.cpp audio/vgmstream.rc)
 foreach(t reEnergized-cli pop2k8dev)

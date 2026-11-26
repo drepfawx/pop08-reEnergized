@@ -57,9 +57,9 @@ static const char* const kStageLabels[] = {"", "Reading the PC game", "Reading t
 
 void App::preview_progress(int st) {
     std::lock_guard lock(logMutex_);
-    state_ = st > kStages ? State::Done : State::Running;
-    stage_ = std::clamp(st, 1, kStages);
-    stageLabel_ = kStageLabels[stage_];
+    state_ = st > stages() ? State::Done : State::Running;
+    stage_ = std::clamp(st, 1, stages());
+    stageLabel_ = dllsOnly_ ? kDllLabel : kStageLabels[stage_];
 }
 
 void App::add_line(std::string line) {
@@ -67,10 +67,13 @@ void App::add_line(std::string line) {
     if (line.size() > 4 && line[0] == '[' && line[2] == '/' && line[3] == '6' && line[4] == ']') st = line[1] - '0';
     else if (line.rfind("[+] shader bank", 0) == 0) st = 7;
     else if (line.rfind("installing into", 0) == 0) st = 8;
+    // a quick update counts the DLLs: install_dlls prints each one as it goes in
+    if (dllsOnly_) st = line.size() > 6 && line.rfind("  ", 0) == 0 && line.compare(line.size() - 4, 4, ".dll") == 0
+                        ? std::min(stage_.load() + 1, stages()) : 0;
     std::lock_guard lock(logMutex_);
     if (st > 0) {
         stage_ = st;
-        stageLabel_ = kStageLabels[st];
+        if (!dllsOnly_) stageLabel_ = kStageLabels[st];
     }
     log_.push_back(std::move(line));
 }
@@ -84,10 +87,20 @@ void App::refresh_checks() {
     in.x360 = pop::sb::is_x360_dir(in.ps3_dlc_dir);   // Xbox 360 files are told apart from PS3 ones by name
     in.retail_dir = saved_.game;
     const bool picked = !saved_.ps3_dlc.empty() && !saved_.game.empty();
-    missing_ = picked ? pop::install::missing_inputs(in) : std::vector<std::string>{};
+    // each folder reports only its own missing files
+    missingEpilogue_.clear();
+    missingGame_.clear();
+    for (const std::string& m : pop::install::missing_inputs(in)) {
+        const bool fromEpilogue = !saved_.ps3_dlc.empty() && fs::path(m).parent_path() == fs::path(saved_.ps3_dlc);
+        if (fromEpilogue) missingEpilogue_.push_back(m);
+        else if (!saved_.game.empty() && fs::path(m).parent_path() == fs::path(saved_.game)) missingGame_.push_back(m);
+    }
     std::error_code ec;
     gameLooksRight_ = !saved_.game.empty() && fs::exists(fs::path(saved_.game) / "PrinceOfPersia_Launcher.exe", ec);
-    ready_ = picked && gameLooksRight_ && missing_.empty();
+    ready_ = picked && gameLooksRight_ && missingEpilogue_.empty() && missingGame_.empty();
+    dllsEmbedded_ = pop::install::dlls_embedded();
+    dlcInstalled_ = gameLooksRight_ && pop::install::dlc_installed(saved_.game);
+    dllsReady_ = dllsEmbedded_ && dlcInstalled_;
 }
 
 void App::start() {
@@ -102,11 +115,29 @@ void App::start() {
         log_.clear();
         stageLabel_ = "Starting";
     }
+    dllsOnly_ = false;
+    checkedKey_.clear();   // the game folder changes: check it again afterwards
     stage_ = 0;
     selected_ = 0;
     state_ = State::Running;
     if (job_.joinable()) job_.join();
     job_ = std::thread(&App::run_job, this, std::move(in));
+}
+
+void App::start_dlls() {
+    store_saved(saved_);
+    {
+        std::lock_guard lock(logMutex_);
+        log_.clear();
+        stageLabel_ = kDllLabel;
+    }
+    dllsOnly_ = true;
+    checkedKey_.clear();
+    stage_ = 1;
+    selected_ = 0;
+    state_ = State::Running;
+    if (job_.joinable()) job_.join();
+    job_ = std::thread(&App::run_dlls_job, this, saved_.game);
 }
 
 void App::run_job(pop::sb::Inputs in) {
@@ -125,6 +156,18 @@ void App::run_job(pop::sb::Inputs in) {
     state_ = ok ? State::Done : State::Failed;
 }
 
+void App::run_dlls_job(std::string game) {
+    bool ok = false;
+    try {
+        ok = pop::install::install_dlls(game, [] { Sleep(150); });   // paced so each step shows on the ring
+        if (ok) std::printf("\ndone -- reEnergized is updated\n");
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "error: %s\n", ex.what());
+    }
+    Sleep(600);   // let the ring fill before it reads Installed
+    state_ = ok ? State::Done : State::Failed;
+}
+
 std::vector<App::Entry> App::entries() const {
     switch (state_.load()) {
     case State::Running: return {};
@@ -134,7 +177,8 @@ std::vector<App::Entry> App::entries() const {
     }
     return {
         {Item::Convert, "Convert & Install", ready_},
-        {Item::EpilogueFolder, "Epilogue Files"},
+        {Item::InstallDlls, "Quick Update", dllsReady_},
+        {Item::EpilogueFolder, "Console Epilogue Folder"},
         {Item::GameFolder, "PC Game Folder"},
         {Item::Quit, "Quit"}
     };
@@ -143,6 +187,7 @@ std::vector<App::Entry> App::entries() const {
 void App::activate(Item item) {
     switch (item) {
     case Item::Convert: if (ready_) start(); break;
+    case Item::InstallDlls: if (dllsReady_) start_dlls(); break;
     case Item::EpilogueFolder: {
         const std::string p = pick_folder(hwnd_, L"Select the folder with the PS3 or Xbox 360 Epilogue files", saved_.ps3_dlc);
         if (!p.empty()) saved_.ps3_dlc = p;
@@ -405,21 +450,41 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
     switch (item) {
     case Item::Convert:
         if (ready_) {
-            body = "Rebuild the Epilogue DLC for PC and install it into your game.";
+            body = "Rebuild the Epilogue DLC for PC and install it into your game, along with the DLLs.";
         } else if (saved_.ps3_dlc.empty() || saved_.game.empty()) {
-            body = "Choose your Epilogue files and PC game folder first.";
+            body = "Choose your console Epilogue folder and PC game folder first.";
         } else if (!gameLooksRight_) {
-            body = "That game folder has no PrinceOfPersia_Launcher.exe.";
+            body = "Selected folder has no PrinceOfPersia_Launcher.exe.";
+            isError = true;
+        } else if (!missingEpilogue_.empty()) {
+            body = std::to_string(missingEpilogue_.size()) + " required file(s) missing from the console Epilogue folder.";
             isError = true;
         } else {
-            body = std::to_string(missing_.size()) + " required file(s) missing from the Epilogue folder.";
+            body = std::to_string(missingGame_.size()) + " required file(s) missing from the game folder.";
             isError = true;
+        }
+        break;
+    case Item::InstallDlls:
+        if (!dllsEmbedded_) {
+            body = "This build has no DLLs packed into it.";
+            isError = true;
+        } else if (saved_.game.empty()) {
+            body = "Choose your PC game folder first.";
+        } else if (!gameLooksRight_) {
+            body = "Selected folder has no PrinceOfPersia_Launcher.exe.";
+            isError = true;
+        } else if (!dlcInstalled_) {
+            body = "The DLC isn't installed in that game folder yet. Use Convert & Install first.";
+            isError = true;
+        } else {
+            body = "Update the DLLs without converting the .forge files again.";
         }
         break;
     case Item::EpilogueFolder:
         if (!saved_.ps3_dlc.empty()) {
-            if (!missing_.empty()) {
-                body = std::to_string(missing_.size()) + " file(s) missing (e.g. " + fs::path(missing_[0]).filename().string() + ")";
+            if (!missingEpilogue_.empty()) {
+                body = std::to_string(missingEpilogue_.size()) + " file(s) missing (e.g. " +
+                       fs::path(missingEpilogue_[0]).filename().string() + ")";
                 isError = true;
             } else {
                 body = saved_.ps3_dlc;
@@ -431,7 +496,7 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
     case Item::GameFolder:
         if (!saved_.game.empty()) {
             if (!gameLooksRight_) {
-                body = "That folder has no PrinceOfPersia_Launcher.exe.";
+                body = "Selected folder has no PrinceOfPersia_Launcher.exe.";
                 isError = true;
             } else {
                 body = saved_.game;
@@ -447,7 +512,7 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
         body = "Go back to the main menu.";
         break;
     case Item::Quit:
-        body = "Close the converter.";
+        body = "Close the installer.";
         break;
     }
 
@@ -517,8 +582,9 @@ float App::draw_progress(ImDrawList* dl) {
     if (st != s_stage) { s_stage = st; s_inStage = 0; }
     s_inStage += dt;
     s_clock += dt;
-    const float done = static_cast<float>(st > 0 ? st - 1 : 0) / kStages;
-    float target = state == State::Done ? 1.0f : done + (1.0f / kStages) * 0.9f * (1.0f - std::exp(-s_inStage / 25.0f));
+    const int nStages = stages();
+    const float done = static_cast<float>(st > 0 ? st - 1 : 0) / nStages;
+    float target = state == State::Done ? 1.0f : done + (1.0f / nStages) * 0.9f * (1.0f - std::exp(-s_inStage / (dllsOnly_ ? 0.1f : 25.0f)));
     if (state == State::Failed) target = s_shown;
     static float s_doneFrom = -1, s_doneT = 0;
     if (state == State::Done) {
@@ -590,8 +656,8 @@ float App::draw_progress(ImDrawList* dl) {
         }
     }
 
-    for (int i = 0; i < kStages; ++i) {
-        const float a = a0 + 6.2831853f * i / kStages;
+    for (int i = 0; i < nStages; ++i) {
+        const float a = a0 + 6.2831853f * i / nStages;
         const ImVec2 p{c.x + std::cos(a) * (R + thick + 9.0f * scale_), c.y + std::sin(a) * (R + thick + 9.0f * scale_)};
         const float r = 4.0f * scale_;
         const bool reached = state == State::Done || i < std::max(st, 1);
@@ -601,12 +667,12 @@ float App::draw_progress(ImDrawList* dl) {
     }
 
     {
-        const std::string num = std::to_string(state == State::Done ? kStages : std::max(st, 1));
+        const std::string num = std::to_string(state == State::Done ? nStages : std::max(st, 1));
         const float ns = menu_px(72.0f * scale_), os = menu_px(20.0f * scale_);
         ImFont* nf = sized(look_.menu, ns);
         ImFont* of = sized(look_.menu, os);
         const ImVec2 nw = nf->CalcTextSizeA(ns, FLT_MAX, 0, num.c_str());
-        const std::string sub = "of " + std::to_string(kStages);
+        const std::string sub = "of " + std::to_string(nStages) + (dllsOnly_ ? " DLLs" : "");
         const ImVec2 ow = of->CalcTextSizeA(os, FLT_MAX, 0, sub.c_str());
         const float top = c.y - (nw.y + ow.y * 0.8f) * 0.5f;
         const ImVec2 np{std::round(c.x - nw.x * 0.5f), std::round(top)};
@@ -688,11 +754,12 @@ void App::frame() {
         const ImU32 noteCol = rgba(0.20f, 0.18f, 0.15f, 0.95f);
         float after = hintY;
         if (state == State::Done)
-            after = draw_note(dl, "Start the game and choose\nEpilogue in the main menu.", hintY, noteCol);
+            after = draw_note(dl, dllsOnly_ ? "The update is installed.\nStart the game as usual."
+                                            : "Start the game and choose\nEpilogue in the main menu.", hintY, noteCol);
         else if (state == State::Failed)
             after = draw_note(dl, "Copy the log to see\nwhat went wrong.",
                               hintY, rgba(0.62f, 0.13f, 0.10f, 0.98f));
-        else
+        else if (!dllsOnly_)
             after = draw_note(dl, "This takes a few minutes\nand a lot of memory.", hintY, noteCol);
         if (!list.empty()) draw_menu(dl, list, after + 30.0f);
     }

@@ -2,10 +2,29 @@
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <windows.h>
 
 namespace fs = std::filesystem;
 
 namespace pop::install {
+
+// The game DLLs packed into the exe as resources of type GAMEDLL. The ids and the order must match
+// POP_GAME_DLLS in src/converter/CMakeLists.txt.
+struct GameDll { int id; const char* name; bool inDlcDir; };
+static const GameDll kGameDlls[] = {
+    {201, "dinput8.dll", false},         {202, "chargeclash.dll", true}, {203, "dlcworldcomponent.dll", true},
+    {204, "energize.dll", true},         {205, "saveload.dll", true},    {206, "shapeshift.dll", true}};
+
+static bool dll_resource(int id, const void** data, DWORD* size) {
+    HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), L"GAMEDLL");
+    if (!res) return false;
+    HGLOBAL mem = LoadResource(nullptr, res);
+    *size = SizeofResource(nullptr, res);
+    *data = mem ? LockResource(mem) : nullptr;
+    return *data && *size;
+}
 
 // files a build produces; the ones that exist in a retail install get a one-time *.retail_bak
 static const char* const kOutputs[] = {
@@ -82,6 +101,94 @@ bool install(const fs::path& staging, const fs::path& game) {
     }
     std::error_code ec;
     fs::remove_all(staging, ec);
+    if (!dlls_embedded()) {
+        std::printf("\nnote: this build has no DLLs packed into it -- copy them into the game by hand\n");
+        return true;
+    }
+    return install_dlls(game);
+}
+
+bool dlls_embedded() {
+    for (const GameDll& d : kGameDlls) {
+        const void* data;
+        DWORD size;
+        if (!dll_resource(d.id, &data, &size)) return false;
+    }
+    return true;
+}
+
+std::vector<std::string> dll_names() {
+    std::vector<std::string> names;
+    for (const GameDll& d : kGameDlls) names.push_back(d.name);
+    return names;
+}
+
+bool dlc_installed(const fs::path& game) {
+    std::error_code ec;
+    return fs::exists(game / "dlc" / "DataPC_DLCWorld.forge", ec);
+}
+
+// A dinput8.dll that is not ours (another mod) is kept once before it is replaced.
+static bool is_our_dinput8(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return bytes.find("[epm] Epilogue hooks") != std::string::npos || bytes.find("[dlc] HookMainLoop") != std::string::npos;
+}
+
+bool install_dlls(const fs::path& game, const std::function<void()>& afterFile) {
+    std::printf("\ninstalling the DLLs into %s\n", game.string().c_str());
+    if (!dlls_embedded()) { std::fprintf(stderr, "error: this build has no DLLs packed into it\n"); return false; }
+    const fs::path dlcDir = game / "dlc";
+    std::error_code ec;
+    fs::create_directories(dlcDir, ec);
+
+    const fs::path ourDinput = game / "dinput8.dll", keep = game / "dinput8.dll.pre_reEnergized";
+    if (fs::exists(ourDinput) && !fs::exists(keep) && !is_our_dinput8(ourDinput)) {
+        fs::copy_file(ourDinput, keep, ec);
+        if (ec) { std::fprintf(stderr, "error: cannot back up %s (%s)\n", ourDinput.string().c_str(), ec.message().c_str()); return false; }
+        std::printf("  kept the existing dinput8.dll (not reEnergized's) as %s\n", keep.filename().string().c_str());
+    }
+
+    // a DLL the game has loaded cannot be replaced: check them all before anything is written
+    for (const GameDll& d : kGameDlls) {
+        const fs::path dst = (d.inDlcDir ? dlcDir : game) / d.name;
+        if (!fs::exists(dst)) continue;
+        HANDLE h = CreateFileW(dst.wstring().c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            std::fprintf(stderr, "error: %s is in use. Close the game and try again.\n", fs::relative(dst, game).string().c_str());
+            return false;
+        }
+        CloseHandle(h);
+    }
+
+    // write every file as *.new first, so a failure part-way leaves the old set untouched
+    std::vector<fs::path> written;
+    auto drop_new = [&]() { for (const fs::path& p : written) { std::error_code e; fs::remove(p.string() + ".new", e); } };
+    for (const GameDll& d : kGameDlls) {
+        const void* data;
+        DWORD size;
+        dll_resource(d.id, &data, &size);
+        const fs::path dst = (d.inDlcDir ? dlcDir : game) / d.name;
+        std::ofstream o(dst.string() + ".new", std::ios::binary | std::ios::trunc);
+        o.write(static_cast<const char*>(data), size);
+        o.close();
+        if (!o) {
+            std::fprintf(stderr, "error: cannot write %s.new\n", dst.string().c_str());
+            drop_new();
+            return false;
+        }
+        written.push_back(dst);
+    }
+    for (const fs::path& dst : written) {
+        const std::wstring from = dst.wstring() + L".new";
+        if (!MoveFileExW(from.c_str(), dst.wstring().c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            std::fprintf(stderr, "error: cannot replace %s. Is the game running?\n", fs::relative(dst, game).string().c_str());
+            drop_new();
+            return false;
+        }
+        std::printf("  %s\n", fs::relative(dst, game).string().c_str());
+        if (afterFile) afterFile();
+    }
     return true;
 }
 

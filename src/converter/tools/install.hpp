@@ -1,7 +1,7 @@
-// install.hpp -- what reEnergized-cli and reEnergized-gui share around pop::sb::build_all: the input
-// checks before a build and the install of a finished build into the game folder.
+// install.hpp -- input checks and game-folder installs shared by reEnergized-cli and reEnergized-gui.
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -9,14 +9,25 @@
 
 namespace pop::install {
 
-// Every required input that is missing, as full paths; empty means the build can start.
+// Missing required inputs (full paths).
 std::vector<std::string> missing_inputs(const pop::sb::Inputs& in);
 
-// The staging folder an install-mode build writes into before anything in the game changes.
+// Where an install-mode build is staged.
 std::filesystem::path staging_dir(const std::string& game);
 
-// Moves a finished build from staging into the game: the forges into <game>/dlc, the shader bank
-// over the retail one (kept once as *.retail_bak). Prints what it does; false on any failure.
+// Installs a finished build (forges, shader bank, DLLs) into the game.
 bool install(const std::filesystem::path& staging, const std::filesystem::path& game);
+
+// True when the DLLs are packed into this exe.
+bool dlls_embedded();
+
+// The DLLs, in install order.
+std::vector<std::string> dll_names();
+
+// True when the converted DLC is in the game folder.
+bool dlc_installed(const std::filesystem::path& game);
+
+// Installs the packed DLLs; afterFile runs after each one.
+bool install_dlls(const std::filesystem::path& game, const std::function<void()>& afterFile = {});
 
 }  // namespace pop::install

@@ -284,7 +284,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     const int winW = static_cast<int>(1280 * dpi), winH = static_cast<int>(720 * dpi);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Prince of Persia: Epilogue - PC converter", WS_POPUP | WS_MINIMIZEBOX,
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"reEnergized", WS_POPUP | WS_MINIMIZEBOX,
                               work.left + (work.right - work.left - winW) / 2, work.top + (work.bottom - work.top - winH) / 2,
                               winW, winH, nullptr, nullptr, inst, nullptr);
     const DWORD corner = 2;
@@ -340,6 +340,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     std::wstring screenshotPath;
     int selectIndex = 1, previewStage = 0;
+    bool previewDlls = false;
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
         for (int i = 1; i < argc; ++i) {
@@ -349,6 +350,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                 selectIndex = _wtoi(argv[++i]);
             } else if (std::wstring(argv[i]) == L"--progress" && i + 1 < argc) {
                 previewStage = _wtoi(argv[++i]);
+            } else if (std::wstring(argv[i]) == L"--dlls") {
+                previewDlls = true;
             }
         }
         LocalFree(argv);
@@ -356,6 +359,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     if (!screenshotPath.empty()) {
         app.set_selected(selectIndex);
+        if (previewDlls) app.preview_dlls_only();
         if (previewStage > 0) app.preview_progress(previewStage);
         for (int frame = 0; frame < 30; ++frame) {
             MSG msg;

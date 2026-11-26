@@ -27,9 +27,9 @@ In March 2009, Ubisoft released the Epilogue for the PS3 and Xbox 360, picking u
 
 ## Installation
 
-### Step 1: Convert the DLC
+### Step 1: Convert and install the DLC
 
-Run `reEnergized-gui.exe`. Choose the folder with your PS3 or Xbox 360 Epilogue files under **Epilogue Files** and your game folder under **PC Game Folder** (a Steam install is found automatically), then select **Convert & Install**. The conversion takes a few minutes.
+Run `reEnergized-gui.exe`. Choose the folder with your PS3 or Xbox 360 Epilogue files under **Console Epilogue Folder** and your game folder under **PC Game Folder** (a Steam install is found automatically), then select **Convert & Install**. The conversion takes a few minutes. It installs the converted DLC and the mod's DLLs, so there's nothing to copy by hand.
 
 If you prefer the command line, run `reEnergized-cli.exe` with the folder holding your console files and your PC game folder instead:
 
@@ -39,16 +39,23 @@ reEnergized-cli.exe "C:\Path\To\Epilogue_Files" "C:\Program Files (x86)\Steam\st
 
 Nothing else needs installing for Xbox 360 files: the tool that decodes the Xbox 360 audio (vgmstream) is packed into both executables.
 
-The converter backs up your original shader bank as `ekshaderspccompress.bin.retail_bak` and places the converted files into a new `dlc\` folder inside your game folder.
+The converter backs up your original shader bank as `ekshaderspccompress.bin.retail_bak` and places the converted files into a new `dlc\` folder inside your game folder. It puts `dinput8.dll` next to `PrinceOfPersia_Launcher.exe` and the other DLLs into `dlc\`.
 
-### Step 2: Install the DLLs
-
-1. Copy `dinput8.dll` into your game folder, next to `PrinceOfPersia_Launcher.exe`.
-2. Copy the other DLLs (`chargeclash.dll`, `shapeshift.dll`, `dlcworldcomponent.dll`, `saveload.dll`, `energize.dll`) into the `dlc\` folder.
-
-### Step 3: Play
+### Step 2: Play
 
 Start the game as usual. Epilogue will be available in the main menu.
+
+### Updating
+
+When a new version comes out, you don't need to convert the DLC again. Close the game, run the new `reEnergized-gui.exe`, check **PC Game Folder**, and select **Quick Update**.
+
+From the command line:
+
+```cmd
+reEnergized-cli.exe --update "C:\Program Files (x86)\Steam\steamapps\common\Prince of Persia"
+```
+
+Some updates also change the converter. Their release notes say so, and then you need to run **Convert & Install** again.
 
 ### Reporting a bug
 
