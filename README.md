@@ -23,13 +23,18 @@ In March 2009, Ubisoft released the Epilogue for the PS3 and Xbox 360, picking u
 
    Put all of them in one folder. The converter tells the two consoles apart from the file names.
 
-> **Note: No Ubisoft game files come with this project. The converter builds everything on your own machine from files you already own.**
+> [!IMPORTANT]
+> No Ubisoft game files come with this project. The converter builds everything on your own machine from files you already own.**
 
 ## Installation
 
 ### Step 1: Convert and install the DLC
 
 Run `reEnergized-gui.exe`. Choose the folder with your PS3 or Xbox 360 Epilogue files under **Console Epilogue Folder** and your game folder under **PC Game Folder** (a Steam install is found automatically), then select **Convert & Install**. The conversion takes a few minutes. It installs the converted DLC and the mod's DLLs, so there's nothing to copy by hand.
+
+<p align="center">
+  <img width="635" height="354" alt="image" src="https://github.com/user-attachments/assets/5902d8c9-700d-48ea-b912-be968bbb56e2" />
+</p>
 
 If you prefer the command line, run `reEnergized-cli.exe` with the folder holding your console files and your PC game folder instead:
 
@@ -44,6 +49,9 @@ The converter backs up your original shader bank as `ekshaderspccompress.bin.ret
 ### Step 2: Play
 
 Start the game as usual. Epilogue will be available in the main menu.
+<p align="center">
+  <img width="635" height="354" alt="image" src="https://github.com/user-attachments/assets/ae297f71-f0b7-457e-90d4-2c58c29ca950" />
+</p>
 
 ### Updating
 
@@ -79,9 +87,9 @@ To return your game to its original state:
 
 Porting the DLC wasn't just a matter of copying archives over. When Ubisoft built the PC version, the code for the DLC wasn't included at all:
 
-* The PC engine doesn't recognize DLC classes—dropping console levels directly into the game results in immediate crashes.
+* The PC engine doesn't recognize DLC classes - dropping console files directly into the game results in immediate crashes.
 * None of the DLC's gameplay logic exists in the PC executable.
-* Console archives are big-endian with different alignment and layouts, and the PS3 and the Xbox 360 each store textures and meshes in their own formats.
+* Console archives are big-endian with different alignment and layouts, and the PS3 and the Xbox 360 each store some data in their own formats.
 * Audio streams on PS3 use Sony's ATRAC3 and custom ADPCM variants, and on Xbox 360 Microsoft's XMA. The PC engine cannot decode either.
 * The DLC requires specific shader variants missing from the PC game's shader bank.
 
