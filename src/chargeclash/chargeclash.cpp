@@ -3502,9 +3502,9 @@ __declspec(naked) static void TimerResetStubB() {
 // [D16] THE APPROACH-TIMER SETTER ALSO RESTARTS THE CHARGE TIMER.  Always on; cfg `cc_keep_no_approach_reset`.
 //      X360 sub_826CB388(goal, seconds) is "give the approach timer (+1264) `seconds` unless it has more
 //      left". Its body ends, inside the same `if`, with the charge fields PC's goal does not have:
-//          charge timer start = now, pause = 0, end = the approach timer's new end;  armed (+1911) = 0
-//      i.e. EVERY set of the approach timer also disarms the charge and restarts its timer as a RUNNING
-//      timer of the same length. It has 12 callers on X360 and PC's twin sub_7CB560 has 12, one for one:
+//          +0x778 = +0x780 = now, +0x788 = 0, armed (+1911) = 0          (0x826CB420..0x826CB434)
+//      The charge timer is left idle and the charge branch restarts it with row Delay on its next tick.
+//      12 callers on X360, 12 on PC's twin sub_7CB560:
 //          sub_826F1850 / sub_7E39B0      sub_8270A498 / sub_7EF960      sub_82719C18 / sub_8062B0
 //          sub_8272ECF0 / sub_8143E0      sub_82742D28 x8 / sub_8290A0 x8 (goal events)
 //      The goal events the King receives during a combo (hit reactions, Elika's hits, the combo end) all
@@ -3515,13 +3515,10 @@ __declspec(naked) static void TimerResetStubB() {
 //      applies the console's tail.
 static uintptr_t g_approachTrampoline = 0;           // displaced head of sub_7CB560 + jmp back
 
-extern "C" void __stdcall AiApproachTimerSet(uint32_t goal, float seconds) {
+extern "C" void __stdcall AiApproachTimerSet(uint32_t goal, float /*seconds*/) {
     if (!goal) return;
     AiChargeState* st = AiState(goal, true);
-    const uint32_t now = GameClock();
-    const uint32_t dur = static_cast<uint32_t>(static_cast<int64_t>(30000.0f * seconds));
-    st->start = now;
-    st->deadline = now + dur;
+    st->start = st->deadline = GameClock();                  // idle, as console leaves it
     st->armed = 0;
 }
 
