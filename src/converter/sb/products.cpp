@@ -182,14 +182,15 @@ bool in_ds(const Ctx& c, const std::string& L, uint32_t id) {
 
 // ---- src_audio.locate ----
 std::pair<std::optional<Bytes>, std::string> locate(const Ctx& c, const Bytes& rec, const std::optional<std::string>& lang) {
-    uint32_t cid = B(rec, 0x44), size = B(rec, 0x30);
+    uint32_t cid = B(rec, 0x44), size = B(rec, 0x30), size2 = B(rec, 0x80);
     std::vector<int64_t> tags = lang ? std::vector<int64_t>{tagof(*lang), 0} : std::vector<int64_t>{0, 1};
     std::vector<const Bytes*> inb;
     if (auto it = c.comp.find(cid); it != c.comp.end())
         for (auto& [t, bl] : it->second)
             if (std::find(tags.begin(), tags.end(), t) != tags.end()) inb.push_back(bl);
+    // Xbox 360 in-memory XMA can hold +0x80 bytes, not +0x30 (MK Ballroom sting 0x477A7A: 36936 vs 36904)
     for (const Bytes* bl : inb)
-        if (bl->size() - 0x28 == size) return {*bl, "inb"};
+        if (bl->size() - 0x28 == size || (B(rec, 0x58) == 0 && bl->size() - 0x28 == size2)) return {*bl, "inb"};
     std::vector<std::string> langs = lang ? std::vector<std::string>{*lang, "Common"} : std::vector<std::string>{"Common"};
     std::optional<Bytes> ent;
     for (auto& L : langs) {
@@ -265,7 +266,11 @@ std::optional<Decoded> decode_impl(const Bytes& rec, const Bytes& compfull, cons
         // a memory prefetch joined to its streamed rest is not a file vgmstream can open next to the record (it would
         // stop at the join): feed it the joined packets as one raw stream instead
         std::optional<audio::XmaDecoded> d;
+        // an in-memory companion of +0x80 bytes (longer than +0x30) starts with a 32-byte XMAWAVEFORMAT and a seek table,
+        // which vgmstream's record route reads as silence (MK sting 0x477A7A): decode it as a raw stream as well
+        const bool withHeader = how == "inb" && len == B(rec, 0x80) && B(rec, 0x80) != B(rec, 0x30);
         if (how == "prefetch+stream") d = audio::vgmstream_decode_xma1_raw(Bytes(compfull.begin() + 0x28, compfull.end()), static_cast<int>(ch), static_cast<int>(rate), ns);
+        else if (withHeader) d = audio::vgmstream_decode_xma1_stream(Bytes(compfull.begin() + 0x28, compfull.end()), static_cast<int>(ch), static_cast<int>(rate), ns);
         else d = audio::vgmstream_decode(rec, compfull);
         if (!d || d->ch < 1) return std::nullopt;
         size_t n = d->pcm.size() / d->ch;
