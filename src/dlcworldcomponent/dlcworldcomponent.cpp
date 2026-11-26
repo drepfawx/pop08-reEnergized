@@ -329,12 +329,17 @@ extern "C" void __fastcall GamePlayAddonDeactivate(void* self, void*) { GamePlay
 // the fields directly, so apply copies the addon's values in (saving the manager's) and unapply restores
 // them: the same values seen by every reader, and the manager's own values back afterwards, exactly as on
 // console (where the manager is never written while the override is set).
-// +0x08 / +0x20 / +0x24 are NOT ported: their only X360 reader is sub_826CE1B8 (FM+2996/+3000 difficulty
-// scaling), which has no PC twin -- writing them would change fields no PC code was shown to read.
-// Epilogue values (DLCWorld resource dec10069): +24 0.1, +28 0, +40 60, +44 3, +48 2.
+// +0x08 (u64) / +0x20 / +0x24 are the mid-fight difficulty drop (TimePeriod / NumberGroundSurvival /
+// NumberSaveMe ToReduceDifficulty). X360 reads them only in sub_826CE1B8 and its gate in sub_826F5520;
+// the PC twins are sub_7CD080 and sub_7E7D90, the only PC readers. Epilogue sets all three to 0 (no drop).
+// Epilogue values (DLCWorld resource dec10069): +8 0, +16 0, +20 0, +24 0.1, +28 0, +40 60, +44 3, +48 2.
 static const uintptr_t ADDR_GAMEPLAY_SETTINGS_PTR = 0x00F37F64;
 struct GpsField { uint32_t addonOff, mgrOff; const char* what; };
 static const GpsField kGpsFields[] = {
+    {  8, 0x08, "+0x08 difficulty drop time (lo)" },
+    { 12, 0x0C, "+0x0C difficulty drop time (hi)" },
+    { 16, 0x20, "+0x20 difficulty drop ground survivals" },
+    { 20, 0x24, "+0x24 difficulty drop save-mes" },
     { 24, 0x3C, "+0x3C (CA QTE, sub_802A40)" },
     { 28, 0x94, "+0x94 Elika join cooldown" },
     { 40, 0x4C, "+0x4C Elika knock-down duration" },
