@@ -302,13 +302,13 @@ static void HookDsLock(void* buf) {
 // 0xC9677C; the first buffer returned carries dsound's shared vtable, which HookDsLock patches.
 typedef int (__fastcall* GetDsBufFn)(void* self, void* edx, int freq, int channels, int flags);
 static int __fastcall GetDsBufWrap(void* self, void* edx, int freq, int channels, int flags) {
-    int r = reinterpret_cast<GetDsBufFn>(0x00CB37C0)(self, edx, freq, channels, flags);
+    int r = reinterpret_cast<GetDsBufFn>(EXE(0x00CB37C0))(self, edx, freq, channels, flags);
     HookDsLock(reinterpret_cast<void*>(r));
     return r;
 }
 
 static void InstallDsLockRecovery() {
-    const uintptr_t site = 0x00C9677C;
+    const uintptr_t site = EXE(0x00C9677C);
     uint8_t* p = reinterpret_cast<uint8_t*>(site);
     DWORD oldProtect;
     if (p[0] != 0xE8 || !VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
@@ -390,5 +390,5 @@ static bool PatchStreamedMount() {
 // the local release list {ptr, count, caps} is logged, to catch the list being corrupted
 // (historic boot crash at 0x50E415). 0x50E406 is a jump target; the stub replays the two
 // displaced loads and resumes at 0x50E40E.
-static const uintptr_t ADDR_UNLOAD_APPEND = 0x0050E406;
-static const uintptr_t ADDR_UNLOAD_RESUME = 0x0050E40E;
+static const uintptr_t ADDR_UNLOAD_APPEND = EXE(0x0050E406);
+static const uintptr_t ADDR_UNLOAD_RESUME = EXE(0x0050E40E);

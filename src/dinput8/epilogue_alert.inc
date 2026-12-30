@@ -8,8 +8,8 @@ static void SetActionCode(uint32_t code) {
 }
 
 // Alert callbacks are __cdecl: sub_AC0720 calls through a plain function pointer and cleans up.
-static const uintptr_t ADDR_LOC_RESOLVE  = 0x004E94A0;
-static const uintptr_t ADDR_DWORD_F0E83C = 0x00F0E83C;
+static const uintptr_t ADDR_LOC_RESOLVE  = EXE(0x004E94A0);
+static const uintptr_t ADDR_DWORD_F0E83C = EXE(0x00F0E83C);
 extern void* g_menuStateLive;
 volatile LONG g_loadAtTick = 0;   // deferred Epilogue "Load game", fired from MenuStateProbe
 static void SaveLoadEnsureLoaded();
@@ -57,8 +57,8 @@ static void OverrideOne(int slot, uintptr_t keyPtr, const wchar_t* text, size_t 
 // The English constants above are the fallback for an empty lookup.
 static const wchar_t* DlcStringFor(const char* key);   // with the tutorial fallback, below
 static bool __cdecl CcCfgHas(const char* key);         // cfg lookup, defined with the helper-DLL hosts
-static const uintptr_t LOC_MENU_START_GAME = 0x00E655E4;
-static const uintptr_t LOC_MENU_LOAD_GAME  = 0x00E655EC;
+static const uintptr_t LOC_MENU_START_GAME = EXE(0x00E655E4);
+static const uintptr_t LOC_MENU_LOAD_GAME  = EXE(0x00E655EC);
 static wchar_t g_alertBodyBuf[512];
 static wchar_t g_alertBtnBuf[2][128];
 
@@ -83,9 +83,9 @@ static const wchar_t* LocalizedAlertBody() {
     if (!raw) return nullptr;
     const wchar_t* shown = raw;
     if (!CcCfgHas("DLC_ALERT_NO_GLYPHS")) __try {
-        void* glyphs = reinterpret_cast<void* (__cdecl*)()>(0x0083FFC0)();
+        void* glyphs = reinterpret_cast<void* (__cdecl*)()>(EXE(0x0083FFC0))();
         if (glyphs) {
-            const wchar_t* m = reinterpret_cast<const wchar_t* (__thiscall*)(void*, const wchar_t*)>(0x00879670)(glyphs, raw);
+            const wchar_t* m = reinterpret_cast<const wchar_t* (__thiscall*)(void*, const wchar_t*)>(EXE(0x00879670))(glyphs, raw);
             if (m && *m) shown = m;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { shown = raw; }
@@ -239,19 +239,19 @@ static void AlertExitTick(void* state) {
             //   mov ecx, dword_F0E820 / call sub_4015B0 / mov ecx, eax / call sub_416710
             {
                 typedef void* (__thiscall *GetQueuesFn)(void* self);
-                void* hub = *reinterpret_cast<void**>(0x00F0E820);
-                void* queues = hub ? reinterpret_cast<GetQueuesFn>(0x004015B0)(hub) : nullptr;
-                if (queues) reinterpret_cast<void (__thiscall*)(void*)>(0x00416710)(queues);
+                void* hub = *reinterpret_cast<void**>(EXE(0x00F0E820));
+                void* queues = hub ? reinterpret_cast<GetQueuesFn>(EXE(0x004015B0))(hub) : nullptr;
+                if (queues) reinterpret_cast<void (__thiscall*)(void*)>(EXE(0x00416710))(queues);
                 Log("[dlc] alert: command 6 broadcast (hub=%p queues=%p)", hub, queues);
             }
             page[0x58] = 1;
             const uint32_t label = *reinterpret_cast<uint16_t*>(x + 0x98) + 1u;
             x[0x9A] = 1;
-            reinterpret_cast<int (__thiscall*)(void*, uint32_t, int)>(0x0068DDE0)(root, label, 1);
+            reinterpret_cast<int (__thiscall*)(void*, uint32_t, int)>(EXE(0x0068DDE0))(root, label, 1);
             void** rvt = *reinterpret_cast<void***>(root);
             reinterpret_cast<void (__thiscall*)(void*, int, int)>(rvt[7])(root, 1, 0);
             AlertDumpAcceptList(x, root, "before");
-            reinterpret_cast<int (__thiscall*)(void*, void*)>(0x00ABC770)(x, x + 0x38);
+            reinterpret_cast<int (__thiscall*)(void*, void*)>(EXE(0x00ABC770))(x, x + 0x38);
             AlertDumpAcceptList(x, root, "after");
             Log("[dlc] alert: %s -> menu exit started %u ms after the answer (X=%p mgr+440=%p root=%p label=%u "
                 "arg0=%p mgr+272=%u mgr+544=%u)", what, now - g_alertChoiceTick, x,
@@ -335,17 +335,17 @@ static void __cdecl EpilogueAlertCallback(void* ctx, int param, int code) {
 //   page slots 14/15 sub_ABF160/sub_ABF1C0  input down/up, __thiscall(page, root, event), retn 8
 // sub_AC0720 keeps the cancel path: index 2 needs desc+24 (twoBtn | 0xFF << 8) and passes desc+28
 // (the console's desc+60).
-static const uintptr_t ADDR_ALERT_PRESS         = 0x00AC0720;   // __thiscall(page, uint8 index), retn 4
-static const uintptr_t ADDR_ALERT_PAGE_KEYDOWN  = 0x00ABF160;   // page slot 14
-static const uintptr_t ADDR_ALERT_LISTENER_OK   = 0x00AC0900;   // listener slot 9
-static const uintptr_t ADDR_ALERT_LISTENER_BACK = 0x00AC0930;   // listener slot 10
-static const uintptr_t ADDR_WIDGET_KEYDOWN      = 0x00C39A70;   // widget slot 19 (three classes)
-static const uintptr_t VT_ALERT_PAGE_SLOT14     = 0x00D9BB68;   // off_D9BB30 + 14*4
-static const uintptr_t VT_ALERT_LISTENER_SLOT9  = 0x00D9BB04;   // off_D9BAE0 +  9*4
-static const uintptr_t VT_ALERT_LISTENER_SLOT10 = 0x00D9BB08;   // off_D9BAE0 + 10*4
-static const uintptr_t VT_WIDGET_SLOT19[3]      = { 0x00DDB97C, 0x00DDC354, 0x00DDC3CC };
-static const uintptr_t ADDR_PAGE_NODE_BY_HASH   = 0x00AB99D0;   // __stdcall(class name hash)
-static const uintptr_t ADDR_FIND_MAPSPEC        = 0x00C2D340;   // __cdecl(set, name); set -> ecx of sub_C51710
+static const uintptr_t ADDR_ALERT_PRESS         = EXE(0x00AC0720);   // __thiscall(page, uint8 index), retn 4
+static const uintptr_t ADDR_ALERT_PAGE_KEYDOWN  = EXE(0x00ABF160);   // page slot 14
+static const uintptr_t ADDR_ALERT_LISTENER_OK   = EXE(0x00AC0900);   // listener slot 9
+static const uintptr_t ADDR_ALERT_LISTENER_BACK = EXE(0x00AC0930);   // listener slot 10
+static const uintptr_t ADDR_WIDGET_KEYDOWN      = EXE(0x00C39A70);   // widget slot 19 (three classes)
+static const uintptr_t VT_ALERT_PAGE_SLOT14     = EXE(0x00D9BB68);   // off_D9BB30 + 14*4
+static const uintptr_t VT_ALERT_LISTENER_SLOT9  = EXE(0x00D9BB04);   // off_D9BAE0 +  9*4
+static const uintptr_t VT_ALERT_LISTENER_SLOT10 = EXE(0x00D9BB08);   // off_D9BAE0 + 10*4
+static const uintptr_t VT_WIDGET_SLOT19[3]      = { EXE(0x00DDB97C), EXE(0x00DDC354), EXE(0x00DDC3CC) };
+static const uintptr_t ADDR_PAGE_NODE_BY_HASH   = EXE(0x00AB99D0);   // __stdcall(class name hash)
+static const uintptr_t ADDR_FIND_MAPSPEC        = EXE(0x00C2D340);   // __cdecl(set, name); set -> ecx of sub_C51710
 static const uint32_t  HASH_ALERT_PAGE          = 0x8D2ACE5Eu;  // CRC32("TCRMenuHandler_m")
 
 // the console's input ids, which PC events carry verbatim
@@ -441,10 +441,10 @@ static int   g_alertPadDiagLeft = 0;       // armed when the alert is shown
 // 0 to the menu mapping (sub_531130(0, sub_51F180(0)) = mgr+0xCC) and back to the gameplay one
 // (sub_51F180(1) = mgr+0xD0) afterwards. The menu mapping has no keyboard key for the pad's Y, so the
 // button is also evaluated through the gameplay mapping, as sub_530D00 would in game.
-static const uintptr_t ADDR_PAD_EVAL = 0x00504F20;   // __thiscall(mgr+0x0C, button, mapId, ctx) -> float, retn 0Ch
+static const uintptr_t ADDR_PAD_EVAL = EXE(0x00504F20);   // __thiscall(mgr+0x0C, button, mapId, ctx) -> float, retn 0Ch
 
 static bool PadGameplayMappingDown(int button) {
-    uint32_t root = *reinterpret_cast<uint32_t*>(0x00F0E804);   // ADDR_INPUT_ROOT, defined further down
+    uint32_t root = *reinterpret_cast<uint32_t*>(EXE(0x00F0E804));   // ADDR_INPUT_ROOT, defined further down
     if (!root || IsBadReadPtr(reinterpret_cast<void*>(root), 8)) return false;
     uint32_t mgr = *reinterpret_cast<uint32_t*>(root + 4);
     if (!mgr || IsBadReadPtr(reinterpret_cast<void*>(mgr), 0xD4)) return false;
@@ -593,7 +593,7 @@ extern "C" char __fastcall AlertListenerBack(uint8_t* listener, void* /*edx*/, v
 // in-game quit alert (sub_69C0A0 case 3) default to "No"; clearing it alone leaves no button
 // focused. Our alert unfocuses its button the retail way (sub_C33F00, as sub_6EDD40 does) and puts
 // back the child the page remembered before.
-static const uintptr_t ADDR_GUI_CLEAR_FOCUS = 0x00C33F00;   // __thiscall(scope, uint8 controller), retn 4
+static const uintptr_t ADDR_GUI_CLEAR_FOCUS = EXE(0x00C33F00);   // __thiscall(scope, uint8 controller), retn 4
 static const int ALERT_FOCUS_MAX = 8;
 static uint8_t*  g_alertFocusScope = nullptr;
 static uint8_t*  g_alertFocusBtn[2] = { nullptr, nullptr };
@@ -751,8 +751,8 @@ static void AlertPatchSlot(uintptr_t at, uintptr_t expect, void* to, const char*
 // its Uninit (slot 39, sub_68E530) is the only thing that empties the list (this+88). An Init without
 // the matching Uninit leaves 8 rows: 4..7 unlabelled ("Option"), row 4 opening DebugMenuHandler_m
 // (pause state 4). The wrappers only log.
-static const uintptr_t VT_PAUSE_INIT_SLOT   = 0x00D54538;   // -> sub_6A5780
-static const uintptr_t VT_PAUSE_UNINIT_SLOT = 0x00D5453C;   // -> sub_68E530
-static const uintptr_t ADDR_PAUSE_INIT      = 0x006A5780;
-static const uintptr_t ADDR_PAUSE_UNINIT    = 0x0068E530;
+static const uintptr_t VT_PAUSE_INIT_SLOT   = EXE(0x00D54538);   // -> sub_6A5780
+static const uintptr_t VT_PAUSE_UNINIT_SLOT = EXE(0x00D5453C);   // -> sub_68E530
+static const uintptr_t ADDR_PAUSE_INIT      = EXE(0x006A5780);
+static const uintptr_t ADDR_PAUSE_UNINIT    = EXE(0x0068E530);
 static LONG g_pauseInits = 0, g_pauseUninits = 0;

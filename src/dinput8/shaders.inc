@@ -189,7 +189,7 @@ extern "C" void* __cdecl TryResolveShaderMiss(uint32_t keyLo, uint32_t keyHi, vo
     __try {
         uint8_t* masterReg = reinterpret_cast<uint8_t*>(sys) + 0x2C;
         typedef void* (__thiscall *LookupFn)(void* self, uint32_t lo, uint32_t hi);
-        LookupFn lookup = reinterpret_cast<LookupFn>(0x004A5CF0);
+        LookupFn lookup = reinterpret_cast<LookupFn>(EXE(0x004A5CF0));
 
         // 1. already in the master registry sys+0x2C?
         uint32_t* res = reinterpret_cast<uint32_t*>(lookup(masterReg, keyLo, keyHi));
@@ -200,10 +200,10 @@ extern "C" void* __cdecl TryResolveShaderMiss(uint32_t keyLo, uint32_t keyHi, vo
         }
 
         // 2. load from EKShadersPC.BIN via sub_4E6E70 on dword_F30D40
-        void* loader = *reinterpret_cast<void**>(0x00F30D40);
+        void* loader = *reinterpret_cast<void**>(EXE(0x00F30D40));
         if (loader) {
             typedef char (__thiscall *LoadShaderFn)(void* self, uint32_t lo, uint32_t hi);
-            char ok = reinterpret_cast<LoadShaderFn>(0x004E6E70)(loader, keyLo, keyHi);
+            char ok = reinterpret_cast<LoadShaderFn>(EXE(0x004E6E70))(loader, keyLo, keyHi);
             if (ok) {
                 res = reinterpret_cast<uint32_t*>(lookup(masterReg, keyLo, keyHi));
                 endAddr = *reinterpret_cast<uint32_t*>(masterReg) + 16 * (*reinterpret_cast<uint32_t*>(masterReg + 4) & 0x3FFF);
@@ -255,6 +255,7 @@ extern "C" void* __cdecl TryResolveShaderMiss(uint32_t keyLo, uint32_t keyHi, vo
 
 static void* g_resolvedShader = nullptr;
 
+static const uintptr_t kExe4E7371 = EXE(0x004E7371);
 __declspec(naked) void ShaderMissProbe() {
     __asm {
         pushad
@@ -280,7 +281,7 @@ __declspec(naked) void ShaderMissProbe() {
         popad
         mov  eax, g_resolvedShader
         mov  [esp + 3Ch], eax           // arg_4 = the shader, read back into ebx at 0x004E7371
-        mov  edx, 0x004E7371
+        mov  edx, kExe4E7371
         jmp  edx
 
     OriginalMissPath:
@@ -332,7 +333,7 @@ static bool PatchShaderMissProbe() {
 //   flag != 0 -> streamed/compressed reader (vtable +40 read, +100 seek)
 //   flag == 0 -> plain file IO: sub_4EAE50 (open), sub_4EAF10 (read), sub_4EAF40 (seek)
 // Logs the flag and the path at this+340.
-static const uintptr_t ADDR_BANK_OPEN = 0x004E8650;
+static const uintptr_t ADDR_BANK_OPEN = EXE(0x004E8650);
 static uint8_t g_bankOpenOrig[6];
 
 static bool g_forcePlainBank = false;

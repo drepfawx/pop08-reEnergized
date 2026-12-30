@@ -11,6 +11,10 @@
 //   * a *.forge scan of a folder also lists that folder's dlc\ (names not already listed);
 //   * a .forge open that fails because the file is missing retries <folder>\dlc\<name>.
 // Files left in the game folder keep working: the game folder always wins.
+//
+// Off until InstallPatches runs: the game must never see the DLC forges without the DLC classes
+// registered (it creates an unknown class as null and calls through it while booting).
+static bool g_dlcFolderOn = false;
 
 static bool IsForgeName(const char* n) {
     size_t l = strlen(n);
@@ -23,6 +27,7 @@ static bool IsForgeNameW(const wchar_t* n) {
 
 // "<dir>\<name>" -> "<dir>\dlc\<name>"; false if there is no directory part or no room
 static bool DlcSiblingA(const char* path, char* out, size_t cap) {
+    if (!g_dlcFolderOn) return false;
     const char* s = strrchr(path, '\\');
     const char* f = strrchr(path, '/');
     if (f > s) s = f;
@@ -34,6 +39,7 @@ static bool DlcSiblingA(const char* path, char* out, size_t cap) {
     return true;
 }
 static bool DlcSiblingW(const wchar_t* path, wchar_t* out, size_t cap) {
+    if (!g_dlcFolderOn) return false;
     const wchar_t* s = wcsrchr(path, L'\\');
     const wchar_t* f = wcsrchr(path, L'/');
     if (f > s) s = f;

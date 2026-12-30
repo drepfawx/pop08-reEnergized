@@ -8,8 +8,8 @@ static void* DerefRefSlot(void* slotValue) {
 }
 
 // uid registry lookup: sub_534F20 is __thiscall with ecx = *0xF0E864
-static const uintptr_t ADDR_FIND_BY_UID        = 0x00534F20;
-static const uintptr_t ADDR_UID_REGISTRY       = 0x00F0E864;   // holds the registry pointer
+static const uintptr_t ADDR_FIND_BY_UID        = EXE(0x00534F20);
+static const uintptr_t ADDR_UID_REGISTRY       = EXE(0x00F0E864);   // holds the registry pointer
 
 // Lighting tweakers: inspect and edit the DLC world's light casters live. g_lightDump prints each
 // object's head as dwords and floats; put a field's byte offset in g_lightOffset and the writes go

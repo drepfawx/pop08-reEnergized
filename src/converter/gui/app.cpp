@@ -43,7 +43,7 @@ static float menu_px(float px) { return px * kCinzelBoost; }
 
 App::App(void* hwnd, const Look& look) : hwnd_(hwnd), look_(look), saved_(load_saved()) {
     g_look = &look_;
-    if (saved_.game.empty()) saved_.game = find_steam_game();
+    if (saved_.game.empty()) saved_.game = find_game();
 }
 
 App::~App() {
@@ -96,7 +96,7 @@ void App::refresh_checks() {
         else if (!saved_.game.empty() && fs::path(m).parent_path() == fs::path(saved_.game)) missingGame_.push_back(m);
     }
     std::error_code ec;
-    gameLooksRight_ = !saved_.game.empty() && fs::exists(fs::path(saved_.game) / "PrinceOfPersia_Launcher.exe", ec);
+    gameLooksRight_ = !saved_.game.empty() && pop::install::is_game_folder(saved_.game);
     ready_ = picked && gameLooksRight_ && missingEpilogue_.empty() && missingGame_.empty();
     dllsEmbedded_ = pop::install::dlls_embedded();
     dlcInstalled_ = gameLooksRight_ && pop::install::dlc_installed(saved_.game);
@@ -195,7 +195,7 @@ void App::activate(Item item) {
     }
     case Item::GameFolder: {
         const std::string p = pick_folder(hwnd_, L"Select the Prince of Persia game folder",
-                                          saved_.game.empty() ? find_steam_game() : saved_.game);
+                                          saved_.game.empty() ? find_game() : saved_.game);
         if (!p.empty()) saved_.game = p;
         break;
     }
@@ -454,7 +454,7 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
         } else if (saved_.ps3_dlc.empty() || saved_.game.empty()) {
             body = "Choose your console Epilogue folder and PC game folder first.";
         } else if (!gameLooksRight_) {
-            body = "Selected folder has no PrinceOfPersia_Launcher.exe.";
+            body = "Selected folder has no Prince of Persia exe.";
             isError = true;
         } else if (!missingEpilogue_.empty()) {
             body = std::to_string(missingEpilogue_.size()) + " required file(s) missing from the console Epilogue folder.";
@@ -471,7 +471,7 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
         } else if (saved_.game.empty()) {
             body = "Choose your PC game folder first.";
         } else if (!gameLooksRight_) {
-            body = "Selected folder has no PrinceOfPersia_Launcher.exe.";
+            body = "Selected folder has no Prince of Persia exe.";
             isError = true;
         } else if (!dlcInstalled_) {
             body = "The DLC isn't installed in that game folder yet. Use Convert & Install first.";
@@ -496,13 +496,13 @@ void App::draw_footer(ImDrawList* dl, Item item, float y) {
     case Item::GameFolder:
         if (!saved_.game.empty()) {
             if (!gameLooksRight_) {
-                body = "Selected folder has no PrinceOfPersia_Launcher.exe.";
+                body = "Selected folder has no Prince of Persia exe.";
                 isError = true;
             } else {
                 body = saved_.game;
             }
         } else {
-            body = "Point to your Prince of Persia install (Steam is found automatically).";
+            body = "Point to your Prince of Persia install (Steam and GOG are found automatically).";
         }
         break;
     case Item::CopyLog:

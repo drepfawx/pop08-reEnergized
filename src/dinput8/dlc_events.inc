@@ -65,7 +65,7 @@ static bool ReadScalarField(void* stream, uint8_t* o, uint32_t off, uint32_t wid
 
 // DLCGameStageEvent (0x1C5CBF4D). PS3 slot 3 sub_49A470: parent Deserialize, then one u32
 // into +0x10. PC parent Event: descriptor 0xE99A18, vtable 0xD63488, slot 2 sub_8728B0.
-static const uintptr_t ADDR_EVENT_DESER = 0x008728B0;
+static const uintptr_t ADDR_EVENT_DESER = EXE(0x008728B0);
 static int g_dgseCount = 0;
 
 extern "C" void __fastcall DLCGameStageEventDeserialize(void* obj, void* /*edx*/, void* stream) {
@@ -93,7 +93,7 @@ static void ChargeNoteAnimAddon(uint32_t addon);
 // EnemySpawnEvent (0xD01A78EF). PS3 slot 3 sub_5D1BF8: parent Deserialize, uid (0x0984415E)
 // into +0x14, then six bytes at +0x18..0x1D. PC parent EntityEvent: descriptor 0xE98F18,
 // vtable 0xD63768, slot 2 sub_874A50.
-static const uintptr_t ADDR_ENTITYEVENT_DESER = 0x00874A50;
+static const uintptr_t ADDR_ENTITYEVENT_DESER = EXE(0x00874A50);
 static int g_eseCount = 0;
 
 static bool g_noClash = false;   // cfg DLC_KEEP_CLASH
@@ -172,8 +172,8 @@ extern "C" void __fastcall EnemySpawnEventDeserialize(void* obj, void* /*edx*/, 
 // (sub_82730790 <-> PC sub_816450).
 static uint8_t g_fmDlcBytes[8] = { 0 };
 
-static const uintptr_t ADDR_FIGHT_MANAGER = 0x00F38130;
-static const uintptr_t ADDR_REFMGR_E483B0 = 0x00E483B0;
+static const uintptr_t ADDR_FIGHT_MANAGER = EXE(0x00F38130);
+static const uintptr_t ADDR_REFMGR_E483B0 = EXE(0x00E483B0);
 typedef uint32_t (__thiscall* EseThis0)(uint32_t);
 typedef uint32_t (__thiscall* EseThis1)(uint32_t, uint32_t);
 typedef uint32_t (__thiscall* EseThis2)(uint32_t, uint32_t, uint32_t);
@@ -192,7 +192,7 @@ static uint32_t EseAlloc(uint32_t size) {
 static void EseRelease(uint32_t ref) {
     if (InterlockedDecrement(reinterpret_cast<LONG*>(ref + 4)) == 0 &&
         (*reinterpret_cast<uint32_t*>(ref + 8) & 0xE0FFFFFFu) == 0)
-        reinterpret_cast<EseThis1>(0x0050E2B0)(ADDR_REFMGR_E483B0, ref);
+        reinterpret_cast<EseThis1>(EXE(0x0050E2B0))(ADDR_REFMGR_E483B0, ref);
 }
 
 static uint32_t* EseVtable(uint32_t ownHash) {
@@ -221,11 +221,11 @@ static const uint32_t HASH_DLC_GAMESTAGE_SEED  = 0x41C63BE2u;
 static const uint32_t HASH_DLC_GAMESTAGE_EVENT = 0x1C5CBF4Du;
 
 extern "C" uint32_t __fastcall DgsSeedDtor(uint32_t self, uint32_t, uint32_t flags) {
-    return reinterpret_cast<EseThis1>(0x006C2E60)(self, flags);
+    return reinterpret_cast<EseThis1>(EXE(0x006C2E60))(self, flags);
 }
 
 extern "C" uint32_t __fastcall DgsSeedClone(uint32_t self, uint32_t, uint32_t dest, uint32_t a2) {
-    const uint32_t v = reinterpret_cast<EseThis2>(0x006C8760)(self, dest, a2);
+    const uint32_t v = reinterpret_cast<EseThis2>(EXE(0x006C8760))(self, dest, a2);
     if (!dest && v)
         *reinterpret_cast<uint32_t*>(v) = reinterpret_cast<uint32_t>(EseVtable(HASH_DLC_GAMESTAGE_SEED));
     return v;
@@ -233,7 +233,7 @@ extern "C" uint32_t __fastcall DgsSeedClone(uint32_t self, uint32_t, uint32_t de
 
 extern "C" uint32_t __fastcall DgsSeedNewEvent(uint32_t self, uint32_t) {
     const bool had = *reinterpret_cast<uint32_t*>(self + 4) != 0;
-    const uint32_t r = reinterpret_cast<EseThis0>(0x006C87E0)(self);
+    const uint32_t r = reinterpret_cast<EseThis0>(EXE(0x006C87E0))(self);
     const uint32_t ev = *reinterpret_cast<uint32_t*>(self + 4);
     if (!had && ev) {
         *reinterpret_cast<uint32_t*>(ev) = reinterpret_cast<uint32_t>(EseVtable(HASH_DLC_GAMESTAGE_EVENT));
@@ -254,25 +254,25 @@ extern "C" uint32_t __fastcall DgsSeedFire(uint32_t self, uint32_t, uint32_t a2,
             if (ev) stage = *reinterpret_cast<uint32_t*>(ev + 16);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
         Log("[stage] DLCGameStageEventSeed %08x FIRE: event=%08x DLCGameStage=%u mode=%u channel=%08x",
-            self, ev, stage, mode, *reinterpret_cast<uint32_t*>(0x00F381A0));
+            self, ev, stage, mode, *reinterpret_cast<uint32_t*>(EXE(0x00F381A0)));
     }
     typedef uint32_t (__thiscall* FireFn)(uint32_t, uint32_t, uint32_t, uint32_t);
-    return reinterpret_cast<FireFn>(0x00893B50)(self, a2, a3, a4);
+    return reinterpret_cast<FireFn>(EXE(0x00893B50))(self, a2, a3, a4);
 }
 
 extern "C" uint32_t __fastcall DgsEventDtor(uint32_t self, uint32_t, uint32_t flags) {
-    return reinterpret_cast<EseThis1>(0x006C2E30)(self, flags);
+    return reinterpret_cast<EseThis1>(EXE(0x006C2E30))(self, flags);
 }
 
 extern "C" uint32_t __fastcall DgsEventClone(uint32_t self, uint32_t, uint32_t dest, uint32_t a3) {
-    const uint32_t v = reinterpret_cast<EseThis2>(0x006C86D0)(self, dest, a3);
+    const uint32_t v = reinterpret_cast<EseThis2>(EXE(0x006C86D0))(self, dest, a3);
     if (!dest && v)
         *reinterpret_cast<uint32_t*>(v) = reinterpret_cast<uint32_t>(EseVtable(HASH_DLC_GAMESTAGE_EVENT));
     return v;
 }
 
 extern "C" uint32_t __fastcall DgsEventCopy(uint32_t self, uint32_t) {
-    const uint32_t v = reinterpret_cast<EseThis0>(0x006E4F70)(self);
+    const uint32_t v = reinterpret_cast<EseThis0>(EXE(0x006E4F70))(self);
     if (v)
         *reinterpret_cast<uint32_t*>(v) = reinterpret_cast<uint32_t>(EseVtable(HASH_DLC_GAMESTAGE_EVENT));
     return v;
@@ -293,10 +293,10 @@ extern "C" uint32_t __fastcall DlcFrescoSeedFireUnported(uint32_t self, uint32_t
 static void EseStartFight(uint32_t fm, uint32_t arena, const uint8_t* f) {
     const bool log = g_eseFireLogs < 24;
     if (!arena) { if (log) Log("[spawn]   start-fight: null arena -> nothing"); return; }
-    const uint32_t desc = reinterpret_cast<EseThis0>(0x006FDCF0)(fm);
-    const uint32_t v7 = reinterpret_cast<EseThis1>(0x0085F790)(arena, desc);
+    const uint32_t desc = reinterpret_cast<EseThis0>(EXE(0x006FDCF0))(fm);
+    const uint32_t v7 = reinterpret_cast<EseThis1>(EXE(0x0085F790))(arena, desc);
     if (!v7) { if (log) Log("[spawn]   start-fight: arena %08x is not an arena", arena); return; }
-    if (!static_cast<uint8_t>(reinterpret_cast<EseThis0>(0x008448D0)(v7))) {
+    if (!static_cast<uint8_t>(reinterpret_cast<EseThis0>(EXE(0x008448D0))(v7))) {
         if (log) Log("[spawn]   start-fight: arena %08x sub_8448D0 = false", v7);
         return;
     }
@@ -305,8 +305,8 @@ static void EseStartFight(uint32_t fm, uint32_t arena, const uint8_t* f) {
         v7 != *reinterpret_cast<uint32_t*>(cur)) {
         if (log) Log("[spawn]   start-fight: a different arena %08x is current -> end it",
                      *reinterpret_cast<uint32_t*>(cur));
-        reinterpret_cast<EseThis0>(0x007CCA90)(fm);
-        reinterpret_cast<EseThis0>(0x00816450)(fm);
+        reinterpret_cast<EseThis0>(EXE(0x007CCA90))(fm);
+        reinterpret_cast<EseThis0>(EXE(0x00816450))(fm);
     }
     const int32_t state = *reinterpret_cast<int32_t*>(fm + 0x34);
     if (state != 1 || !*reinterpret_cast<uint8_t*>(v7 + 0x52)) {
@@ -315,33 +315,33 @@ static void EseStartFight(uint32_t fm, uint32_t arena, const uint8_t* f) {
         return;
     }
     uint32_t tmp = arena;
-    const uint32_t p = reinterpret_cast<EseThis1>(0x005B5930)(reinterpret_cast<uint32_t>(&tmp), arena);
-    reinterpret_cast<EseThis1>(0x005CE260)(fm + 0x760, p);
-    reinterpret_cast<EseThis0>(0x00745430)(reinterpret_cast<uint32_t>(&tmp));
-    uint32_t tmp2 = reinterpret_cast<EseThis1>(0x00513AD0)(ADDR_REFMGR_E483B0, v7);
-    reinterpret_cast<EseThis1>(0x005CE260)(fm + 0x764, reinterpret_cast<uint32_t>(&tmp2));
-    reinterpret_cast<EseThis0>(0x00745430)(reinterpret_cast<uint32_t>(&tmp2));
+    const uint32_t p = reinterpret_cast<EseThis1>(EXE(0x005B5930))(reinterpret_cast<uint32_t>(&tmp), arena);
+    reinterpret_cast<EseThis1>(EXE(0x005CE260))(fm + 0x760, p);
+    reinterpret_cast<EseThis0>(EXE(0x00745430))(reinterpret_cast<uint32_t>(&tmp));
+    uint32_t tmp2 = reinterpret_cast<EseThis1>(EXE(0x00513AD0))(ADDR_REFMGR_E483B0, v7);
+    reinterpret_cast<EseThis1>(EXE(0x005CE260))(fm + 0x764, reinterpret_cast<uint32_t>(&tmp2));
+    reinterpret_cast<EseThis0>(EXE(0x00745430))(reinterpret_cast<uint32_t>(&tmp2));
     for (int i = 0; i < 6; ++i) g_fmDlcBytes[1 + i] = f[i];          // X360 FM+2979..2984
 
-    const uint32_t v21 = reinterpret_cast<EseThis0>(0x00482DB0)(fm + 0x764);
+    const uint32_t v21 = reinterpret_cast<EseThis0>(EXE(0x00482DB0))(fm + 0x764);
     if (log) Log("[spawn]   start-fight: arena %08x bound to the fight manager; SpawnEnemy=%u", v7, f[0]);
     if (!f[0] || !v21) return;
-    uint32_t r = reinterpret_cast<EseThis0>(0x007195A0)(v21);
-    if (!reinterpret_cast<EseThis0>(0x00482DB0)(r)) return;
-    r = reinterpret_cast<EseThis0>(0x007195A0)(v21);
-    const uint32_t o = reinterpret_cast<EseThis0>(0x00482DB0)(r);
-    const uint32_t v25 = reinterpret_cast<EseThis0>(0x006FDE70)(o);
+    uint32_t r = reinterpret_cast<EseThis0>(EXE(0x007195A0))(v21);
+    if (!reinterpret_cast<EseThis0>(EXE(0x00482DB0))(r)) return;
+    r = reinterpret_cast<EseThis0>(EXE(0x007195A0))(v21);
+    const uint32_t o = reinterpret_cast<EseThis0>(EXE(0x00482DB0))(r);
+    const uint32_t v25 = reinterpret_cast<EseThis0>(EXE(0x006FDE70))(o);
     if (!v25) { if (log) Log("[spawn]   start-fight: no spawner on arena %08x", v21); return; }
-    const uint32_t v27 = reinterpret_cast<EseThis0>(0x0079E2C0)(v25);
+    const uint32_t v27 = reinterpret_cast<EseThis0>(EXE(0x0079E2C0))(v25);
     if (v27) {
-        if (!reinterpret_cast<EseThis0>(0x00482DB0)(fm + 0x40) ||
-            !static_cast<uint8_t>(reinterpret_cast<EseThis2>(0x007F4A70)(fm, v21, fm + 0x2A0))) {
+        if (!reinterpret_cast<EseThis0>(EXE(0x00482DB0))(fm + 0x40) ||
+            !static_cast<uint8_t>(reinterpret_cast<EseThis2>(EXE(0x007F4A70))(fm, v21, fm + 0x2A0))) {
             if (log) Log("[spawn]   start-fight: participants not ready -> reset (sub_816450)");
-            reinterpret_cast<EseThis0>(0x00816450)(fm);
+            reinterpret_cast<EseThis0>(EXE(0x00816450))(fm);
             return;
         }
-        const uint32_t c = reinterpret_cast<uint32_t (__cdecl*)(uint32_t)>(0x005A05C0)(
-            reinterpret_cast<EseThis0>(0x0086A820)(v27));
+        const uint32_t c = reinterpret_cast<uint32_t (__cdecl*)(uint32_t)>(EXE(0x005A05C0))(
+            reinterpret_cast<EseThis0>(EXE(0x0086A820))(v27));
         const uint32_t cfg = c ? reinterpret_cast<EseThis0>(
             *reinterpret_cast<uint32_t*>(*reinterpret_cast<uint32_t*>(c) + 0xF0))(c) : 0;
         if (!c || !*reinterpret_cast<uint8_t*>(cfg + 0x58)) {
@@ -349,10 +349,10 @@ static void EseStartFight(uint32_t fm, uint32_t arena, const uint8_t* f) {
             if (log) Log("[spawn]   start-fight: FM state -> 3 (spawner %08x)", v25);
             return;
         }
-        reinterpret_cast<EseThis0>(0x00940D90)(v25);
+        reinterpret_cast<EseThis0>(EXE(0x00940D90))(v25);
     }
     if (log) Log("[spawn]   start-fight: SPAWN via sub_912060(spawner %08x)", v25);
-    reinterpret_cast<EseThis0>(0x00912060)(v25);
+    reinterpret_cast<EseThis0>(EXE(0x00912060))(v25);
 }
 
 // Seed slot 9 -- X360 sub_82731B00 <-> PC sub_817050 (thiscall, three unused args, retn 0Ch).
@@ -377,9 +377,9 @@ extern "C" void __fastcall EseSeedFire(uint32_t self, uint32_t, uint32_t, uint32
 
 // Event ctor -- X360 sub_826F8820: EntityEvent ctor, vtable, Arena = empty ref, six flags 0.
 static uint32_t EseEventCtor(uint32_t o) {
-    reinterpret_cast<EseThis0>(0x0086B940)(o);
+    reinterpret_cast<EseThis0>(EXE(0x0086B940))(o);
     *reinterpret_cast<uint32_t*>(o) = reinterpret_cast<uint32_t>(EseVtable(0xD01A78EFu));
-    *reinterpret_cast<uint32_t*>(o + 0x14) = reinterpret_cast<EseThis2>(0x00513B60)(ADDR_REFMGR_E483B0, 0, 0);
+    *reinterpret_cast<uint32_t*>(o + 0x14) = reinterpret_cast<EseThis2>(EXE(0x00513B60))(ADDR_REFMGR_E483B0, 0, 0);
     memset(reinterpret_cast<uint8_t*>(o + 0x18), 0, 6);
     return o;
 }
@@ -398,19 +398,19 @@ extern "C" uint32_t __fastcall EseSeedClone(uint32_t self, uint32_t, uint32_t de
     if (!v) {
         v = EseAlloc(20);
         if (v) {
-            reinterpret_cast<EseThis0>(0x008410F0)(v);
+            reinterpret_cast<EseThis0>(EXE(0x008410F0))(v);
             *reinterpret_cast<uint32_t*>(v) = reinterpret_cast<uint32_t>(EseVtable(0x06B50CB1u));
         }
     }
-    reinterpret_cast<EseThis2>(0x0084E6E0)(self, v, a2);
+    reinterpret_cast<EseThis2>(EXE(0x0084E6E0))(self, v, a2);
     return v;
 }
 
 // Seed slot 0 -- X360 sub_826D55A8 <-> PC sub_7D2E20 (retn 4).
 extern "C" uint32_t __fastcall EseSeedDtor(uint32_t self, uint32_t, uint32_t flags) {
     *reinterpret_cast<uint32_t*>(self) = reinterpret_cast<uint32_t>(EseVtable(0x06B50CB1u));
-    reinterpret_cast<EseThis0>(0x00856270)(self);
-    if (flags & 1) reinterpret_cast<void (__cdecl*)(uint32_t)>(0x00B05EFA)(self);
+    reinterpret_cast<EseThis0>(EXE(0x00856270))(self);
+    if (flags & 1) reinterpret_cast<void (__cdecl*)(uint32_t)>(EXE(0x00B05EFA))(self);
     return self;
 }
 
@@ -419,8 +419,8 @@ extern "C" uint32_t __fastcall EseEventDtor(uint32_t self, uint32_t, uint32_t fl
     const uint32_t ref = *reinterpret_cast<uint32_t*>(self + 0x14);
     *reinterpret_cast<uint32_t*>(self) = reinterpret_cast<uint32_t>(EseVtable(0xD01A78EFu));
     EseRelease(ref);
-    reinterpret_cast<EseThis0>(0x0085FB40)(self);
-    if (flags & 1) reinterpret_cast<void (__cdecl*)(uint32_t)>(0x00B05EFA)(self);
+    reinterpret_cast<EseThis0>(EXE(0x0085FB40))(self);
+    if (flags & 1) reinterpret_cast<void (__cdecl*)(uint32_t)>(EXE(0x00B05EFA))(self);
     return self;
 }
 
@@ -431,8 +431,8 @@ extern "C" uint32_t __fastcall EseEventClone(uint32_t self, uint32_t, uint32_t d
         const uint32_t mem = EseAlloc(32);
         v = mem ? EseEventCtor(mem) : 0;
     }
-    reinterpret_cast<EseThis2>(0x0086B990)(self, v, a3);
-    reinterpret_cast<void (__cdecl*)(uint32_t, uint32_t, uint32_t)>(0x00517550)(v + 0x14, self + 0x14, 0);
+    reinterpret_cast<EseThis2>(EXE(0x0086B990))(self, v, a3);
+    reinterpret_cast<void (__cdecl*)(uint32_t, uint32_t, uint32_t)>(EXE(0x00517550))(v + 0x14, self + 0x14, 0);
     memcpy(reinterpret_cast<uint8_t*>(v + 0x18), reinterpret_cast<uint8_t*>(self + 0x18), 6);
     return v;
 }
@@ -443,4 +443,4 @@ extern "C" uint32_t __fastcall EseEventClone(uint32_t self, uint32_t, uint32_t d
 //     816451  8B EC        mov  ebp, esp
 //     816453  83 E4 F0     and  esp, 0FFFFFFF0h
 //     816456  83 EC 14     sub  esp, 14h
-static uintptr_t g_resumeFmReset = 0x00816459;
+static uintptr_t g_resumeFmReset = EXE(0x00816459);

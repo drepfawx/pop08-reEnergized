@@ -65,7 +65,7 @@ static bool PatchUnloadProbe() {
 //
 // Fix: that one call passes 0 instead of 1 (6A 01 -> 6A 00), so sub_50FCE0 records the mode and
 // skips the flush. Shutdown only.
-static const uintptr_t ADDR_SHUTDOWN_DEFER = 0x004026F9;   // push 1  (arg to sub_50FCE0)
+static const uintptr_t ADDR_SHUTDOWN_DEFER = EXE(0x004026F9);   // push 1  (arg to sub_50FCE0)
 
 static bool PatchShutdownDeferredDelete() {
     DWORD oldProtect;

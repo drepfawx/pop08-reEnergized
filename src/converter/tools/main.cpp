@@ -81,8 +81,8 @@ int main(int argc, char** argv) {
         if (pos.size() != 1) { int r = usage(); pause_if_own_console(); return r; }
         const fs::path game = pos[0];
         int rc = 1;
-        if (!fs::exists(game / "PrinceOfPersia_Launcher.exe"))
-            std::fprintf(stderr, "%s has no PrinceOfPersia_Launcher.exe\n", game.string().c_str());
+        if (!pop::install::is_game_folder(game))
+            std::fprintf(stderr, "%s has no Prince of Persia exe\n", game.string().c_str());
         else if (!pop::install::dlc_installed(game))
             std::fprintf(stderr, "the DLC is not installed in %s yet -- run a full conversion first\n", game.string().c_str());
         else if (pop::install::install_dlls(game)) {

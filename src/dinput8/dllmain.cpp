@@ -1,5 +1,5 @@
-// dinput8.dll proxy: ports the Epilogue DLC's runtime to PrinceOfPersia_Launchera.exe (PC retail, no
-// ASLR, base 0x400000). Forwards DirectInput8Create to the system DLL and patches the exe in memory
+// dinput8.dll proxy: ports the Epilogue DLC's runtime to the PC exe (Steam and GOG, see
+// ../common/exe_addr.h; no ASLR, base 0x400000). Forwards DirectInput8Create to the system DLL and patches the exe in memory
 // only; nothing is written to disk.
 //
 // The DLL is a unity build: this file holds the shared includes, globals and DllMain, and the
@@ -23,6 +23,7 @@
 //   +0x30 uint32_t   flags
 //   (+0x60 is written by the registrar)
 #include <windows.h>
+#include "../common/exe_addr.h"        // EXE(): engine addresses for the Steam and GOG exe
 #include "../chargeclash/host_api.h"      // the rebuilt charge/clash mechanic's interface
 #include "../shapeshift/host_api.h"       // the ShapeShift move (X360 move type 32)
 #include "../saveload/host_api.h"         // X360 DLC save/load rules (saveload.dll)
@@ -96,14 +97,14 @@ static float CfgFloat(const char* v, float dflt) {
 // The charge/clash mechanic runs in chargeclash.dll; the charge helpers left here serve its host API.
 static bool g_ccEnabled = false;   // true once chargeclash.dll is actually loaded and initialised
 
-static const uintptr_t ADDR_SUB_50A2B0 = 0x0050A2B0;
-static const uintptr_t ADDR_SUB_50F0B0 = 0x0050F0B0;
-static const uintptr_t ADDR_CALL_SITE  = 0x00855477;   // the `call sub_50F0B0` to redirect
+static const uintptr_t ADDR_SUB_50A2B0 = EXE(0x0050A2B0);
+static const uintptr_t ADDR_SUB_50F0B0 = EXE(0x0050F0B0);
+static const uintptr_t ADDR_CALL_SITE  = EXE(0x00855477);   // the `call sub_50F0B0` to redirect
 // sub_522AC0 is a pool/tag selector, not an allocator (its failure path returns the tag it was
 // given); nothing calls it
-static const uintptr_t ADDR_SUB_522AC0_DO_NOT_CALL = 0x00522AC0;
-static const uintptr_t ADDR_DWORD_F37420 = 0x00F37420; // allocation tag global
-static const uintptr_t ADDR_DWORD_F95598 = 0x00F95598; // Engine/profiler singleton pointer
+static const uintptr_t ADDR_SUB_522AC0_DO_NOT_CALL = EXE(0x00522AC0);
+static const uintptr_t ADDR_DWORD_F37420 = EXE(0x00F37420); // allocation tag global
+static const uintptr_t ADDR_DWORD_F95598 = EXE(0x00F95598); // Engine/profiler singleton pointer
 
 // "kind=1" allocation guard. A string-append path (sub_6DC4B0 -> sub_AEC050) allocates through
 //     P0 = *dword_F95598; Q = *P0; VT = *Q; handler = *(VT+4)     (sub_4EECF0)
@@ -117,7 +118,7 @@ static const uintptr_t ADDR_DWORD_F95598 = 0x00F95598; // Engine/profiler single
 // The static vtable slot is patched with a trampoline that skips the delegation when Q+8 is below
 // 64 KB (never a valid pointer) and otherwise calls the original, falling back to our own
 // allocation only when it returns null.
-static const uintptr_t ADDR_Q_VTABLE_SLOT1 = 0x00D3B104;  // Q's compiled vtable, slot [1]
+static const uintptr_t ADDR_Q_VTABLE_SLOT1 = EXE(0x00D3B104);  // Q's compiled vtable, slot [1]
 static const uintptr_t MIN_PLAUSIBLE_POINTER = 0x10000;   // first 64KB of address space: never valid
 
 // diagnostics only; a concurrent hit can garble a log line, not engine state
@@ -164,6 +165,7 @@ static uint32_t g_lastReason = 0;
 // encrypted while DllMain runs (the .bind wrapper decrypts it afterwards), so this waits for that.
 
 static void InstallPatches() {
+    g_dlcFolderOn = true;
     epm::Init();
     auto disabled = [](const char* v) -> bool { return CfgHas(v); };
     char* cfg = g_cfg;
@@ -448,15 +450,30 @@ static void InstallPatches() {
 // (0xB076BD), whose first call, in __security_init_cookie, goes through the import slot 0xD25274
 // (GetSystemTimeAsFileTime). .rdata is not encrypted, so that slot can be hooked from DllMain; its
 // first call with the code decrypted installs the patches before any game code runs.
-static const uintptr_t ADDR_IAT_GETSYSTEMTIMEASFILETIME = 0x00D25274;
-static const uintptr_t ADDR_CODE_PROBE = 0x00855477;   // `call sub_50F0B0`, E8 once decrypted
+static const uintptr_t ADDR_IAT_GETSYSTEMTIMEASFILETIME = EXE(0x00D25274);
+static const uintptr_t ADDR_CODE_PROBE = EXE(0x00855477);   // `call sub_50F0B0`, E8 once decrypted
 typedef void (WINAPI* GetSystemTimeAsFileTime_t)(LPFILETIME);
 static GetSystemTimeAsFileTime_t g_realGetSystemTimeAsFileTime = nullptr;
 static volatile LONG g_patchesInstalled = 0;
 
-static bool CodeDecrypted() {
-    __try { return *reinterpret_cast<volatile uint8_t*>(ADDR_CODE_PROBE) == 0xE8; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+static bool CodeDecrypted() {   // and it is a build we know: the call goes where it should
+    __try {
+        return *reinterpret_cast<volatile uint8_t*>(ADDR_CODE_PROBE) == 0xE8 &&
+               ADDR_CODE_PROBE + 5 + *reinterpret_cast<volatile int32_t*>(ADDR_CODE_PROBE + 1) == ADDR_SUB_50F0B0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// A wrapped exe starts outside .text. If the code is not ours and nothing is there to decrypt it, this
+// is a build we don't know.
+static bool ExeIsWrapped() {
+    const IMAGE_NT_HEADERS* nt = exe::Headers();
+    if (!nt) return false;
+    const DWORD entry = nt->OptionalHeader.AddressOfEntryPoint;
+    const IMAGE_SECTION_HEADER* s = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+        if (strncmp(reinterpret_cast<const char*>(s[i].Name), ".text", 8) == 0)
+            return entry < s[i].VirtualAddress || entry >= s[i].VirtualAddress + s[i].Misc.VirtualSize;
+    return true;
 }
 
 static void SetImportSlot(void* value) {
@@ -514,7 +531,17 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
                 }
             }
         }
+        if (!CodeDecrypted() && !ExeIsWrapped()) {
+            // Unknown build: every address would be wrong. Forward the input DLL and touch nothing else.
+            g_logEnabled = true;
+            const IMAGE_NT_HEADERS* nt = exe::Headers();
+            Log("[dlc] this game exe is not supported (PE timestamp %08X, entry point %08X): the game runs without the Epilogue",
+                nt ? nt->FileHeader.TimeDateStamp : 0, nt ? nt->OptionalHeader.AddressOfEntryPoint : 0);
+            LoadRealDinput8();
+            return TRUE;
+        }
         HookMainLoop();
+        Log("[dlc] game exe: %s", exe::g_isGog ? "GOG" : "Steam");
         Log("[dlc] DLL attached, module=%p", hModule);
         if (g_cfg[0]) Log("[dlc] dlc_dll.cfg: %s", g_cfg);
         if (!LoadRealDinput8()) {

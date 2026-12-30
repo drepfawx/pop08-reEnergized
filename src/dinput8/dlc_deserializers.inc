@@ -148,7 +148,7 @@ extern "C" void __fastcall WorldMetaDataDeserialize(void* obj, void* /*edx*/, vo
 //     else            slot = 16*(idx & 0x3FFF) + *(mgr[0x70] + 12*(idx >> 14))
 //     if (slot) sub_513680(slot, obj)
 // A NULL page leaves only the in-page offset as the slot.
-static uintptr_t g_resume5137B0 = 0x005137B5;
+static uintptr_t g_resume5137B0 = EXE(0x005137B5);
 
 extern "C" void __cdecl LogSlotResolve(void* mgr, uint32_t uid, void* obj) {
     static int n = 0;
@@ -240,7 +240,7 @@ __declspec(naked) void SlotResolveHook() {
 
 // Diagnostic: sub_5017B0, resource-stream setup. At 0x50180A it reads a u32 length and skips it;
 // record which resource is being set up.
-static uintptr_t g_resume5017B0 = 0x005017B5;
+static uintptr_t g_resume5017B0 = EXE(0x005017B5);
 static volatile uint32_t g_curResUid = 0;
 static volatile int      g_resSeq = 0;
 
@@ -269,7 +269,7 @@ __declspec(naked) void ResSetupHook() {
 //     this+48 block end, this+56 position
 // The read `*(u16*)(*(this+32) + 4*(*(this+40)) + 2)` happens before the bound check. Logs when the
 // index reaches the count.
-static uintptr_t g_resume4F44F0 = 0x004F44F5;
+static uintptr_t g_resume4F44F0 = EXE(0x004F44F5);
 
 extern "C" void __cdecl LogBlockStream(uint8_t* self, uint32_t want) {
     static int nBad = 0, nOk = 0;
@@ -304,7 +304,7 @@ extern "C" void __cdecl LogBlockStream(uint8_t* self, uint32_t want) {
 
 // probe right before the read at 0x4F4523 (the index advances inside the loop). Displaces
 // `mov eax,[esi+28h]` + `mov ebp,[esi+20h]` (6 bytes) and resumes at the read.
-static uintptr_t g_resumeBlockRead = 0x004F4523;
+static uintptr_t g_resumeBlockRead = EXE(0x004F4523);
 
 extern "C" void __cdecl LogBlockRead(uint8_t* self) {
     static int n = 0;
@@ -381,9 +381,9 @@ __declspec(naked) void BlockStreamHook() {
 //     push 5AF7C612h                        ; its typehash
 //     mov ecx, <stream> / call sub_473CA0
 // i.e. sub_473CA0(typehash, fn, dest, typeinfo) with ecx = stream.
-static const uintptr_t ADDR_SUB_473CA0  = 0x00473CA0;   // read an embedded object in place
-static const uintptr_t ADDR_TMI_DESER   = 0x0079D320;   // TutorialMenuInfo::Deserialize
-static const uintptr_t ADDR_TMI_TYPEINFO_CELL = 0x00E7C288;  // holds the field typeinfo pointer
+static const uintptr_t ADDR_SUB_473CA0  = EXE(0x00473CA0);   // read an embedded object in place
+static const uintptr_t ADDR_TMI_DESER   = EXE(0x0079D320);   // TutorialMenuInfo::Deserialize
+static const uintptr_t ADDR_TMI_TYPEINFO_CELL = EXE(0x00E7C288);  // holds the field typeinfo pointer
 typedef void (__thiscall* ReadEmbeddedFn)(void* stream, uint32_t typehash, void* fn,
                                           void* dest, void* typeinfo);
 
@@ -518,7 +518,7 @@ extern "C" void __fastcall DlcLoadOnDemandAddonDeserialize(void* obj, void* /*ed
 // sub_517640 = PS3 sub_13BCE0: 1-byte flag, then 0 -> nested object via sub_515B50, 1/2 -> 4-byte
 // uid through sub_4FFA50, 3 -> null. Its third argument is dereferenced (`*a3 & 0x30000`): pass a
 // pointer to zero.
-static const uintptr_t ADDR_SUB_517640 = 0x00517640;   // read one reference-helper element
+static const uintptr_t ADDR_SUB_517640 = EXE(0x00517640);   // read one reference-helper element
 typedef void (__thiscall* ReadRefHelperFn)(void* stream, void* dest, uint32_t* typeinfo);
 
 static int g_dgraCount = 0;
@@ -629,8 +629,8 @@ extern "C" void __fastcall DlcGraphAddonDeserialize(void* obj, void* /*edx*/, vo
 // empty except one with 12.
 // DArray: data pointer, then `count | capacity << 14` (retail sub_4751A0 reads `*(this+40) & 0x3FFF`
 // with data at this+36).
-static const uintptr_t ADDR_ANIMPAIR_DESER = 0x009D4590;         // AnimPair::Deserialize
-static const uintptr_t ADDR_ANIMPAIR_TYPEINFO_CELL = 0x00ECCC94; // holds AnimPair's FieldDesc
+static const uintptr_t ADDR_ANIMPAIR_DESER = EXE(0x009D4590);         // AnimPair::Deserialize
+static const uintptr_t ADDR_ANIMPAIR_TYPEINFO_CELL = EXE(0x00ECCC94); // holds AnimPair's FieldDesc
 
 // sub_517890(stream@ecx, typehash, dest, typeinfo); typeinfo is dereferenced (`*ti & 0x4000`
 // inline object, `*ti & 0x30000` no allocation), so pass a pointer to zero for the plain-uid path
@@ -977,8 +977,8 @@ extern "C" void __fastcall DlcMissionAddonDeserialize(void* obj, void* /*edx*/, 
 //     0x129..0x135 three scalars         12
 //     0x135..0x1c9 StateMovementRange   148 = 4 + 9 * (8-byte header + 8-byte body)
 //     0x1c9..0x1ce u32 + byte             5
-static const uintptr_t ADDR_GDIFF_DESER = 0x006C2C60;   // GlobalDifficultySettings::Deserialize
-static const uintptr_t ADDR_SMR_DESER   = 0x009D4C20;   // StateMovementRange::Deserialize
+static const uintptr_t ADDR_GDIFF_DESER = EXE(0x006C2C60);   // GlobalDifficultySettings::Deserialize
+static const uintptr_t ADDR_SMR_DESER   = EXE(0x009D4C20);   // StateMovementRange::Deserialize
 static int g_gpsaCount = 0;
 
 extern "C" void __fastcall DlcGameplaySettingsAddonDeserialize(void* obj, void* /*edx*/, void* stream) {
@@ -1068,8 +1068,8 @@ extern "C" void __fastcall DlcGameplaySettingsAddonDeserialize(void* obj, void* 
 //     sub_517790(1357730552, sub_7D1810, *(this+2) + 4*i, off_E853BC)
 // (sub_7D1810 = ExtraOasisInfo::Deserialize). Element slots stay zero: they hold owned pointers,
 // and the allocating reader constructs only into an empty slot.
-static const uintptr_t ADDR_SUB_517790     = 0x00517790;   // allocate nested object, store pointer
-static const uintptr_t ADDR_OASISINFO_DESER = 0x007D1810;  // ExtraOasisInfo::Deserialize
+static const uintptr_t ADDR_SUB_517790     = EXE(0x00517790);   // allocate nested object, store pointer
+static const uintptr_t ADDR_OASISINFO_DESER = EXE(0x007D1810);  // ExtraOasisInfo::Deserialize
 static int g_deoiCount = 0;
 void OasisNoteAddon(void* obj);   // see "DLC EXTRA OASIS INFO" -- records the addon instance
 
@@ -1127,7 +1127,7 @@ static uint32_t g_locMergedCnt = 0;      // and the count we left it at
 // Retail sub_9C3540:
 //     sub_517790(-326733351, sub_99FAA0, *(this+2) + 4*i, off_EBC890)
 // (-326733351 = 0xEC8671D9; sub_99FAA0 = SuppPackagesHandle::Deserialize).
-static const uintptr_t ADDR_SUPPPKG_DESER = 0x0099FAA0;  // SuppPackagesHandle::Deserialize
+static const uintptr_t ADDR_SUPPPKG_DESER = EXE(0x0099FAA0);  // SuppPackagesHandle::Deserialize
 static int g_dlocCount = 0;
 
 extern "C" void __fastcall DlcLocalizationAddonDeserialize(void* obj, void* /*edx*/, void* stream) {
@@ -1238,7 +1238,7 @@ static void ReadEmbeddedInPlace(void* stream, uint32_t typeHash, uintptr_t fn, v
 // only the DuelAction ctor installs (sub_8012A0 sets *obj and obj[3]). PS3's ChargeAction/ShapeShift
 // ctors build their embedded DuelActions; ours are zeroed, so each is constructed in place first.
 // sub_8012A0 is __cdecl(obj, arg1, arg2).
-static const uintptr_t ADDR_DUELACTION_CTOR = 0x008012A0;
+static const uintptr_t ADDR_DUELACTION_CTOR = EXE(0x008012A0);
 typedef void* (__cdecl* DuelActionCtorFn)(void* obj, int a2, int a3);
 
 static void ConstructDuelAction(void* dest) {
@@ -1488,7 +1488,7 @@ static void DeserializeParentPlusScalar(void* obj, void* stream, uintptr_t paren
 // forward declaration (defined with the charge code)
 static bool ChargeReadU32(uint32_t addr, uint32_t* out);
 
-static const uintptr_t ADDR_EGRE_DESER = 0x00869950;   // EnableGraphRuleExecution::Deserialize
+static const uintptr_t ADDR_EGRE_DESER = EXE(0x00869950);   // EnableGraphRuleExecution::Deserialize
 static int g_egr2Count = 0;
 
 // EnableGraphRuleExecution2 slots 13 and 14, ported from X360. The parent-seeded vtable has the base
@@ -1516,8 +1516,8 @@ static int g_egr2Count = 0;
 // (both builds' IGraphRule field tables agree that bit 3 = Enabled, bit 4 = RuntimeEnabled). The DLC
 // authors gated rules as Enabled=1 / RuntimeEnabled=0 (2 of 96 merged rules), so we chain to PC's
 // base and save/restore bit 4.
-static const uintptr_t ADDR_EGRE_EXECUTE  = 0x00846090;   // EnableGraphRuleExecution::Execute
-static const uintptr_t ADDR_SET_RULE_RTEN = 0x009642D0;   // SetRuleRuntimeEnabled(rule, bool)
+static const uintptr_t ADDR_EGRE_EXECUTE  = EXE(0x00846090);   // EnableGraphRuleExecution::Execute
+static const uintptr_t ADDR_SET_RULE_RTEN = EXE(0x009642D0);   // SetRuleRuntimeEnabled(rule, bool)
 static const uint32_t  RULE_RUNTIME_MASK  = 0x10;         // bit 4 at rule + 0x1C
 
 static int g_egr2Fired = 0, g_egr2Exited = 0;
@@ -1681,7 +1681,7 @@ static const RuleCondEntry kRuleConds[] = {
 // PC parent (retail): PlayVocalizationExecution, descriptor 0xEA1480, ctor sub_8C0750
 // (__cdecl(obj,0,0); 0x8C2C70 is only the allocator), vtable 0xD7B0F8, Deserialize = slot 2
 // sub_90AD70.
-static const uintptr_t ADDR_PVX_DESER = 0x0090AD70;   // PlayVocalizationExecution::Deserialize
+static const uintptr_t ADDR_PVX_DESER = EXE(0x0090AD70);   // PlayVocalizationExecution::Deserialize
 static int g_pvx2Count = 0;
 
 extern "C" void __fastcall PlayVocalizationExecution2Deserialize(void* obj, void* /*edx*/, void* stream) {
@@ -1700,7 +1700,7 @@ extern "C" void __fastcall PlayVocalizationExecution2Deserialize(void* obj, void
 // (retail): descriptor 0xE8BF70, 36 bytes, ctor sub_7EE6F0 -> sub_7E5A80 (vtable 0xD6BD30), slot 2 =
 // sub_7D2D20. It sits in FX_DLC_ShapeShifter_Loop's MetaOperator.Operators[]; a zero-byte
 // Deserialize desynced the next element header (crash at 0x515BD3).
-static const uintptr_t ADDR_FXPOPTEO_DESER = 0x007D2D20;   // FXPopTargetEntityOperator::Deserialize
+static const uintptr_t ADDR_FXPOPTEO_DESER = EXE(0x007D2D20);   // FXPopTargetEntityOperator::Deserialize
 static int g_fxPopTeo2Count = 0;
 
 extern "C" void __fastcall FXPopTargetEntityOperator2Deserialize(void* obj, void* /*edx*/, void* stream) {
@@ -1719,8 +1719,8 @@ extern "C" void __fastcall FXPopTargetEntityOperator2Deserialize(void* obj, void
                 typedef uint32_t (__thiscall* DescFn)(void*);
                 void** vt = *reinterpret_cast<void***>(obj);
                 const uint32_t d = reinterpret_cast<DescFn>(vt[5])(obj);
-                const uint32_t base = *reinterpret_cast<uint32_t*>(0x00EB8838);
-                const uint32_t pop = *reinterpret_cast<uint32_t*>(0x00E8660C);
+                const uint32_t base = *reinterpret_cast<uint32_t*>(EXE(0x00EB8838));
+                const uint32_t pop = *reinterpret_cast<uint32_t*>(EXE(0x00E8660C));
                 Log("[fxcmp]   op2 desc=%08x interval [%u,%u] | FXTargetEntityOperator desc=%08x [%u,%u] | "
                     "FXPopTargetEntityOperator desc=%08x [%u,%u]",
                     d, d ? *reinterpret_cast<uint16_t*>(d + 100) : 0, d ? *reinterpret_cast<uint16_t*>(d + 102) : 0,

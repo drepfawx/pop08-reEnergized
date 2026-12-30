@@ -343,7 +343,7 @@ static uint64_t g_movePendingT = 0;
 // (DuelEvent 36) stayed parked -- neither the enemy nor the Prince could move after unpausing.
 static uint64_t SafetyMs() {
     uint32_t lo = 0, hi = 0;
-    RdU32(0x00F33320, &lo); RdU32(0x00F33324, &hi);
+    RdU32(EXE(0x00F33320), &lo); RdU32(EXE(0x00F33324), &hi);
     return ((static_cast<uint64_t>(hi) << 32) | lo) / 30;
 }
 static bool     g_moveRunning  = false;
@@ -374,7 +374,7 @@ static uint32_t RecPack(uint32_t rec) {
 // [D6] X360 sub_826D9728 / sub_826CBE48: IsA DuelPackAddon. PC's DuelPackAddon class is registered by
 // the host, so the test is by name on the object's class descriptor (vt slot 5 -> descriptor, name at
 // +32), with the base-game DuelPack vtable as a fast negative.
-static const uint32_t VT_DUELPACK_BASE = 0x00D6D204;
+static const uint32_t VT_DUELPACK_BASE = EXE(0x00D6D204);
 static uint32_t PackVt(uint32_t pack) { uint32_t vt = 0; if (pack) RdU32(pack, &vt); return vt; }
 static bool IsDuelPackAddon(uint32_t pack) {
     const uint32_t vt = PackVt(pack);
@@ -426,9 +426,9 @@ static void EnsureBlockInBank(uint32_t comp, uint32_t block) {
     const uint32_t cap = (packed >> 14) & 0x3FFF;
     if (!arr || count + 1 > cap) {
         __try {
-            const uint32_t newCap = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(0x00402DD0)(darr);
-            reinterpret_cast<void (__thiscall*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(0x004F85E0)(
-                darr, newCap, 4, *reinterpret_cast<uint32_t*>(0x00F37420), 0);
+            const uint32_t newCap = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(EXE(0x00402DD0))(darr);
+            reinterpret_cast<void (__thiscall*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(EXE(0x004F85E0))(
+                darr, newCap, 4, *reinterpret_cast<uint32_t*>(EXE(0x00F37420)), 0);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             Log("[cc] ActionBank %08x: growing the block array threw -- DLC block %08x not injected", bank, block);
             return;
@@ -577,7 +577,7 @@ static uint32_t CurActionId(uint32_t rec) {
     if (!comp) return 0;
     __try {
         const uint32_t recd =
-            reinterpret_cast<uint32_t (__thiscall*)(uint32_t, int, int)>(0x00A57490)(comp, 0, 0);
+            reinterpret_cast<uint32_t (__thiscall*)(uint32_t, int, int)>(EXE(0x00A57490))(comp, 0, 0);
         if (!recd || IsBadReadPtr(reinterpret_cast<void*>(recd + 8), 4)) return 0;
         return *reinterpret_cast<uint32_t*>(recd + 8);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
@@ -856,7 +856,7 @@ static void StunEnter(uint32_t rec, uint32_t ent) {
 }
 
 // [D10] The complex attack's result enter (PC sub_802C70, X360 sub_82720950) -- console's clash branch.
-static const uintptr_t ADDR_CA_RESULT = 0x00802C70;        // 83 EC 1C 56 8B F1 -> 6 displaced
+static const uintptr_t ADDR_CA_RESULT = EXE(0x00802C70);        // 83 EC 1C 56 8B F1 -> 6 displaced
 static uintptr_t g_caResultResume = ADDR_CA_RESULT + 6;
 struct StunArm { uint32_t duel, rec, ent; uint64_t since; bool armed; };
 static uint32_t g_stunDuel = 0;                             // the duel parked in its result state
@@ -918,7 +918,7 @@ static void InstallCaResultHook() {
 
 // Node 25's event-7 exit (see LEAVING NODE 25): while the stun runs, the result state's event exits
 // are allowed, as sub_826CB640 allows node 25's. sub_7CF7B0 = __thiscall(duel, a2, a3), retn 8.
-static const uintptr_t ADDR_RESULT_GUARD = 0x007CF7B0;
+static const uintptr_t ADDR_RESULT_GUARD = EXE(0x007CF7B0);
 static uint8_t* g_guardTramp = nullptr;                     // 56 8B F1 8B 4E 48 + jmp 0x7CF7B6
 static uint32_t g_stunDuelFwd = 0;                          // mirror of g_stunDuel (declared below)
 static bool     g_stunActiveFwd = false;
@@ -971,7 +971,7 @@ static void InstallResultGuardHook() {
 }
 
 // The transition +0x1B28, taken on the result state's polled exit (see THE POST-CLASH STUN).
-static const uintptr_t ADDR_RESULT_EXIT = 0x007CF840;      // __thiscall(duel) -> bool, retn
+static const uintptr_t ADDR_RESULT_EXIT = EXE(0x007CF840);      // __thiscall(duel) -> bool, retn
 static uint8_t* g_exitTramp = nullptr;                      // 8B 49 48 8B 01 + jmp 0x7CF845
 static bool     g_recoverySeen = false;                     // recovery action seen before its end
 static int      g_exitLastLogged = -1;
@@ -1258,7 +1258,7 @@ static void DumpAttackData(uint32_t obj) {
 //
 // Windowed to the clash so a per-play hook on the hottest function in the animation system costs
 // one compare the rest of the time.
-static const uint32_t ADDR_PLAY_INNER   = 0x00A56790;
+static const uint32_t ADDR_PLAY_INNER   = EXE(0x00A56790);
 static const uint8_t  kPlayInnerHead[6] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C };
 static uint8_t        g_playSaved[6]    = {};
 static bool           g_playHooked      = false;
@@ -1473,7 +1473,7 @@ static void ClashTraceTick() {
 // sub_591590 (__thiscall(ent, const float* pos)) that targets either duellist in the 600 ms after
 // Clash() starts, with the caller and the caller's caller. Runs the original untouched.
 // =============================================================================================
-static const uintptr_t ADDR_SETPOS = 0x00591590;
+static const uintptr_t ADDR_SETPOS = EXE(0x00591590);
 static uintptr_t g_setPosResume = ADDR_SETPOS + 6;
 static uint32_t  g_spAtt = 0, g_spDef = 0;
 static uint64_t  g_spUntil = 0, g_spT0 = 0;
@@ -1491,7 +1491,7 @@ extern "C" void __stdcall SetPosProbe(uint32_t ent, const float* pos, uint32_t r
     if (ebp && !IsBadReadPtr(reinterpret_cast<void*>(ebp + 4), 4)) RdU32(ebp + 4, &ret2);
     const float dx = want[0] - cur[0], dy = want[1] - cur[1], dz = want[2] - cur[2];
     uint64_t clk = 0;
-    __try { clk = *reinterpret_cast<volatile uint64_t*>(0x00F33318); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { clk = *reinterpret_cast<volatile uint64_t*>(EXE(0x00F33318)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     Log("[cc] SETPOS t=+%3llums clk=%llu %s %08x: (%.2f %.2f %.2f) -> (%.2f %.2f %.2f)  moved %.2f  caller=%08x <- %08x",
         now - g_spT0, clk, ent == g_spAtt ? "attacker" : "defender", ent, cur[0], cur[1], cur[2],
         want[0], want[1], want[2], sqrtf(dx * dx + dy * dy + dz * dz), ret, ret2);
@@ -1539,7 +1539,7 @@ static void InstallSetPosProbe() {
 // with the descriptor taken off the DuelAction (this+644) and the reference chosen by its type
 // (1 opponent, 2 fightMgr+64, 3 fightMgr+1280). This logs the descriptor for either duellist in the
 // clash window, and ClashTraceTick dumps the resulting target a frame later.
-static const uintptr_t ADDR_CORR_SETUP = 0x007EA1C0;
+static const uintptr_t ADDR_CORR_SETUP = EXE(0x007EA1C0);
 static uintptr_t g_corrResume = ADDR_CORR_SETUP + 6;
 static uint32_t  g_corrObj[4];
 static int       g_corrN = 0;
@@ -1641,7 +1641,7 @@ static void InstallCorrSetupProbe() {
 // from the first trace sample on, so the pair collides through the whole complex attack. Every layer
 // write goes through sub_844160 (__thiscall(filterWord, layer); X360 sub_82187660); this logs the ones
 // aimed at either duellist's CharacterComponent+116 from the bind until 1.5 s after the clash.
-static const uintptr_t ADDR_SET_LAYER = 0x00844160;       // 8B 54 24 04 57 8B F9 -> 7 displaced
+static const uintptr_t ADDR_SET_LAYER = EXE(0x00844160);       // 8B 54 24 04 57 8B F9 -> 7 displaced
 static uintptr_t g_setLayerResume = ADDR_SET_LAYER + 7;
 static uint32_t  g_lwFilt[2] = {0, 0};
 static uint64_t  g_lwUntil = 0, g_lwT0 = 0;
@@ -1711,7 +1711,7 @@ static void InstallSetLayerProbe() {
 // sub_82719F20 / PC sub_806520 and the event cases of sub_82742D28 / PC sub_8290A0), from ReturnToWait
 // (sub_827EDDB0), and from the mode setter (sub_827071C8 / PC sub_7EA8A0: player duel, mode 1 -> 0,
 // mode 2 -> 1).
-static const uintptr_t ADDR_BROADCAST1 = 0x004F27A0;      // 56 8B 71 04 80 7E 10 00 -> 8 displaced
+static const uintptr_t ADDR_BROADCAST1 = EXE(0x004F27A0);      // 56 8B 71 04 80 7E 10 00 -> 8 displaced
 static uintptr_t g_bcResume = ADDR_BROADCAST1 + 8;         // lands on the jz, flags from the cmp
 
 extern "C" void __stdcall CamBroadcastProbe(uint32_t list, uint32_t value, uint32_t ret) {
@@ -1760,7 +1760,7 @@ static void InstallCamBroadcastProbe() {
 // event handler sub_8290A0 (X360 sub_82742D28): events 0xD/0x10/0x11/0x27/0x1A/0x42/0x41 broadcast 0
 // only when goal+1908 is set, and most of them only while the goal's state (goal+60 -> +8) is 8 or 9.
 // Log every event a goal receives for 15 s after a clash, with those three values.
-static const uintptr_t ADDR_GOAL_EVENT = 0x008290A0;       // 55 8B EC 83 E4 F0 83 EC 44 -> 9 displaced
+static const uintptr_t ADDR_GOAL_EVENT = EXE(0x008290A0);       // 55 8B EC 83 E4 F0 83 EC 44 -> 9 displaced
 static uintptr_t g_goalEvtResume = ADDR_GOAL_EVENT + 9;
 static uint64_t  g_goalEvtUntil  = 0;
 
@@ -1825,17 +1825,17 @@ static void InstallGoalEventProbe() {
 //      Patch A (0x817593, the dist > 8 compare) keeps the line-of-sight result (al, v15); patch B
 //      (0x8175E3, the new-record branch) applies console's gate and, when it says no, goes to
 //      0x817706 with the return value still 1, as console's loc_827330A0 does.
-static const uintptr_t ADDR_JOIN_DIST8   = 0x00817593;   // comiss xmm0,[D31158]; ja 0x8175A4 (9 bytes)
-static const uintptr_t ADDR_JOIN_NEWREC  = 0x008175E3;   // jnz loc_8176B1 (0F 85 C8 00 00 00)
-static uintptr_t g_join81759C = 0x0081759C, g_join8175A4 = 0x008175A4, g_join8175E9 = 0x008175E9;
-static uintptr_t g_join8176B1 = 0x008176B1, g_join817706 = 0x00817706;
+static const uintptr_t ADDR_JOIN_DIST8   = EXE(0x00817593);   // comiss xmm0,[D31158]; ja 0x8175A4 (9 bytes)
+static const uintptr_t ADDR_JOIN_NEWREC  = EXE(0x008175E3);   // jnz loc_8176B1 (0F 85 C8 00 00 00)
+static uintptr_t g_join81759C = EXE(0x0081759C), g_join8175A4 = EXE(0x008175A4), g_join8175E9 = EXE(0x008175E9);
+static uintptr_t g_join8176B1 = EXE(0x008176B1), g_join817706 = EXE(0x00817706);
 static uint8_t   g_joinLos = 0;
 static const float kJoinEight = 8.0f;
 static bool      g_joinGate = true;
 
 static bool IsDlcWorld() {
     __try {
-        uint32_t mgr = *reinterpret_cast<uint32_t*>(0x00F382E8);          // world manager
+        uint32_t mgr = *reinterpret_cast<uint32_t*>(EXE(0x00F382E8));          // world manager
         if (!mgr) return false;
         uint32_t* h = *reinterpret_cast<uint32_t**>(mgr + 64);           // current-world handle
         return h && !IsBadReadPtr(h, 16) && h[3] == 0x60AE0000u;         // DLCWorld
@@ -1889,10 +1889,11 @@ __declspec(naked) static void JoinNewRecStub() {
 
 static void InstallElikaJoinGate() {
     static const uint8_t kA[9] = { 0x0F, 0x2F, 0x05, 0x58, 0x11, 0xD3, 0x00, 0x77, 0x08 };
+    static const uint8_t kAGog[9] = { 0x0F, 0x2F, 0x05, 0x58, 0x12, 0xD3, 0x00, 0x77, 0x08 };
     static const uint8_t kB[6] = { 0x0F, 0x85, 0xC8, 0x00, 0x00, 0x00 };
     uint8_t* a = reinterpret_cast<uint8_t*>(ADDR_JOIN_DIST8);
     uint8_t* b = reinterpret_cast<uint8_t*>(ADDR_JOIN_NEWREC);
-    if (memcmp(a, kA, 9) != 0 || memcmp(b, kB, 6) != 0) {
+    if (memcmp(a, exe::Pick(kA, kAGog), 9) != 0 || memcmp(b, kB, 6) != 0) {
         Log("[elika] [D14] sub_8173A0 bytes not as expected -- join gate not installed");
         return;
     }
@@ -1919,7 +1920,7 @@ static void InstallElikaJoinGate() {
 // sink CameraExecution (vt slot 13, sub_A4E6E0) activates its holder's camera through. Logged for 2 s
 // after each clash with the game clock, which SETPOS also prints: equal clocks = the same frame, so
 // the instant-clash "teleport back" can be placed before, on or after the clash camera's cut.
-static const uintptr_t ADDR_CAM_SWITCH = 0x00A4C970;        // 56 B9 14 55 F4 00 -> 6 displaced
+static const uintptr_t ADDR_CAM_SWITCH = EXE(0x00A4C970);        // 56 B9 14 55 F4 00 -> 6 displaced
 static uintptr_t g_camSwResume = ADDR_CAM_SWITCH + 6;
 static uint64_t  g_camSwUntil = 0;
 static int       g_camSwLogged = 0;
@@ -1931,7 +1932,7 @@ static uint32_t ObjUid(uint32_t obj) {
         uint32_t packed = 0, pages = 0, page = 0, uid = 0;
         if (!obj || !RdU32(obj + 4, &packed)) return 0;
         const uint32_t idx = (packed & 0xE3FFFFFFu) - 1;
-        if (idx == 0xFFFFFFFFu || !RdU32(0x00E483B0 + 112, &pages) || !pages) return 0;
+        if (idx == 0xFFFFFFFFu || !RdU32(EXE(0x00E483B0) + 112, &pages) || !pages) return 0;
         if (!RdU32(pages + 12 * (idx >> 14), &page) || !page) return 0;
         return RdU32(page + 16 * (idx & 0x3FFF) + 12, &uid) ? uid : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
@@ -1959,8 +1960,8 @@ extern "C" void __stdcall CamSwitchProbe(uint32_t cam, uint32_t force, uint32_t 
     uint64_t clk = 0;
     uint32_t mgr = 0, ref = 0, cur = 0, fl = 0;
     __try {
-        clk = *reinterpret_cast<volatile uint64_t*>(0x00F33318);
-        RdU32(0x00F38298, &mgr);
+        clk = *reinterpret_cast<volatile uint64_t*>(EXE(0x00F33318));
+        RdU32(EXE(0x00F38298), &mgr);
         if (mgr && RdU32(mgr + 76, &ref) && ref && RdU32(ref + 8, &fl) && (fl & 0x10000000u)) RdU32(ref, &cur);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     const uint32_t camUid = ObjUid(cam), curUid = ObjUid(cur);
@@ -1991,8 +1992,8 @@ extern "C" void __stdcall CamSwitchProbe(uint32_t cam, uint32_t force, uint32_t 
 //      data's byte +324 were clear; the clash cut's is set, so it waits. When a CameraExecution starts
 //      a transition into one of those four shots, its finish (sub_9CF130) is run there and then, and the
 //      render pose is published again (sub_A5EF70), because the manager publishes before it updates.
-static const uintptr_t ADDR_TRANSITION_FINISH = 0x009CF130; // __thiscall(transition), retn
-static const uintptr_t ADDR_CAM_PUBLISH = 0x00A5EF70;       // cdecl(): current camera pose -> render globals
+static const uintptr_t ADDR_TRANSITION_FINISH = EXE(0x009CF130); // __thiscall(transition), retn
+static const uintptr_t ADDR_CAM_PUBLISH = EXE(0x00A5EF70);       // cdecl(): current camera pose -> render globals
 static bool     g_sameFrameCut = true;
 static uint8_t* g_camSwTramp = nullptr;                     // 56 B9 14 55 F4 00 + jmp 0xA4C976
 
@@ -2001,13 +2002,13 @@ static bool ClashStartShot(uint32_t uid) {
 }
 static uint32_t CurrentCamera() {
     uint32_t mgr = 0, ref = 0, cur = 0, fl = 0;
-    if (RdU32(0x00F38298, &mgr) && mgr && RdU32(mgr + 76, &ref) && ref && RdU32(ref + 8, &fl) && (fl & 0x10000000u))
+    if (RdU32(EXE(0x00F38298), &mgr) && mgr && RdU32(mgr + 76, &ref) && ref && RdU32(ref + 8, &fl) && (fl & 0x10000000u))
         RdU32(ref, &cur);
     return cur;
 }
 
 extern "C" void __stdcall CamSwitchPost(uint32_t cam, uint32_t force, uint32_t ret) {
-    if (!g_sameFrameCut || (force & 0xFF) || ret != 0x00A4E6FAu) return;
+    if (!g_sameFrameCut || (force & 0xFF) || ret != EXE(0x00A4E6FA)) return;
     if (!g_camSwUntil || GetTickCount64() > g_camSwUntil) return;
     const uint32_t uid = ObjUid(cam);
     if (!ClashStartShot(uid)) return;
@@ -2035,7 +2036,7 @@ extern "C" void __stdcall CamSwitchPost(uint32_t cam, uint32_t force, uint32_t r
         __except (EXCEPTION_EXECUTE_HANDLER) { Log("[cc] [D13] re-publish FAULTED"); }
     }
     uint64_t clk = 0;
-    __try { clk = *reinterpret_cast<volatile uint64_t*>(0x00F33318); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { clk = *reinterpret_cast<volatile uint64_t*>(EXE(0x00F33318)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     Log("[cc] [D13] clash shot %08x: transition %08x run in the same frame (clk=%llu) -> current %08x%s",
         uid, tr, clk, ObjUid(now), now == cam ? " (the shot)" : " (transition still running)");
 }
@@ -2100,7 +2101,7 @@ static void InstallCamSwitchProbe() {
 // character graph being in [150, 159, 144/160/161/260/300] (the complex-attack states), so a camera
 // stuck on the clash means a graph that never left one. Log every graph state set on either duellist
 // for 15 s after a clash. sub_6BBF90 = __thiscall(graphMgr, entity+196, a, b, c), retn 10h.
-static const uintptr_t ADDR_SET_GRAPH = 0x006BBF90;        // 83 EC 18 56 57 8B F9 -> 7 displaced
+static const uintptr_t ADDR_SET_GRAPH = EXE(0x006BBF90);        // 83 EC 18 56 57 8B F9 -> 7 displaced
 static uintptr_t g_setGraphResume = ADDR_SET_GRAPH + 7;
 static uint32_t  g_graphEntA = 0, g_graphEntB = 0;
 
@@ -2153,7 +2154,7 @@ static void InstallSetGraphProbe() {
 //     cur = graphMgr->current[ch] (sub_6A2E50), prev = graphMgr->previous[ch] (sub_6A2E70)
 //     return prev.path(node+0x50) ~ from(+0x0C) && cur.path ~ to(+0x24)      (309 = any)
 // Log every evaluation whose "from" names 311/312, with the channel's real prev/cur paths.
-static const uintptr_t ADDR_POPSTATE_EVAL = 0x006D1850;    // 53 56 8B F1 8B 46 08 -> 7 displaced
+static const uintptr_t ADDR_POPSTATE_EVAL = EXE(0x006D1850);    // 53 56 8B F1 8B 46 08 -> 7 displaced
 static uint8_t* g_popStateTramp = nullptr;
 
 static void DescInts(uint32_t desc, int* out) {             // {vt, arr@+4, packed@+8}, up to 3
@@ -2172,7 +2173,7 @@ extern "C" void __stdcall PopStateProbe(uint32_t cond, int result) {
     DescInts(cond + 0x24, to);
     uint32_t ch = 0, mgr = 0, cur = 0, prev = 0;
     RdU32(cond + 8, &ch);
-    RdU32(0x00F37F28, &mgr);
+    RdU32(EXE(0x00F37F28), &mgr);
     int pc[3] = {-2,-2,-2}, pp[3] = {-2,-2,-2};
     if (mgr && ch < 3) {
         uint32_t curArr = 0, prevArr = 0;
@@ -2715,8 +2716,8 @@ static uint64_t g_lastStepClock = ~0ull;
 static bool __fastcall MoveSlot6_Done(uint32_t self, uint32_t) {
     if (g_moveRunning && self == g_moveObj) {
         uint32_t lo = 0, hi = 0;
-        RdU32(0x00F33318, &lo);
-        RdU32(0x00F3331C, &hi);
+        RdU32(EXE(0x00F33318), &lo);
+        RdU32(EXE(0x00F3331C), &hi);
         const uint64_t clock = (static_cast<uint64_t>(hi) << 32) | lo;
         if (clock != g_lastStepClock) {
             g_lastStepClock = clock;
@@ -3031,7 +3032,7 @@ static bool StartChargeMove(uint32_t instigatorEnt) {
 // X360 also clears byte +0x4C1, a DLC-only field PC's duel does not have -- not written.
 // Everything else below is sub_7CEDF0 instruction for instruction.
 // =============================================================================================
-static const uint32_t ADDR_DUEL_RESUME_ENTER = 0x007CEDF0;
+static const uint32_t ADDR_DUEL_RESUME_ENTER = EXE(0x007CEDF0);
 static const uint8_t  kResumeEnterHead[6]    = { 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x74 };
 static uint8_t        g_resumeSaved[5]       = {};
 static bool           g_resumeHooked         = false;
@@ -3110,11 +3111,11 @@ static void RemoveDuelResumeHook() {
 // =============================================================================================
 // [D7] The enemy's charge decision -- X360 sub_82739E20's charge branch, run inside PC sub_81E7C0.
 // =============================================================================================
-static const uintptr_t ADDR_AI_APPROACH_JA  = 0x0081E8B3;   // `ja loc_81EAAE` (0F 87 rel32)
-static const uintptr_t ADDR_AI_APPROACH_RET = 0x0081EAAE;   // sub_81E7C0's `return 0`
-static const uintptr_t ADDR_GOAL_START      = 0x008143E0;   // X360 sub_8272ECF0 (goal start)
-static const uintptr_t ADDR_SHARED_RNG      = 0x00F3336C;   // X360 dword_82E33D70; state at +4
-static const uintptr_t ADDR_GAME_CLOCK      = 0x00F33320;   // qword, 30000/s, stops while paused
+static const uintptr_t ADDR_AI_APPROACH_JA  = EXE(0x0081E8B3);   // `ja loc_81EAAE` (0F 87 rel32)
+static const uintptr_t ADDR_AI_APPROACH_RET = EXE(0x0081EAAE);   // sub_81E7C0's `return 0`
+static const uintptr_t ADDR_GOAL_START      = EXE(0x008143E0);   // X360 sub_8272ECF0 (goal start)
+static const uintptr_t ADDR_SHARED_RNG      = EXE(0x00F3336C);   // X360 dword_82E33D70; state at +4
+static const uintptr_t ADDR_GAME_CLOCK      = EXE(0x00F33320);   // qword, 30000/s, stops while paused
 static const uint32_t  GOAL_ENTITY   = 20;                  // goal+20 (sub_81E7C0 / sub_82739E20)
 static const uint32_t  FM_DIFFICULTY = 0x880;               // the rating, 0..4 (sub_7DBE10 `imul 88h`)
 // GoDuelDataAddon: fixed[5] GoalDifficultySettingsAddon at +4, 52 bytes each (X360 ctor sub_82714250).
@@ -3193,10 +3194,10 @@ static void AiChargeEvent72(uint32_t goal, AiChargeState* st, uint32_t reason) {
 // PC's twin has the same branch without the event: `call sub_7CD3D0; test al,al; jnz 0x7D33C7` at
 // 0x7D343E. The stub makes that call and, on a block with a live entity, rolls the charge with reason
 // 6 (p = row Val8) before returning 1 exactly where PC does.
-static const uintptr_t ADDR_BLOCK_CLOSE   = 0x007D343E;   // call sub_7CD3D0 (9 bytes with test/jnz)
-static const uintptr_t ADDR_SUB_7CD3D0    = 0x007CD3D0;
-static uintptr_t g_blockReturn1 = 0x007D33C7;             // mov al,1; pop esi; retn
-static uintptr_t g_blockNo      = 0x007D3447;             // the original fall-through
+static const uintptr_t ADDR_BLOCK_CLOSE   = EXE(0x007D343E);   // call sub_7CD3D0 (9 bytes with test/jnz)
+static const uintptr_t ADDR_SUB_7CD3D0    = EXE(0x007CD3D0);
+static uintptr_t g_blockReturn1 = EXE(0x007D33C7);             // mov al,1; pop esi; retn
+static uintptr_t g_blockNo      = EXE(0x007D3447);             // the original fall-through
 static uintptr_t g_sub7CD3D0    = ADDR_SUB_7CD3D0;
 
 extern "C" void __stdcall AiBlockReason6(uint32_t goal) {
@@ -3224,8 +3225,9 @@ __declspec(naked) void BlockCloseStub() {
 
 static void InstallBlockReason6() {
     static const uint8_t want[9] = { 0xE8, 0x8D, 0x9F, 0xFF, 0xFF, 0x84, 0xC0, 0x75, 0x80 };
+    static const uint8_t wantGog[9] = { 0xE8, 0x4D, 0xA0, 0xFF, 0xFF, 0x84, 0xC0, 0x75, 0x80 };
     uint8_t* a = reinterpret_cast<uint8_t*>(ADDR_BLOCK_CLOSE);
-    if (memcmp(a, want, 9) != 0) {
+    if (memcmp(a, exe::Pick(want, wantGog), 9) != 0) {
         Log("[cc] [D7] sub_7D33A0 bytes not as expected -- event 72 reason 6 (block) not installed");
         return;
     }
@@ -3241,7 +3243,7 @@ static void InstallBlockReason6() {
 }
 
 // X360 sub_82746980's StartWithClash tail, at the front of its PC twin sub_82CD30 (the join).
-static const uintptr_t ADDR_FM_JOIN = 0x0082CD30;
+static const uintptr_t ADDR_FM_JOIN = EXE(0x0082CD30);
 static uintptr_t g_joinResume = ADDR_FM_JOIN + 10;
 static volatile uint32_t g_swcPendingEnt = 0;               // the enemy that joined with StartWithClash
 static uint64_t g_swcJoinMs = 0;                            // DIAG: when he joined (GetTickCount64)
@@ -3286,10 +3288,10 @@ __declspec(naked) static void AiJoinStub() {
 //     roll p = 1.0 -> armed (+1911), +1912 timer = now .. now + Delay
 // The first was missing at first: PC's join starts the same timer (goal+0x4F0) at 3 s, and the charge
 // branch sits behind it (SWC-PROBE 2026-10-01: branch reached 3000 ms after the join).
-static const uintptr_t ADDR_APPROACH_CALL = 0x008244E2;     // E8 D9 A2 FF FF  call sub_81E7C0
-static uintptr_t g_approachFn = 0x0081E7C0;
+static const uintptr_t ADDR_APPROACH_CALL = EXE(0x008244E2);     // E8 D9 A2 FF FF  call sub_81E7C0
+static uintptr_t g_approachFn = EXE(0x0081E7C0);
 enum : uint32_t { GOAL_APPROACH_TIMER = 0x4F0 };            // X360 +1264: {start, end, pause} qwords
-static const uintptr_t ADDR_TIMER_CLOCK = 0x00F33318;       // the clock sub_402F30 compares with
+static const uintptr_t ADDR_TIMER_CLOCK = EXE(0x00F33318);       // the clock sub_402F30 compares with
 
 extern "C" void __stdcall SwcDeliver(uint32_t goal) {
     const uint32_t pend = g_swcPendingEnt;
@@ -3468,10 +3470,10 @@ extern "C" void __stdcall AiTimerReset(uint32_t goal) {
     st->start = st->deadline = GameClock();
 }
 
-static const uintptr_t ADDR_TIMER_RESET_A = 0x0081EA6C;
-static const uintptr_t ADDR_TIMER_RESET_B = 0x007EFA49;
-static uintptr_t g_timerResumeA = 0x0081EA73;
-static uintptr_t g_timerResumeB = 0x007EFA50;
+static const uintptr_t ADDR_TIMER_RESET_A = EXE(0x0081EA6C);
+static const uintptr_t ADDR_TIMER_RESET_B = EXE(0x007EFA49);
+static uintptr_t g_timerResumeA = EXE(0x0081EA73);
+static uintptr_t g_timerResumeB = EXE(0x007EFA50);
 
 __declspec(naked) static void TimerResetStubA() {
     __asm {
@@ -3551,19 +3553,19 @@ __declspec(naked) static void ApproachTimerHook() {
 static void InstallApproachReset() {
     static const uint8_t head[6] = { 0x8B, 0x81, 0x00, 0x05, 0x00, 0x00 };      // mov eax,[ecx+500h]
     static const uint8_t next    = 0x56;                                         // push esi
-    uint8_t* a = reinterpret_cast<uint8_t*>(0x007CB560);
+    uint8_t* a = reinterpret_cast<uint8_t*>(EXE(0x007CB560));
     if (memcmp(a, head, 6) != 0 || a[6] != next) { Log("[cc] [D16] sub_7CB560 bytes not as expected -- not installed"); return; }
     uint8_t* tr = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (!tr) return;
     memcpy(tr, head, 6);
     tr[6] = 0xE9;
-    *reinterpret_cast<int32_t*>(tr + 7) = static_cast<int32_t>(0x007CB566 - (reinterpret_cast<uintptr_t>(tr) + 11));
+    *reinterpret_cast<int32_t*>(tr + 7) = static_cast<int32_t>(EXE(0x007CB566) - (reinterpret_cast<uintptr_t>(tr) + 11));
     g_approachTrampoline = reinterpret_cast<uintptr_t>(tr);
     DWORD old = 0;
     if (!VirtualProtect(a, 6, PAGE_EXECUTE_READWRITE, &old)) return;
     a[0] = 0xE9;
     *reinterpret_cast<int32_t*>(a + 1) =
-        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ApproachTimerHook) - (0x007CB560 + 5));
+        static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ApproachTimerHook) - (EXE(0x007CB560) + 5));
     a[5] = 0x90;
     VirtualProtect(a, 6, old, &old);
     FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
@@ -3643,14 +3645,14 @@ static void InstallAiChargeHooks() {
 }
 
 // [D8] DuelEvent 59: console's spacing lookup and solver (see the Deviations block).
-static const uintptr_t ADDR_C59_EXTRA_CALL = 0x00733EFF;   // sub_733CF0 case 59: call sub_7DEF80
-static const uintptr_t ADDR_C59_SLOT_LOAD  = 0x00733F10;   // mov edx, [edx+1FCh]  (8B 92 FC 01 00 00)
-static const uintptr_t ADDR_CA_SPACING     = 0x007DEF80;   // __thiscall(fightMgr) -> st0 (X360 sub_826EB7E8)
-static const uintptr_t ADDR_PC_SOLVER      = 0x007E08F0;   // vt[0x1FC], __thiscall(this, out, clr, flag), retn 0Ch
-static const uintptr_t ADDR_SLOT_PROBE     = 0x007D7D00;   // __thiscall(this-104, st, a3, f, idx, range), retn 14h
-static const uintptr_t ADDR_ENT_RADIUS     = 0x007D54D0;   // __thiscall(fightMgr, ent) -> st0 (X360 sub_826DB8D8)
-static const uintptr_t ADDR_ENT_MATRIX     = 0x0097A110;   // __thiscall(ent[+0x50]) -> matrix
-static const uintptr_t ADDR_CA_DESC        = 0x00E8264C;   // -> the ComplexAttack class descriptor
+static const uintptr_t ADDR_C59_EXTRA_CALL = EXE(0x00733EFF);   // sub_733CF0 case 59: call sub_7DEF80
+static const uintptr_t ADDR_C59_SLOT_LOAD  = EXE(0x00733F10);   // mov edx, [edx+1FCh]  (8B 92 FC 01 00 00)
+static const uintptr_t ADDR_CA_SPACING     = EXE(0x007DEF80);   // __thiscall(fightMgr) -> st0 (X360 sub_826EB7E8)
+static const uintptr_t ADDR_PC_SOLVER      = EXE(0x007E08F0);   // vt[0x1FC], __thiscall(this, out, clr, flag), retn 0Ch
+static const uintptr_t ADDR_SLOT_PROBE     = EXE(0x007D7D00);   // __thiscall(this-104, st, a3, f, idx, range), retn 14h
+static const uintptr_t ADDR_ENT_RADIUS     = EXE(0x007D54D0);   // __thiscall(fightMgr, ent) -> st0 (X360 sub_826DB8D8)
+static const uintptr_t ADDR_ENT_MATRIX     = EXE(0x0097A110);   // __thiscall(ent[+0x50]) -> matrix
+static const uintptr_t ADDR_CA_DESC        = EXE(0x00E8264C);   // -> the ComplexAttack class descriptor
 static float g_c59Extra = 0.0f;
 static bool  g_c59Flag  = false;
 static bool  g_noClashRoom = false;   // cfg cc_no_clash_room: clash flag forced clear (A/B test)
@@ -3693,9 +3695,9 @@ static float __fastcall Case59Spacing(uint32_t fm, uint32_t /*edx*/) {
 //      console never does. The two calls to sub_818420 in sub_821D00 now go through a recorder that
 //      remembers {rewritten point -> original point, normal}, and Case59Solve puts the original back
 //      when +52 is set, as console's solver does.
-static const uintptr_t ADDR_EDGE_SCAN = 0x00818420;        // __thiscall(ecx, a1..a8), retn 20h
-static const uintptr_t ADDR_EDGE_SCAN_CALL1 = 0x00821F23;  // sub_821D00, kind-1 branch
-static const uintptr_t ADDR_EDGE_SCAN_CALL2 = 0x00821FD9;  // sub_821D00, kind-2 branch
+static const uintptr_t ADDR_EDGE_SCAN = EXE(0x00818420);        // __thiscall(ecx, a1..a8), retn 20h
+static const uintptr_t ADDR_EDGE_SCAN_CALL1 = EXE(0x00821F23);  // sub_821D00, kind-1 branch
+static const uintptr_t ADDR_EDGE_SCAN_CALL2 = EXE(0x00821FD9);  // sub_821D00, kind-2 branch
 struct EdgeOrig { float now[4], pos[4], nrm[4]; };
 static EdgeOrig g_edgeOrig[128];
 static volatile LONG g_edgeOrigN = 0;
@@ -3774,7 +3776,7 @@ static char __fastcall Case59Solve(uint32_t self, uint32_t /*edx*/, float* out, 
         return reinterpret_cast<char (__thiscall*)(uint32_t, float*, float, int)>(fn)(self, out, a3, 0);
 
     uint32_t ent = 0, fm = 0, hold = 0, slotArg = 0;
-    RdU32(self + 4, &ent); RdU32(0x00F38130, &fm); RdU32(self + 20, &slotArg);
+    RdU32(self + 4, &ent); RdU32(EXE(0x00F38130), &fm); RdU32(self + 20, &slotArg);
     if (!ent || !fm) return 0;
     const float radius = reinterpret_cast<float (__thiscall*)(uint32_t, uint32_t)>(ADDR_ENT_RADIUS)(fm, ent);
     const float clr = a3 < radius ? radius : a3;
@@ -3854,10 +3856,10 @@ static void InstallCase59Clearance() {
 }
 
 // [D9] Complex-attack enter: SetLayerTime(0) between the play and the snap (see the Deviations block).
-static const uintptr_t ADDR_CA_ENTER_PLAY = 0x00802965;    // sub_8028C0: call sub_7FCE90
-static const uintptr_t ADDR_PLAY_ACTION   = 0x007FCE90;    // __thiscall(rec, action, 0, 0), retn 0Ch
-static const uintptr_t ADDR_ACTION_PLAYER = 0x00A11BE0;    // __thiscall(holder) -> player (X360 sub_82261588)
-static const uintptr_t ADDR_SET_LAYER_T   = 0x00A57C40;    // __thiscall(player, float t, layer, a4, a5), retn 10h
+static const uintptr_t ADDR_CA_ENTER_PLAY = EXE(0x00802965);    // sub_8028C0: call sub_7FCE90
+static const uintptr_t ADDR_PLAY_ACTION   = EXE(0x007FCE90);    // __thiscall(rec, action, 0, 0), retn 0Ch
+static const uintptr_t ADDR_ACTION_PLAYER = EXE(0x00A11BE0);    // __thiscall(holder) -> player (X360 sub_82261588)
+static const uintptr_t ADDR_SET_LAYER_T   = EXE(0x00A57C40);    // __thiscall(player, float t, layer, a4, a5), retn 10h
 
 extern "C" void __stdcall CaEnterSetLayerTime(uint32_t rec) {
     __try {
@@ -3904,9 +3906,9 @@ static void InstallCaEnterSetLayerTime() {
 }
 
 // [D12] sub_7EA8A0: console's `|| duel+828 == 0` (see the Deviations block).
-static const uintptr_t ADDR_MODESET_BR   = 0x007EA933;      // 8B C7 83 E8 01  mov eax,edi / sub eax,1
-static const uintptr_t ADDR_MODESET_NP   = 0x007EAA03;      // the non-player branch
-static const uintptr_t ADDR_MODESET_BACK = 0x007EA938;      // jz loc_7EA9DF (flags from the sub)
+static const uintptr_t ADDR_MODESET_BR   = EXE(0x007EA933);      // 8B C7 83 E8 01  mov eax,edi / sub eax,1
+static const uintptr_t ADDR_MODESET_NP   = EXE(0x007EAA03);      // the non-player branch
+static const uintptr_t ADDR_MODESET_BACK = EXE(0x007EA938);      // jz loc_7EA9DF (flags from the sub)
 static uintptr_t g_modeSetNP = ADDR_MODESET_NP, g_modeSetBack = ADDR_MODESET_BACK;
 
 __declspec(naked) static void ModeSetNullStub() {

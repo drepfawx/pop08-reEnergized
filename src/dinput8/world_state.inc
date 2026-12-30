@@ -16,7 +16,7 @@ static void LodDlcQueueTick() {
 // bail is xor eax,eax; ret.
 //
 // Prologue (7 bytes, no relative operands): 51 56 8B F1 8A 46 51.
-static const uintptr_t ADDR_BHV_TICK = 0x0087E920;
+static const uintptr_t ADDR_BHV_TICK = EXE(0x0087E920);
 static uintptr_t g_resumeBhvTick = ADDR_BHV_TICK + 7;
 static uint8_t   g_bhvTargetOk = 1;
 
@@ -62,7 +62,7 @@ extern "C" void __cdecl CheckBhvTarget(uint32_t self) {
                 self, vt, nm, size);
     } else if (!desc) {
         // No descriptor: reject the two vtables known to be the 36-byte list nodes.
-        if (vt == 0x00D767BCu || vt == 0x00D80808u) {
+        if (vt == EXE(0x00D767BC) || vt == EXE(0x00D80808)) {
             g_bhvTargetOk = 0;
             if (n++ < 16)
                 Log("[bhv] sub_87E920 target %08x vt=%08x is a known 36-byte non-clip -- skipped",
@@ -201,7 +201,7 @@ enum : uint32_t {
     LOC_STR_TEXT      = 4,    // LocalizedString: +0 TextID, +4 Text (wchar_t*)
 };
 // Manager holder allocated by sub_892F00; sub_8699D0 puts the LocalizationManager ref slot at +0x3C.
-static const uintptr_t ADDR_MGR_HOLDER  = 0x00F38498;
+static const uintptr_t ADDR_MGR_HOLDER  = EXE(0x00F38498);
 static const uint32_t  LOC_HOLDER_SLOT  = 0x3C;
 
 static uint8_t* g_locAddons[4] = {0};
@@ -217,8 +217,8 @@ static DWORD    g_locNextTry   = 0;
 // the DLC credits never showed. The addon's list has the same layout at the same offset, so the
 // load at 0x6E6657 (`mov ebp, [F381E4]`) is redirected to return the addon while the DLC world is
 // current, with every entry resolved (the feeder dereferences each Credit without checks).
-static const uintptr_t ADDR_CREDITS_LIST_LOAD = 0x006E6657;
-static const uintptr_t ADDR_CREDIT_MANAGER    = 0x00F381E4;
+static const uintptr_t ADDR_CREDITS_LIST_LOAD = EXE(0x006E6657);
+static const uintptr_t ADDR_CREDIT_MANAGER    = EXE(0x00F381E4);
 static uint8_t* g_creditsAddon   = nullptr;
 static void*    g_creditsAddonVt = nullptr;
 

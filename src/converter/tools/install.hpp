@@ -25,6 +25,8 @@ bool dlls_embedded();
 std::vector<std::string> dll_names();
 
 // True when the converted DLC is in the game folder.
+// <game> holds a game exe: PrinceOfPersia_Launcher.exe (Steam) or Prince of Persia.exe (GOG)
+bool is_game_folder(const std::filesystem::path& game);
 bool dlc_installed(const std::filesystem::path& game);
 
 // Installs the packed DLLs; afterFile runs after each one.

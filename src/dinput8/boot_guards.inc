@@ -90,7 +90,7 @@ __declspec(naked) void Kind1VtableSlot1Trampoline() {
 
 // The same handler is also slot 1 of the base vtable (0xD3A6B8), which the destructor sub_4FA260
 // installs during teardown. Both vtables are patched.
-static const uintptr_t ADDR_Q_BASE_VTABLE_SLOT1 = 0x00D3A6BC;
+static const uintptr_t ADDR_Q_BASE_VTABLE_SLOT1 = EXE(0x00D3A6BC);
 
 static bool PatchOneKind1Slot(uintptr_t addr) {
     DWORD oldProtect;
@@ -118,7 +118,7 @@ static bool PatchKind1Fallback() {
 // sub_AE8C30 is also queued as an OS callback (reached from KERNEL32 after `call esi`), so the
 // vtable patches don't cover every call. Its entry is patched to validate `this` before running
 // the original body.
-static const uintptr_t ADDR_SUB_AE8C30 = 0x00AE8C30;
+static const uintptr_t ADDR_SUB_AE8C30 = EXE(0x00AE8C30);
 static uint8_t g_origSubAE8C30Bytes[5];
 
 // Counters for the log; no calls, safe in this path.

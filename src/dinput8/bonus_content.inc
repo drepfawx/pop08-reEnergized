@@ -51,8 +51,8 @@ static void LogWorldOptions(const char* when);
 // local signatures; the file-scope typedefs come later
 typedef void* (__cdecl*    DumpGetChildFn)(void* container, int n);
 typedef void* (__thiscall* DumpCastToFn)(void* obj, const void* typeToken);
-static const uintptr_t DUMP_SUB_ABF2A0   = 0x00ABF2A0;  // GetChildElement(container, n)
-static const uintptr_t DUMP_DWORD_FA08A4 = 0x00FA08A4;  // list widget runtime type token
+static const uintptr_t DUMP_SUB_ABF2A0   = EXE(0x00ABF2A0);  // GetChildElement(container, n)
+static const uintptr_t DUMP_DWORD_FA08A4 = EXE(0x00FA08A4);  // list widget runtime type token
 
 static int g_dumpCount = 0;
 
@@ -125,8 +125,8 @@ static void DumpCurrentMenuList(uint8_t* mgr) {
 // Diagnostic: trace pregame state transitions. Calling sub_93D790 with the key that is already
 // current makes the state exit and re-enter. sub_93D790 is __thiscall(sm, key); its first 6
 // bytes `sub esp,7Ch / push esi / mov esi,ecx` are relocatable, resume at +6.
-static const uintptr_t ADDR_SUB_93D790_HOOK   = 0x0093D790;
-static const uintptr_t ADDR_SUB_93D790_RESUME = 0x0093D796;
+static const uintptr_t ADDR_SUB_93D790_HOOK   = EXE(0x0093D790);
+static const uintptr_t ADDR_SUB_93D790_RESUME = EXE(0x0093D796);
 static uintptr_t g_resume93D790 = ADDR_SUB_93D790_RESUME;
 
 extern "C" void __cdecl LogTransition(void* sm, uint32_t key, uintptr_t ret) {
@@ -257,7 +257,7 @@ extern "C" void __cdecl OpenDlcMenu(void* stateObj) {
         if (!s_eventsBuilt) {
             memset(s_eventObjs, 0, sizeof(s_eventObjs));
             for (int i = 0; i < 4; ++i) {
-                *reinterpret_cast<uint32_t*>(s_eventObjs[i]) = 0x00D9B870;   // the listener vtable
+                *reinterpret_cast<uint32_t*>(s_eventObjs[i]) = EXE(0x00D9B870);   // the listener vtable
                 s_eventArrs[i] = reinterpret_cast<uint32_t>(s_eventObjs[i]);
             }
             s_eventsBuilt = true;
@@ -410,7 +410,7 @@ extern "C" void __cdecl OpenDlcMenu(void* stateObj) {
 // pointers, (+20, count +24) and (+76, count +80), entry = {handler, refcount, flags, uid};
 // sub_AB99D0 accepts entries with flag bit 0x10000000. Our entry sits at refcount 0, every working
 // menu at >= 1, so it is bumped.
-static const uintptr_t ADDR_DWORD_F3819C = 0x00F3819C;
+static const uintptr_t ADDR_DWORD_F3819C = EXE(0x00F3819C);
 
 static void InspectMenuRegistry(void* dlcHandler, void* extrasHandler, bool bump) {
     uint8_t* reg = *reinterpret_cast<uint8_t**>(ADDR_DWORD_F3819C);
@@ -473,7 +473,7 @@ extern "C" void __fastcall MyDlcEnter(void* ctx, void*) {
 //
 // Notify = sub_ABC770(handler, &handler[0x50]): calls listener->vtable[9](listener, handler) for
 // each entry of the event DArray, the same call sub_6CC200 makes on handler+0x38.
-static const uintptr_t ADDR_SUB_ABC770 = 0x00ABC770;
+static const uintptr_t ADDR_SUB_ABC770 = EXE(0x00ABC770);
 static const uint32_t  TYPEHASH_LOADGAME = 0xA8963292;
 static const uint32_t  DLC_REFRESH_MS = 60000;
 
@@ -747,7 +747,7 @@ extern "C" void __fastcall MyDlcUpdate(void* ctx, void*) {
             // machine is in state 1 (vtable 0xD30838, update sub_416890 reads flag +0x91).
             static bool s_posted0 = false;
             if (!s_posted0 && cur && !IsBadReadPtr(cur, 4)
-                && *reinterpret_cast<uintptr_t*>(cur) == 0x00D30838) {
+                && *reinterpret_cast<uintptr_t*>(cur) == EXE(0x00D30838)) {
                 s_posted0 = true;
                 __try {
                     reinterpret_cast<PostFn2>(ADDR_SUB_416440_POST0)(g_dlcChannel);
@@ -836,7 +836,7 @@ extern "C" void __fastcall MyDlcExit(void* ctx, void*) {
 // Keys: 7 main menu, 8 Load Game, 10 Extras. 0..19 are taken; 20 (0x14) is free and is PS3's DLC
 // key. PS3's back trans(7) is PC's main menu too. A registered state transitions through
 // sub_93D790, transition animations included.
-static const uintptr_t ADDR_SUB_93D790 = 0x0093D790;   // __thiscall(sm, key) -- transition
+static const uintptr_t ADDR_SUB_93D790 = EXE(0x0093D790);   // __thiscall(sm, key) -- transition
 static const int MAIN_MENU_STATE_KEY = 7;
 
 typedef void (__thiscall* TransitionFn)(void* sm, int key);
@@ -935,7 +935,7 @@ __declspec(naked) void MenuCase5_BonusContent() {
 //     if (mgr[0x222]) { sub_6E94E0(mgr); sub_93D790(sm, 11); }
 //
 // so PC_DLCWorld's WorldContentElement2 is marked and that path runs.
-static const uintptr_t ADDR_SUB_6E94E0 = 0x006E94E0;   // "prepare new game"
+static const uintptr_t ADDR_SUB_6E94E0 = EXE(0x006E94E0);   // "prepare new game"
 static const int NEW_GAME_STATE_KEY = 11;
 
 typedef void (__thiscall* PrepNewGameFn)(void* mgr);

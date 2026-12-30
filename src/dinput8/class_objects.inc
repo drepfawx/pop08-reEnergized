@@ -42,7 +42,7 @@ struct ParentVtableEntry {
 };
 static const ParentVtableEntry g_parentVtables[] = {
     // WorldContentElement2 -> WorldContentElement (0x3A4628D0)
-    { 0x9c3c2af1u, 0x00D82200, 0x009302A0, 0x00F0E864 },
+    { 0x9c3c2af1u, EXE(0x00D82200), EXE(0x009302A0), EXE(0x00F0E864) },
 };
 
 static const ParentVtableEntry* LookupParentVtable(uint32_t ownHash) {
@@ -104,7 +104,7 @@ static const wchar_t* PlausibleWText(const void* v) {
 static const wchar_t* DlcDisplayName() {
     static const wchar_t* cached = nullptr; static int cachedLang = -2, cachedN = -1;
     int lang = -1;
-    __try { lang = reinterpret_cast<int (__cdecl*)()>(0x0051F1F0)(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { lang = reinterpret_cast<int (__cdecl*)()>(EXE(0x0051F1F0))(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     if (cached && lang == cachedLang && g_dlcNameN == cachedN) return cached;
     const wchar_t* pick = nullptr; const wchar_t* eng = nullptr;
     for (int k = 0; k < g_dlcNameN; ++k) {
@@ -153,20 +153,20 @@ static const wchar_t* DlcDisplayName() {
 // Stream order = our FieldDesc order; the two fl=0x80 fields are not serialized.
 // Primitives are __thiscall with ecx = stream (cursor +0x10, end +0x14); their typeInfo / typeHash
 // parameters are unused (sub_40C020 / sub_4464B0), so 0 is passed.
-static const uintptr_t ADDR_SUB_935500 = 0x00935500;   // WorldContentElement::Deserialize (parent)
-static const uintptr_t ADDR_SUB_40C020 = 0x0040C020;   // read N x u32
-static const uintptr_t ADDR_SUB_40C070 = 0x0040C070;   // read N x u32 (count/length)
-static const uintptr_t ADDR_SUB_40CF60 = 0x0040CF60;   // read N x u8
-static const uintptr_t ADDR_SUB_4F9FF0 = 0x004F9FF0;   // read String  (len, then len+1 bytes)
-static const uintptr_t ADDR_SUB_4FA040 = 0x004FA040;   // read WString (len, then len+1 wide)
-static const uintptr_t ADDR_SUB_4464B0 = 0x004464B0;   // read a typed reference (plain)
-static const uintptr_t ADDR_SUB_517890 = 0x00517890;   // read a typed reference AND request it
-static const uintptr_t ADDR_SUB_4E9D70 = 0x004E9D70;   // engine alloc(align, size)
-static const uintptr_t ADDR_SUB_513B60 = 0x00513B60;   // make default ref object (A)
-static const uintptr_t ADDR_SUB_513BC0 = 0x00513BC0;   // make default ref object (B)
-static const uintptr_t ADDR_DWORD_E483B0 = 0x00E483B0; // the ref-object manager singleton
-static const uintptr_t ADDR_SUB_403030 = 0x00403030;   // DArray setup
-static const uintptr_t ADDR_SUB_4F0950 = 0x004F0950;   // read raw block: (buf, itemSize, itemCount, n)
+static const uintptr_t ADDR_SUB_935500 = EXE(0x00935500);   // WorldContentElement::Deserialize (parent)
+static const uintptr_t ADDR_SUB_40C020 = EXE(0x0040C020);   // read N x u32
+static const uintptr_t ADDR_SUB_40C070 = EXE(0x0040C070);   // read N x u32 (count/length)
+static const uintptr_t ADDR_SUB_40CF60 = EXE(0x0040CF60);   // read N x u8
+static const uintptr_t ADDR_SUB_4F9FF0 = EXE(0x004F9FF0);   // read String  (len, then len+1 bytes)
+static const uintptr_t ADDR_SUB_4FA040 = EXE(0x004FA040);   // read WString (len, then len+1 wide)
+static const uintptr_t ADDR_SUB_4464B0 = EXE(0x004464B0);   // read a typed reference (plain)
+static const uintptr_t ADDR_SUB_517890 = EXE(0x00517890);   // read a typed reference AND request it
+static const uintptr_t ADDR_SUB_4E9D70 = EXE(0x004E9D70);   // engine alloc(align, size)
+static const uintptr_t ADDR_SUB_513B60 = EXE(0x00513B60);   // make default ref object (A)
+static const uintptr_t ADDR_SUB_513BC0 = EXE(0x00513BC0);   // make default ref object (B)
+static const uintptr_t ADDR_DWORD_E483B0 = EXE(0x00E483B0); // the ref-object manager singleton
+static const uintptr_t ADDR_SUB_403030 = EXE(0x00403030);   // DArray setup
+static const uintptr_t ADDR_SUB_4F0950 = EXE(0x004F0950);   // read raw block: (buf, itemSize, itemCount, n)
 
 typedef void (__thiscall* ParentDeserFn)(void* obj, void* stream);
 typedef void (__thiscall* ReadNFn)(void* stream, void* dest, void* ti, int count);   // retn 0Ch
@@ -195,9 +195,9 @@ static void SkipWString(void* stream) {
     }
 }
 typedef void (__thiscall* ReadStrFn)(void* stream, void* dest, void* ti);
-static const uintptr_t ADDR_DUELPACK_DESER   = 0x0083B550;  // DuelPack::Deserialize (vtable slot 2)
-static const uintptr_t ADDR_DUELPACK_CTOR    = 0x00810BD0;  // DuelPack ctor, __thiscall(this@ecx)
-static const uintptr_t ADDR_DUELACTION_DESER = 0x0083B3B0;  // DuelAction::Deserialize
+static const uintptr_t ADDR_DUELPACK_DESER   = EXE(0x0083B550);  // DuelPack::Deserialize (vtable slot 2)
+static const uintptr_t ADDR_DUELPACK_CTOR    = EXE(0x00810BD0);  // DuelPack ctor, __thiscall(this@ecx)
+static const uintptr_t ADDR_DUELACTION_DESER = EXE(0x0083B3B0);  // DuelAction::Deserialize
 
 // faulting instruction and address (__except's filter only gets the code)
 static uintptr_t g_faultAt = 0, g_faultAddr = 0, g_faultKind = 0;
@@ -214,13 +214,16 @@ typedef void* (__cdecl* CtorCdeclFn)(void* obj, int a2, int a3);
 
 // retail constructors to run over a DLC subclass's object before deserializing it
 struct DlcParentCtor { uint32_t ownHash; uintptr_t ctor; bool thisCall; };
+static const uintptr_t kExe9A4820 = EXE(0x009A4820);
+static const uintptr_t kExeD6BD30 = EXE(0x00D6BD30);
 static void __declspec(naked) FXPopTargetEntityOperatorCtor() {
     __asm {
         push ecx
-        mov eax, 0x009A4820
+        mov eax, kExe9A4820
         call eax
         pop ecx
-        mov dword ptr [ecx], 0x00D6BD30
+        mov eax, kExeD6BD30
+        mov dword ptr [ecx], eax
         mov dword ptr [ecx + 0x20], 0
         mov eax, ecx
         retn
@@ -241,8 +244,8 @@ static void __declspec(naked) FXPopTargetEntityOperatorCtor() {
 // Gap: the DArrays in the addon region (QuickStepTime@+688, QuickStepTimeWeak@+712, Attacks@+764,
 // the Struggle arrays) are left empty, not deep-copied (a shallow copy would double-free); counts
 // are logged.
-static const uintptr_t ADDR_DUELPACK_CLONE = 0x00811050;   // DuelPack::Clone (vtable slot 4)
-static const uintptr_t ADDR_SUB_522AC0     = 0x00522AC0;   // alloc-tag helper, NOT an allocator
+static const uintptr_t ADDR_DUELPACK_CLONE = EXE(0x00811050);   // DuelPack::Clone (vtable slot 4)
+static const uintptr_t ADDR_SUB_522AC0     = EXE(0x00522AC0);   // alloc-tag helper, NOT an allocator
 static void* g_duelPackAddonVtable = nullptr;              // set when the class registers
 
 typedef void* (__thiscall* DuelPackCloneFn)(void* self, void* dst, int ctx);
@@ -286,8 +289,8 @@ extern "C" void* __fastcall DuelPackAddonClone(void* self, void* /*edx*/, void* 
         // dword_F95598 vtable call.
         __try {
             int tag = reinterpret_cast<AllocTagFn>(ADDR_SUB_522AC0)(
-                          2800, 4, *reinterpret_cast<void**>(0x00F37420));
-            void** mgr = *reinterpret_cast<void***>(0x00F95598);
+                          2800, 4, *reinterpret_cast<void**>(EXE(0x00F37420)));
+            void** mgr = *reinterpret_cast<void***>(EXE(0x00F95598));
             typedef void* (__thiscall* EngAllocFn)(void*, int, int, int, int, int, int, int, int);
             EngAllocFn alloc = reinterpret_cast<EngAllocFn>((*reinterpret_cast<void***>(mgr))[1]);
             void* mem = alloc(mgr, 2, 2800, tag, 0, 0, 0, 0, 0);
@@ -344,17 +347,17 @@ extern "C" void* __fastcall DuelPackAddonClone(void* self, void* /*edx*/, void* 
 }
 
 static const DlcParentCtor kDlcParentCtors[] = {
-    { 0x44E9940Bu, 0x00810BD0, true  },   // DuelPackAddon             -> DuelPack::DuelPack
-    { 0x66EEAEBEu, 0x00864170, false },   // EnableGraphRuleExecution2 -> EnableGraphRuleExecution
-    { 0xB0625D9Au, 0x008C0750, false },   // PlayVocalizationExecution2 -> PlayVocalizationExecution
+    { 0x44E9940Bu, EXE(0x00810BD0), true  },   // DuelPackAddon             -> DuelPack::DuelPack
+    { 0x66EEAEBEu, EXE(0x00864170), false },   // EnableGraphRuleExecution2 -> EnableGraphRuleExecution
+    { 0xB0625D9Au, EXE(0x008C0750), false },   // PlayVocalizationExecution2 -> PlayVocalizationExecution
     { 0xE815C799u, reinterpret_cast<uintptr_t>(&FXPopTargetEntityOperatorCtor), true }, // FXPopTargetEntityOperator2
-    { 0x1C5CBF4Du, 0x0086B530, true  },   // DLCGameStageEvent          -> Event::Event
-    { 0x6EBFA1A5u, 0x0086B530, true  },   // DLCFrescoEvent             -> Event::Event
-    { 0x8FED6C70u, 0x008615B0, true  },   // DLCFrescoEventSeed         -> SenderOverrideBroadcastingEventSeed
-    { 0x41C63BE2u, 0x008615B0, true  },   // DLCGameStageEventSeed      -> SenderOverrideBroadcastingEventSeed
-    { 0xD01A78EFu, 0x0086B940, true  },   // EnemySpawnEvent            -> EntityEvent::EntityEvent
-    { 0x06B50CB1u, 0x008410F0, true  },   // EnemySpawnEventSeed        -> EventSeed::EventSeed
-    { 0xF61CDF0Bu, 0x006B1010, true  },   // MagicPlateEnergizeComponentParams -> MagicPlateReboundComponentParams
+    { 0x1C5CBF4Du, EXE(0x0086B530), true  },   // DLCGameStageEvent          -> Event::Event
+    { 0x6EBFA1A5u, EXE(0x0086B530), true  },   // DLCFrescoEvent             -> Event::Event
+    { 0x8FED6C70u, EXE(0x008615B0), true  },   // DLCFrescoEventSeed         -> SenderOverrideBroadcastingEventSeed
+    { 0x41C63BE2u, EXE(0x008615B0), true  },   // DLCGameStageEventSeed      -> SenderOverrideBroadcastingEventSeed
+    { 0xD01A78EFu, EXE(0x0086B940), true  },   // EnemySpawnEvent            -> EntityEvent::EntityEvent
+    { 0x06B50CB1u, EXE(0x008410F0), true  },   // EnemySpawnEventSeed        -> EventSeed::EventSeed
+    { 0xF61CDF0Bu, EXE(0x006B1010), true  },   // MagicPlateEnergizeComponentParams -> MagicPlateReboundComponentParams
 };
 
 typedef void (__thiscall* ReadRefFn)(void* stream, uint32_t typeHash, void* dest, void* ti);
@@ -578,7 +581,7 @@ static void* LookupClassVtable(uint32_t ownHash);   // defined with the descript
 static bool g_dlcFieldSeed = true;
 static uint32_t* EngineDescForHash(uint32_t hash) {
     // sub_505E10 is __thiscall: `add ecx, 8` -> the class table dword_E48388, so ecx = 0xE48380
-    return reinterpret_cast<uint32_t* (__thiscall*)(uintptr_t, uint32_t)>(0x00505E10)(0x00E48380, hash);
+    return reinterpret_cast<uint32_t* (__thiscall*)(uintptr_t, uint32_t)>(EXE(0x00505E10))(EXE(0x00E48380), hash);
 }
 static bool IsZeroBlock(const uint8_t* p, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) if (p[i]) return false;
@@ -656,7 +659,7 @@ static bool g_dlcUidRegister = true;
 // same way (LoaderBundleDone). DLC_NO_UID_LOCK_GUARD: log only.
 static bool g_uidLockGuardRelease = true;
 static LONG UidLockDepthMine() {
-    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(0x00F3762C);
+    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(EXE(0x00F3762C));
     if (!cs) return 0;
     if (static_cast<DWORD>(reinterpret_cast<uintptr_t>(cs->OwningThread)) != GetCurrentThreadId()) return 0;
     return cs->RecursionCount;
@@ -672,7 +675,7 @@ static void UidLockRestore(LONG want, const char* where, uint32_t tag) {
             g_uidLockGuardRelease ? " -- released back" : " -- NOT released (DLC_NO_UID_LOCK_GUARD)");
     }
     if (!g_uidLockGuardRelease) return;
-    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(0x00F3762C);
+    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(EXE(0x00F3762C));
     for (int guard = 0; guard < 256 && UidLockDepthMine() > want; ++guard) LeaveCriticalSection(cs);
 }
 // sub_53D1B0 holds the uid-map lock (entered via sub_ACDB70, nested twice). After a fault: give
@@ -689,20 +692,20 @@ static int      g_uidSkipN = 0;
 static void DlcRegisterUidInner(void* obj, int uid, uint32_t ownHash) {
     if (!g_dlcUidRegister || !obj || !uid) return;
     for (int i = 0; i < g_uidSkipN; ++i) if (g_uidSkipHash[i] == ownHash) return;
-    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(0x00F3762C);
+    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(EXE(0x00F3762C));
     const DWORD me = GetCurrentThreadId();
     LONG depthBefore = 0;
     if (cs && static_cast<DWORD>(reinterpret_cast<uintptr_t>(cs->OwningThread)) == me)
         depthBefore = cs->RecursionCount;
     // __thiscall: ecx = the uid-map manager, the value of dword_F0E864 (retail create sub_9B35E0:
     // `mov esi, dword_F0E864` -> ctor's 2nd arg -> `mov ecx, [ebp+arg_4]`)
-    const uint32_t mgr = *reinterpret_cast<uint32_t*>(0x00F0E864);
+    const uint32_t mgr = *reinterpret_cast<uint32_t*>(EXE(0x00F0E864));
     if (!mgr) return;
     {
         // Diagnostic: a uid that maps to a different object is a stale registration
         uintptr_t old = 0;
         // __thiscall: sub_534F20 does `mov esi, ecx` and looks the uid up in that map (sub_6EAB00)
-        __try { old = reinterpret_cast<uintptr_t (__thiscall*)(uint32_t, int)>(0x00534F20)(mgr, uid); }
+        __try { old = reinterpret_cast<uintptr_t (__thiscall*)(uint32_t, int)>(EXE(0x00534F20))(mgr, uid); }
         __except (EXCEPTION_EXECUTE_HANDLER) { old = 0; }
         static int staleLogs = 0;
         if (old && old != reinterpret_cast<uintptr_t>(obj) && staleLogs < 32) {
@@ -712,7 +715,7 @@ static void DlcRegisterUidInner(void* obj, int uid, uint32_t ownHash) {
         }
     }
     __try {
-        reinterpret_cast<void (__thiscall*)(uint32_t, void*, int, uint32_t, int)>(0x0053D1B0)(mgr, obj, uid, ownHash, 0);
+        reinterpret_cast<void (__thiscall*)(uint32_t, void*, int, uint32_t, int)>(EXE(0x0053D1B0))(mgr, obj, uid, ownHash, 0);
     } __except (UidFaultFilter(GetExceptionInformation())) {
         int released = 0;
         while (cs && static_cast<DWORD>(reinterpret_cast<uintptr_t>(cs->OwningThread)) == me &&

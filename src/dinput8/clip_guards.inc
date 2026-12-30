@@ -62,7 +62,7 @@ static void PatchSendEventClipGuard() {
 //     51              push ecx
 //     8B 44 24 08     mov  eax,[esp+8]
 //     89 0C 24        mov  [esp],ecx
-static const uintptr_t ADDR_CLIPWALK = 0x008B4C80;
+static const uintptr_t ADDR_CLIPWALK = EXE(0x008B4C80);
 static uintptr_t g_resumeClipWalk = ADDR_CLIPWALK + 8;
 
 extern "C" void __cdecl LogClipWalk(uint32_t self, uint32_t a2) {
@@ -76,7 +76,7 @@ extern "C" void __cdecl LogClipWalk(uint32_t self, uint32_t a2) {
         cnt    = packed & 0x3FFF;
     }
     // a bogus element, a count with no array, or a `this` that is not a SendEventClip
-    bool bad = (cnt && !arr) || cnt > 4096 || vt != 0x00D7D580u;
+    bool bad = (cnt && !arr) || cnt > 4096 || vt != EXE(0x00D7D580);
     uint32_t elems[6] = {0,0,0,0,0,0};
     int shown = 0;
     if (arr && cnt && !IsBadReadPtr(reinterpret_cast<void*>(arr), (cnt > 6 ? 6 : cnt) * 4)) {
@@ -163,8 +163,8 @@ static void PatchClipWalkProbe() {
 //   site 4  0x86B86B  item->vt[21](&ref)
 //   site 5  0x8B4D1D  target->vt[9](a, b, 0)
 // DLC_LEAK_PROBE in the config disables it.
-static uintptr_t g_resumeLeak4 = 0x0086B86D;
-static uintptr_t g_resumeLeak5 = 0x008B4D1F;
+static uintptr_t g_resumeLeak4 = EXE(0x0086B86D);
+static uintptr_t g_resumeLeak5 = EXE(0x008B4D1F);
 
 static bool LeakIsExec(uint32_t a) {
     MEMORY_BASIC_INFORMATION mbi;
@@ -243,13 +243,14 @@ extern "C" void __cdecl LogStackLeak(uint32_t site, int32_t delta, uint32_t a, u
     }
 }
 
+static const uintptr_t kExe86B850 = EXE(0x0086B850);
 __declspec(naked) void Leak1_86B850() {
     __asm {
         push ebp
         mov  ebp, esp                   // [ebp+4] = 0x8B4CDD, [ebp+8] = arg
         push ecx                        // [ebp-4] = item
         push dword ptr [ebp+8]
-        mov  eax, 0x0086B850
+        mov  eax, kExe86B850
         call eax
         lea  edx, [ebp-4]
         sub  edx, esp                   // > 0: callee popped too little
@@ -267,6 +268,7 @@ __declspec(naked) void Leak1_86B850() {
     }
 }
 
+static const uintptr_t kExe5423D0 = EXE(0x005423D0);
 __declspec(naked) void Leak2_5423D0() {
     __asm {
         push ebp
@@ -277,7 +279,7 @@ __declspec(naked) void Leak2_5423D0() {
         push dword ptr [ebp+16]
         push dword ptr [ebp+12]
         push dword ptr [ebp+8]
-        mov  eax, 0x005423D0
+        mov  eax, kExe5423D0
         call eax
         lea  edx, [ebp-4]
         sub  edx, esp
@@ -298,6 +300,7 @@ __declspec(naked) void Leak2_5423D0() {
     }
 }
 
+static const uintptr_t kExe53B920 = EXE(0x0053B920);
 __declspec(naked) void Leak3_53B920() {
     __asm {
         push ebp
@@ -305,7 +308,7 @@ __declspec(naked) void Leak3_53B920() {
         push ecx                        // [ebp-4] = list
         push dword ptr [ebp+12]
         push dword ptr [ebp+8]
-        mov  eax, 0x0053B920
+        mov  eax, kExe53B920
         call eax
         lea  edx, [ebp-4]
         sub  edx, esp
@@ -448,9 +451,9 @@ enum : uint32_t {
     WS_GDSA_WEAK      = 40,    // GoalDifficultySettingsAddon.GoalWeakStates DArray
     WS_DIFFICULTY_OFF = 2176,  // *(*0x00F38130 + 0x880) -- proven in sub_7DBE10's `imul 88h`
 };
-static const uintptr_t ADDR_WEAKSTATE_APPLY  = 0x007F0B90;
-static const uintptr_t ADDR_WEAKSTATE_NOTIFY = 0x007EF330;   // __stdcall(type, duration, flag)
-static const uintptr_t ADDR_GAME_GLOBALS_PTR = 0x00F38130;
+static const uintptr_t ADDR_WEAKSTATE_APPLY  = EXE(0x007F0B90);
+static const uintptr_t ADDR_WEAKSTATE_NOTIFY = EXE(0x007EF330);   // __stdcall(type, duration, flag)
+static const uintptr_t ADDR_GAME_GLOBALS_PTR = EXE(0x00F38130);
 
 // one row per (DLCBehaviorAddon target, its GoDuelDataAddon); `entity` filled lazily when the
 // uid first resolves
