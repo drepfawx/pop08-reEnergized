@@ -148,7 +148,8 @@ Then build with `cmake --workflow --preset dlls-deploy`.
 * **The FFmpeg team**, for the ATRAC3 audio decoder.
 * **Xiph.Org**, for `libogg` and `libvorbis`.
 * **GMP**, for putting up with me for the whole duration of the project and keeping my sanity intact.
-* **Prince of Persia Speedrunning Discord** - being a part of this community has completely changed my life. This genuinely would've never been possible without your support. Thank you guys. 
+* **Prince of Persia Speedrunning Discord** - being a part of this community has completely changed my life. This genuinely would've never been possible without your support. Thank you guys.
+* **Martin Sheyretov** - logo/installer icon work.
 
 ## License & Legal
 
