@@ -219,7 +219,7 @@ static void DuelApplyTick() {
     if (g_noMkDuel || g_bhvAddonN == 0) return;
     if (!DlcWorldIsLive()) return;              // see DlcWorldIsLive: never into a base-game session
     int* miss = g_duelMiss;
-    void* reg = *reinterpret_cast<void**>(0x00F0E864);
+    void* reg = *reinterpret_cast<void**>(EXE(0x00F0E864));
     if (!reg) return;
     typedef void* (__thiscall *FindByUidFn)(void*, uint32_t);
 
@@ -243,7 +243,7 @@ static void DuelApplyTick() {
             // sub_509BD0 at 0x449D39.)
             typedef uint32_t* (__thiscall *HandleByUidFn)(void* refMgr, uint32_t uid, int flag);
             uint32_t* fresh = nullptr;
-            __try { fresh = reinterpret_cast<HandleByUidFn>(0x00513BC0)(
+            __try { fresh = reinterpret_cast<HandleByUidFn>(EXE(0x00513BC0))(
                                 reinterpret_cast<void*>(ADDR_REF_MGR), rf[3], 0); }
             __except (EXCEPTION_EXECUTE_HANDLER) { fresh = nullptr; }
             if (!fresh || IsBadReadPtr(fresh, 16) || !(fresh[2] & 0x10000000u) || !fresh[0]) {
@@ -278,7 +278,7 @@ static void DuelApplyTick() {
             uint32_t uid = tArr[t];
             if (!uid) continue;
             void* ent = nullptr;
-            __try { ent = reinterpret_cast<FindByUidFn>(0x00534F20)(reg, uid); }
+            __try { ent = reinterpret_cast<FindByUidFn>(EXE(0x00534F20))(reg, uid); }
             __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
             if (!ent) continue;                    // not streamed in yet -- retry next tick
             if (DuelIsRetired(uid, reinterpret_cast<uint32_t>(ent))) continue;   // unapplied, dying
@@ -328,7 +328,7 @@ static void DuelApplyTick() {
             if (oldRef == packSlot) continue;               // already holds the DLC pack
             // The slot still holds the engine's null reference (unk_E484D0, uid 0): the actor has not got its
             // own pack yet and the engine would overwrite ours afterwards. Wait for it.
-            if (oldRef == 0x00E484D0u || oldUid == 0) {
+            if (oldRef == EXE(0x00E484D0) || oldUid == 0) {
                 if (miss[a] < 3)
                     Log("[duel] target %08x bhv=%08x slot %08x still holds the null reference -- "
                         "waiting for the actor's own pack before applying", uid, bhv, slot);
@@ -421,6 +421,6 @@ static void DuelApplyTick() {
 //     8B 41 70                mov eax,[ecx+70h]
 //     F7 40 08 00 00 00 10    test dword ptr [eax+8],10000000h
 // The `test` runs last before resuming, because 0x8B4CFA is a `jz` on it.
-static const uintptr_t ADDR_SEC_CHECK   = 0x008B4CF0;
-static uintptr_t g_resumeSecOk   = 0x008B4CFA;   // straight after the displaced pair
-static uintptr_t g_resumeSecSkip = 0x008B4D1F;   // "advance to the next element"
+static const uintptr_t ADDR_SEC_CHECK   = EXE(0x008B4CF0);
+static uintptr_t g_resumeSecOk   = EXE(0x008B4CFA);   // straight after the displaced pair
+static uintptr_t g_resumeSecSkip = EXE(0x008B4D1F);   // "advance to the next element"

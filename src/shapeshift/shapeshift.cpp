@@ -180,35 +180,35 @@ static uint32_t Call2(uint32_t fn, uint32_t self, uint32_t a, uint32_t b) {
     }
 }
 
-enum : uint32_t {
-    PC_ARENA_CURRENT     = 0x007195A0,   // X360 sub_827034E8   arena -> &arena[+60] (current spawner ref)
-    PC_SPAWNER_CAST      = 0x006FDE70,   // X360 sub_821B24D8(obj, sub_825F40C8())
-    PC_SPAWNER_RELEASE   = 0x00940D90,   // X360 sub_824ACA48
-    PC_SPAWNER_SPAWN     = 0x00912060,   // X360 sub_8246A708
-    PC_FM_PARTICIPANTS   = 0x007F4A70,   // X360 sub_827043E8   (fm, arena, fm+672), retn 8
-    PC_FM_RESET          = 0x00816450,   // X360 sub_82730790
-    PC_ENT_HOLDER        = 0x0086A820,   // X360 sub_821C12D8
-    PC_HOLDER_COMP       = 0x008499D0,   // X360 sub_821901D8   (holder, id), retn 4
-    PC_CFG_OF            = 0x005A05C0,   // X360 sub_825338D0   __cdecl
-    PC_KEY_OF            = 0x0053F7C0,   // X360 sub_829DA1E8
-    PC_CAST              = 0x0085F790,   // X360 sub_821B24D8   (obj, typeDesc), retn 4
-    PC_SPAWNER_TYPE      = 0x0068FFF0,   // X360 sub_825F40C8
-    PC_ARENA_TYPE        = 0x006FDCF0,   // X360 off_82D78EEC
-    PC_ARENA_ACTIVE      = 0x008448D0,   // X360 sub_82187B10
-    PC_SUBTYPE_OF        = 0x00C861D0,   // X360 sub_82351A90
-    PC_RECORD_RESET      = 0x007CBE60,   // X360 sub_826CCB38 (full); sub_826CCBB0 = this minus +603..605
-    PC_REF_EMPTY         = 0x00513B60,   // X360 sub_82A0B100   (E483B0, 0, 0), retn 8
-    PC_REF_ASSIGN        = 0x005CE260,   // X360 sub_827F8BD0   (slot, &ref), retn 4
-    PC_REF_RELEASE       = 0x00745430,   // X360 sub_824F4EA0
-    PC_RESOLVE_ACTION    = 0x007DDDC0,   // X360 sub_826E9F60   (field, target), retn 4
-    PC_ELIKA_EXCLUDED    = 0x007CD2C0,   // X360 sub_826CE468   (fm, ent, n), retn 8
-    PC_SET_POS           = 0x00591590,   // X360 sub_8229AEC8   (ent, &v), retn 4
-    PC_SET_BASIS         = 0x00A382F0,   // X360 sub_822954E0   (ent, &axis, &up), retn 8
-    PC_UNLOCKS           = 0x00F3821C,   // dword; X360 dword_82E098B8 via sub_826C7C68
-    PC_REFMGR            = 0x00E483B0,
-    PC_GAME_CLOCK        = 0x00F33318,   // X360 qword_82E33D18, 30000 ticks per second on both; keeps running while paused
-    PC_PAUSABLE_CLOCK    = 0x00F33320,   // the same rate, but stops while the game is paused (console timers freeze on pause)
-};
+
+static const uint32_t PC_ARENA_CURRENT     = EXE(0x007195A0);   // X360 sub_827034E8   arena -> &arena[+60] (current spawner ref)
+static const uint32_t PC_SPAWNER_CAST      = EXE(0x006FDE70);   // X360 sub_821B24D8(obj, sub_825F40C8())
+static const uint32_t PC_SPAWNER_RELEASE   = EXE(0x00940D90);   // X360 sub_824ACA48
+static const uint32_t PC_SPAWNER_SPAWN     = EXE(0x00912060);   // X360 sub_8246A708
+static const uint32_t PC_FM_PARTICIPANTS   = EXE(0x007F4A70);   // X360 sub_827043E8   (fm, arena, fm+672), retn 8
+static const uint32_t PC_FM_RESET          = EXE(0x00816450);   // X360 sub_82730790
+static const uint32_t PC_ENT_HOLDER        = EXE(0x0086A820);   // X360 sub_821C12D8
+static const uint32_t PC_HOLDER_COMP       = EXE(0x008499D0);   // X360 sub_821901D8   (holder, id), retn 4
+static const uint32_t PC_CFG_OF            = EXE(0x005A05C0);   // X360 sub_825338D0   __cdecl
+static const uint32_t PC_KEY_OF            = EXE(0x0053F7C0);   // X360 sub_829DA1E8
+static const uint32_t PC_CAST              = EXE(0x0085F790);   // X360 sub_821B24D8   (obj, typeDesc), retn 4
+static const uint32_t PC_SPAWNER_TYPE      = EXE(0x0068FFF0);   // X360 sub_825F40C8
+static const uint32_t PC_ARENA_TYPE        = EXE(0x006FDCF0);   // X360 off_82D78EEC
+static const uint32_t PC_ARENA_ACTIVE      = EXE(0x008448D0);   // X360 sub_82187B10
+static const uint32_t PC_SUBTYPE_OF        = EXE(0x00C861D0);   // X360 sub_82351A90
+static const uint32_t PC_RECORD_RESET      = EXE(0x007CBE60);   // X360 sub_826CCB38 (full); sub_826CCBB0 = this minus +603..605
+static const uint32_t PC_REF_EMPTY         = EXE(0x00513B60);   // X360 sub_82A0B100   (E483B0, 0, 0), retn 8
+static const uint32_t PC_REF_ASSIGN        = EXE(0x005CE260);   // X360 sub_827F8BD0   (slot, &ref), retn 4
+static const uint32_t PC_REF_RELEASE       = EXE(0x00745430);   // X360 sub_824F4EA0
+static const uint32_t PC_RESOLVE_ACTION    = EXE(0x007DDDC0);   // X360 sub_826E9F60   (field, target), retn 4
+static const uint32_t PC_ELIKA_EXCLUDED    = EXE(0x007CD2C0);   // X360 sub_826CE468   (fm, ent, n), retn 8
+static const uint32_t PC_SET_POS           = EXE(0x00591590);   // X360 sub_8229AEC8   (ent, &v), retn 4
+static const uint32_t PC_SET_BASIS         = EXE(0x00A382F0);   // X360 sub_822954E0   (ent, &axis, &up), retn 8
+static const uint32_t PC_UNLOCKS           = EXE(0x00F3821C);   // dword; X360 dword_82E098B8 via sub_826C7C68
+static const uint32_t PC_REFMGR            = EXE(0x00E483B0);
+static const uint32_t PC_GAME_CLOCK        = EXE(0x00F33318);   // X360 qword_82E33D18, 30000 ticks per second on both; keeps running while paused
+static const uint32_t PC_PAUSABLE_CLOCK    = EXE(0x00F33320);   // the same rate, but stops while the game is paused (console timers freeze on pause)
+
 
 enum : uint32_t {
     FM_STATE         = 52,      // X360 +52
@@ -279,31 +279,44 @@ static uint32_t ResolveAct(uint32_t pack, uint32_t off, uint32_t target) {
 // =============================================================================================
 // [S6] plumbing -- same as chargeclash.
 // =============================================================================================
+// kit+44 is an engine DArray {ptr, packed: count bits 0-13, capacity bits 14-27}; kit+52 is NOT its capacity but
+// a critical section header. Taking it for one wrote the block past the end of an exact-size buffer, and the
+// next owner of that memory left garbage in the list (AV in sub_A22A50). See chargeclash.cpp.
 static void EnsureBlockInBank(uint32_t comp, uint32_t block) {
     if (!comp || !block) return;
     uint32_t bank = 0;
     if (!RdU32(comp + 84, &bank) || !bank) return;
-    uint32_t arr = 0, countPacked = 0, cap = 0;
-    if (!RdU32(bank + 44, &arr) || !RdU32(bank + 48, &countPacked) || !RdU32(bank + 52, &cap)) return;
-    uint32_t count = countPacked & 0x3FFF;
+    const uint32_t darr = bank + 44;
+
+    uint32_t arr = 0, packed = 0;
+    if (!RdU32(darr, &arr) || !RdU32(darr + 4, &packed)) return;
+    const uint32_t count = packed & 0x3FFF;
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t existing = 0;
         if (RdU32(arr + 4 * i, &existing) && existing == block) return;
     }
-    if (count < cap && arr) {
-        WrU32(arr + 4 * count, block);
-        WrU32(bank + 48, (countPacked & ~0x3FFF) | (count + 1));
-    } else {
-        uint32_t newCap = cap ? cap * 2 : 8;
-        uint32_t* newArr = static_cast<uint32_t*>(malloc(newCap * 4));
-        if (!newArr) return;
-        if (arr && count) memcpy(newArr, reinterpret_cast<void*>(arr), count * 4);
-        newArr[count] = block;
-        WrU32(bank + 44, reinterpret_cast<uint32_t>(newArr));
-        WrU32(bank + 48, (countPacked & ~0x3FFF) | (count + 1));
-        WrU32(bank + 52, newCap);
+
+    const uint32_t cap = (packed >> 14) & 0x3FFF;
+    if (!arr || count + 1 > cap) {
+        __try {
+            const uint32_t newCap = reinterpret_cast<uint32_t (__thiscall*)(uint32_t)>(EXE(0x00402DD0))(darr);
+            reinterpret_cast<void (__thiscall*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>(EXE(0x004F85E0))(
+                darr, newCap, 4, *reinterpret_cast<uint32_t*>(EXE(0x00F37420)), 0);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            Log("[ss] ActionBank %08x: growing the block array threw -- DLC block %08x not injected", bank, block);
+            return;
+        }
+        if (!RdU32(darr, &arr) || !RdU32(darr + 4, &packed)) return;
+        if (!arr || count + 1 > ((packed >> 14) & 0x3FFF)) {
+            Log("[ss] ActionBank %08x: block array did not grow (cap %u) -- DLC block %08x not injected",
+                bank, (packed >> 14) & 0x3FFF, block);
+            return;
+        }
     }
-    Log("[ss] DLC action block %08x added to bank %08x", block, bank);
+    WrU32(arr + 4 * count, block);
+    WrU32(darr + 4, (packed & ~0x3FFFu) | (count + 1));
+    Log("[ss] Injected DLC block %08x into ActionBank %08x (count=%u, cap=%u)", block, bank, count + 1,
+        (packed >> 14) & 0x3FFF);
 }
 
 // DIAGNOSTIC (read-only, 2026-09-15): the Hunter's FINISH action e2e55f7f (hu_shapeshift_ledge_to_bd,
@@ -919,10 +932,10 @@ static void Step() {
         // is record +108 & 4 (from entity +104 bit 5 = NPCSpawner::SpawnInvisible). Read-only: never
         // call sub_434A80 here, it allocates a record.
         uint32_t recGen = 0, recIdx = 0, curGen = 0, recFlags = 0xFFFFFFFFu;
-        if (ent && RdU32(ent + 216, &recGen) && RdU32(ent + 220, &recIdx) && RdU32(0x00F2F110, &curGen) &&
+        if (ent && RdU32(ent + 216, &recGen) && RdU32(ent + 220, &recIdx) && RdU32(EXE(0x00F2F110), &curGen) &&
             recGen == curGen) {
             uint32_t base = 0;
-            if (RdU32(0x00F2F154, &base) && base) RdU32(base + 112 * recIdx + 108, &recFlags);
+            if (RdU32(EXE(0x00F2F154), &base) && base) RdU32(base + 112 * recIdx + 108, &recFlags);
         }
         flags = (flags & 0x3F) | ((recFlags == 0xFFFFFFFFu) ? 0x80000000u : ((recFlags & 4) ? 0x40000000u : 0));
         if (g_ssRespawnSp) RdU8(g_ssRespawnSp + SPAWNER_SHIFTER, &sp140);
@@ -1222,8 +1235,8 @@ extern "C" bool __cdecl SsStruggleComplete(uint32_t st) {
     return true;
 }
 
-static uintptr_t g_resume68FBA8 = 0x0068FBA8;
-static uintptr_t g_addr7CC960  = 0x007CC960;
+static uintptr_t g_resume68FBA8 = EXE(0x0068FBA8);
+static uintptr_t g_addr7CC960  = EXE(0x007CC960);
 __declspec(naked) static void Hook68FBA0() {
     __asm {
         push ecx
@@ -1251,7 +1264,7 @@ extern "C" bool __cdecl SsStruggleEndSkip(uint32_t st) {
     return skip;
 }
 
-static uintptr_t g_addr7E8290 = 0x007E8290;
+static uintptr_t g_addr7E8290 = EXE(0x007E8290);
 __declspec(naked) static void HookStruggleEndEvent() {
     __asm {
         pushad
@@ -1297,7 +1310,7 @@ extern "C" void __fastcall SsFmEnemyEvent(uint32_t fm, uint32_t, uint32_t ev) {
 // =============================================================================================
 // Hook 4 -- X360 sub_82730F88's FM[2978] write, around PC sub_816B30 (thiscall(fm, event), retn 4).
 // =============================================================================================
-static uintptr_t g_resume816B39 = 0x00816B39;
+static uintptr_t g_resume816B39 = EXE(0x00816B39);
 __declspec(naked) static void Tramp816B30() {
     __asm {
         push esi                               ; displaced: 56
@@ -1349,7 +1362,7 @@ extern "C" void __fastcall SsTriggerStart(uint32_t fm, uint32_t, uint32_t ev) {
 // PC offsets: +2996 -> +0x87C (qword +0x878), +2752 -> +0x790, +1807 -> +0x4FA (record B +0x25A),
 // +3000 -> +0x880; g = *dword_F37F64 (X360 dword_82E09508), +0x14 / +0x18 on both.
 // =============================================================================================
-static uintptr_t g_resume7CD086 = 0x007CD086;
+static uintptr_t g_resume7CD086 = EXE(0x007CD086);
 __declspec(naked) static void Tramp7CD080() {
     __asm {
         sub  esp, 10h                          ; displaced: 83 EC 10
@@ -1362,7 +1375,7 @@ __declspec(naked) static void Tramp7CD080() {
 extern "C" int __fastcall SsFmRatingUpdate(uint32_t fm, uint32_t) {
     uint32_t lo = 0, hi = 0, g = 0, num = 0, den = 0, ovr = 0;
     RdU32(fm + 0x878, &lo); RdU32(fm + 0x87C, &hi);
-    RdU32(0x00F37F64, &g);
+    RdU32(EXE(0x00F37F64), &g);
     if ((lo | hi) && g && RdU32(g + 0x18, &den) && den) {
         RdU32(g + 0x14, &num);
         int32_t v4 = static_cast<int32_t>((4 * num) / den + 1);
@@ -1393,7 +1406,7 @@ extern "C" int __fastcall SsFmRatingUpdate(uint32_t fm, uint32_t) {
 // (2026-09-13 dump 24500). Only in that exact case this reproduces the function minus the record-B
 // block; every other call runs PC's original untouched.
 // =============================================================================================
-static uintptr_t g_resume7E8315 = 0x007E8315;
+static uintptr_t g_resume7E8315 = EXE(0x007E8315);
 __declspec(naked) static void Tramp7E8310() {
     __asm {
         sub  esp, 1Ch                          ; displaced: 83 EC 1C
@@ -1406,12 +1419,12 @@ __declspec(naked) static void Tramp7E8310() {
 static void SendDuelEvent18(uint32_t ent) {
     if (!ent) return;
     __try {
-        const uint32_t ev = reinterpret_cast<uint32_t (__cdecl*)()>(0x006ACA10)();
+        const uint32_t ev = reinterpret_cast<uint32_t (__cdecl*)()>(EXE(0x006ACA10))();
         if (!ev) return;
         *reinterpret_cast<uint32_t*>(ev + 0x14) = 18;
         *reinterpret_cast<float*>(ev + 0x18) = 0.0f;
         *reinterpret_cast<uint32_t*>(ev + 0x1C) = 0;
-        reinterpret_cast<void (__thiscall*)(uint32_t, uint32_t)>(0x00847690)(ev, ent);
+        reinterpret_cast<void (__thiscall*)(uint32_t, uint32_t)>(EXE(0x00847690))(ev, ent);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[ss] [S10] DuelEvent 18 to %08x FAULTED %08X", ent, GetExceptionCode());
     }
@@ -1420,7 +1433,7 @@ static void SendDuelEvent18(uint32_t ent) {
 static void HelperEvent18(uint32_t fm, uint32_t off) {
     uint32_t p = 0, ref = 0;
     if (!RdU32(fm + off, &p) || !p || !RdU32(p, &ref) || !Resolve(ref)) return;
-    const uint32_t ent = Call0(0x00482DB0, p);
+    const uint32_t ent = Call0(EXE(0x00482DB0), p);
     if (ent) FireDuelEvent(18, ent, 0, 0);
 }
 
@@ -1451,7 +1464,7 @@ extern "C" void __fastcall SsFightOver(uint32_t fm, uint32_t, uint32_t a2) {
 // exits the running-move state and ended ShapeShift in UNLOAD (2026-09-13, "ended in phase 2").
 // The bit-set branch is PC's original.
 // =============================================================================================
-static uintptr_t g_resume7D569A = 0x007D569A;
+static uintptr_t g_resume7D569A = EXE(0x007D569A);
 __declspec(naked) static void Tramp7D5690() {
     __asm {
         sub  esp, 0Ch                          ; displaced: 83 EC 0C
@@ -1512,7 +1525,7 @@ static bool SsFightExitTestImpl(uint32_t fm) {
 // X360 sub_82746980 also sends DuelEvent 72 when StartWithClash (FM+2981) is set and clears it: 72 is
 // console-only ([S4]); the byte is cleared.
 // =============================================================================================
-static uintptr_t g_resume82D16A = 0x0082D16A;
+static uintptr_t g_resume82D16A = EXE(0x0082D16A);
 __declspec(naked) static void Tramp82D160() {
     __asm {
         push esi                               ; displaced: 56
@@ -1530,11 +1543,11 @@ extern "C" void __fastcall SsFightUpdate(uint32_t fm, uint32_t) {
         if (b1273 && !liveB) {
             bool arrived = false;
             __try {
-                arrived = reinterpret_cast<bool (__stdcall*)(uint32_t, int)>(0x007D5550)(fm + FM_PAIR_REC, 0);
+                arrived = reinterpret_cast<bool (__stdcall*)(uint32_t, int)>(EXE(0x007D5550))(fm + FM_PAIR_REC, 0);
             } __except (EXCEPTION_EXECUTE_HANDLER) { arrived = false; }
             if (arrived) {
                 Log("[ss] record B arrival while replacing (X360 sub_82746F08) -> sub_82CD30: the new enemy joins");
-                Call0(0x0082CD30, fm);
+                Call0(EXE(0x0082CD30), fm);
                 if (RefAt(fm + FM_PAIR_REC) && FmByte(FMB_START_WITH_CLASH)) {
                     Log("[ss] [S4] StartWithClash: DuelEvent 72 to the new enemy not sent -- console-only");
                     SetFmByte(FMB_START_WITH_CLASH, 0);
@@ -1557,7 +1570,7 @@ extern "C" void __fastcall SsFightUpdate(uint32_t fm, uint32_t) {
 // from where the struggle left the actors. [S11] the DLC test is made first: the tests before it
 // only read (sub_7CD900 is a lookup), so skipping them changes nothing.
 // =============================================================================================
-static uintptr_t g_resume7E0029 = 0x007E0029;
+static uintptr_t g_resume7E0029 = EXE(0x007E0029);
 __declspec(naked) static void Tramp7E0020() {
     __asm {
         push ebp                               ; displaced: 55
@@ -1596,12 +1609,14 @@ static void*   g_fakeHudHealthVt[6] = { nullptr, nullptr, nullptr, nullptr, null
 static void**  g_fakeHudHealth = g_fakeHudHealthVt;     // object: first dword = vtable
 static uint8_t g_fakeHudRec[0x258] = {};                // +0x254 = &g_fakeHudHealth (InstallHooks)
 
-static uintptr_t g_resume7D1400 = 0x007D1400;
-static uintptr_t g_resume7D1414 = 0x007D1414;
-static uintptr_t g_resume7D1435 = 0x007D1435;
+static uintptr_t g_resume7D1400 = EXE(0x007D1400);
+static uintptr_t g_resume7D1414 = EXE(0x007D1414);
+static uintptr_t g_resume7D1435 = EXE(0x007D1435);
+static const uintptr_t kExeF38130 = EXE(0x00F38130);
 __declspec(naked) static void Hook7D140B() {
     __asm {
-        mov  eax, dword ptr ds:[0F38130h]
+        mov  eax, kExeF38130
+        mov  eax, dword ptr [eax]
         cmp  dword ptr [eax+34h], 0            ; FM state
         jnz  pc_tests
         cmp  byte ptr [g_replacingB], 0        ; X360 FM+1806
@@ -1633,7 +1648,7 @@ __declspec(naked) static void Hook7D140B() {
 // its state-name registration -- the two share no data. The entity is the one PC's body itself
 // resolves: *(holder->vt[100]() + 4) with holder = *(duel+72).
 // =============================================================================================
-static uintptr_t g_resume82D2E7 = 0x0082D2E7;
+static uintptr_t g_resume82D2E7 = EXE(0x0082D2E7);
 __declspec(naked) static void Tramp82D2E0() {
     __asm {
         sub  esp, 8                            ; displaced: 83 EC 08
@@ -1684,8 +1699,8 @@ extern "C" uint32_t __fastcall SsDuelEnter(uint32_t duel, uint32_t) {
 // 0x82D923. The flag is X360's +862 (kept here as g_replacingB for record B): 0 for every other duel,
 // so every other GoDuel enter, the Mourning King fight included, still passes 0 exactly as before.
 // =============================================================================================
-static uintptr_t g_sub7CC970    = 0x007CC970;
-static uintptr_t g_resume82D923 = 0x0082D923;
+static uintptr_t g_sub7CC970    = EXE(0x007CC970);
+static uintptr_t g_resume82D923 = EXE(0x0082D923);
 extern "C" uint32_t __cdecl SsGoDuelFlag(uint32_t ent) {
     const uint32_t fm = FightManager();
     if (!ent || !fm || !g_replacingB) return 0;
@@ -1710,7 +1725,7 @@ extern "C" uint32_t __cdecl SsGoDuelFlag(uint32_t ent) {
 }
 __declspec(naked) static void Hook82D8F6() {
     __asm {
-        push edi                               ; entity (= [esi+14h], already null-checked at 0x82D8F4)
+        push edi                               ; entity (= [esi+14h], already null-checked at EXE(0x82D8F4))
         call SsGoDuelFlag
         add  esp, 4
         push eax                               ; flag  (X360 record +862)
@@ -1832,7 +1847,7 @@ static void __cdecl SsRevertOnEvent27(uint32_t goal) {
 }
 
 // 0x8244A7: `call sub_7D33A0` (ecx = esi = goal) in the decision chain. al = 1 -> caller returns 1.
-static const uint32_t g_sub7D33A0 = 0x007D33A0;
+static const uint32_t g_sub7D33A0 = EXE(0x007D33A0);
 __declspec(naked) void HookRevertChain() {
     __asm {
         push ecx
@@ -1848,7 +1863,7 @@ __declspec(naked) void HookRevertChain() {
 }
 
 // 0x82930E: `mov byte ptr [esi+5B8h], 1` (7 bytes) at the end of sub_8290A0 case 0x1B.
-static const uint32_t g_resume829315 = 0x00829315;
+static const uint32_t g_resume829315 = EXE(0x00829315);
 __declspec(naked) void HookRevertEvent27() {
     __asm {
         mov  byte ptr [esi+5B8h], 1
@@ -1911,8 +1926,8 @@ extern "C" char __fastcall SsCtrlSlot8Probe(uint32_t ctrl, uint32_t) {
     return reinterpret_cast<char (__thiscall*)(uint32_t)>(g_origCtrlSlot8)(ctrl);
 }
 static void InstallCtrlSlot8Probe() {
-    uint32_t* slot = reinterpret_cast<uint32_t*>(0x00D6D258);
-    if (IsBadReadPtr(slot, 4) || *slot != 0x00818840u) {
+    uint32_t* slot = reinterpret_cast<uint32_t*>(EXE(0x00D6D258));
+    if (IsBadReadPtr(slot, 4) || *slot != EXE(0x00818840)) {
         Log("[ss] SLOT8 probe: vtable slot unexpected (%08x) -- not installed", IsBadReadPtr(slot, 4) ? 0 : *slot);
         return;
     }
@@ -1939,8 +1954,8 @@ extern "C" void __cdecl SsHsmTransitionLog(int which, uint32_t root, uint32_t ta
     Log("[ss] HSM-TRANSITION t=%llu %s root=duel+%x target=duel+%x caller=%08x phase=%d",
         GameClock(), which == 0 ? "sub_848600" : "sub_848640", root - duel, target - duel, ret, (int)m.phase);
 }
-static uintptr_t g_resume848606 = 0x00848606;
-static uintptr_t g_resume848646 = 0x00848646;
+static uintptr_t g_resume848606 = EXE(0x00848606);
+static uintptr_t g_resume848646 = EXE(0x00848646);
 __declspec(naked) static void Hook848600() {
     __asm {
         pushad
@@ -1991,7 +2006,7 @@ extern "C" void __cdecl SsHsmEventLog(uint32_t node, uint32_t ev, uint32_t paylo
     Log("[ss] HSM-EVENT t=%llu node=duel+%x event=%u payload=%08x caller=%08x phase=%d",
         GameClock(), node - duel, ev, payload, ret, (int)m.phase);
 }
-static uintptr_t g_resume848565 = 0x00848565;
+static uintptr_t g_resume848565 = EXE(0x00848565);
 __declspec(naked) static void Hook848560() {
     __asm {
         pushad
@@ -2014,66 +2029,70 @@ static void InstallHooks() {
     InstallCtrlSlot8Probe();
     {
         static const uint8_t kEv[] = { 0x53, 0x8B, 0x5C, 0x24, 0x08 };
-        PatchBranch(0xE9, 0x00848560, kEv, sizeof(kEv), reinterpret_cast<void*>(&Hook848560),
+        PatchBranch(0xE9, EXE(0x00848560), kEv, sizeof(kEv), reinterpret_cast<void*>(&Hook848560),
                     "DIAG HSM event log (sub_848560)");
     }
     {
         static const uint8_t kHsm[] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C };
-        PatchBranch(0xE9, 0x00848600, kHsm, sizeof(kHsm), reinterpret_cast<void*>(&Hook848600),
+        PatchBranch(0xE9, EXE(0x00848600), kHsm, sizeof(kHsm), reinterpret_cast<void*>(&Hook848600),
                     "DIAG HSM transition log (sub_848600)");
-        PatchBranch(0xE9, 0x00848640, kHsm, sizeof(kHsm), reinterpret_cast<void*>(&Hook848640),
+        PatchBranch(0xE9, EXE(0x00848640), kHsm, sizeof(kHsm), reinterpret_cast<void*>(&Hook848640),
                     "DIAG HSM transition log (sub_848640)");
     }
     static const uint8_t k68FBA0[] = { 0x56, 0x8B, 0xF1, 0xE8 };
     static const uint8_t kCall7E8290a[] = { 0xE8, 0x92, 0xBA, 0x12, 0x00 };
+    static const uint8_t kCall7E8290aGog[] = { 0xE8, 0xF2, 0xBF, 0x12, 0x00 };
     static const uint8_t kCall7E8290b[] = { 0xE8, 0x3D, 0xBA, 0x12, 0x00 };
+    static const uint8_t kCall7E8290bGog[] = { 0xE8, 0x9D, 0xBF, 0x12, 0x00 };
     static const uint8_t k816A40[] = { 0x53, 0x55, 0x8B, 0xE9, 0x8B, 0x85, 0x64, 0x07, 0x00, 0x00 };
     static const uint8_t k816B30[] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C, 0x8B, 0x47, 0x14 };
-    PatchBranch(0xE9, 0x0068FBA0, k68FBA0, sizeof(k68FBA0), reinterpret_cast<void*>(&Hook68FBA0),
+    PatchBranch(0xE9, EXE(0x0068FBA0), k68FBA0, sizeof(k68FBA0), reinterpret_cast<void*>(&Hook68FBA0),
                 "struggle QTE-complete (sub_68FBA0 <- X360 sub_825F9E40 DLC branch)");
-    PatchBranch(0xE8, 0x006BC7F9, kCall7E8290a, sizeof(kCall7E8290a), reinterpret_cast<void*>(&HookStruggleEndEvent),
+    PatchBranch(0xE8, EXE(0x006BC7F9), exe::Pick(kCall7E8290a, kCall7E8290aGog), sizeof(kCall7E8290a), reinterpret_cast<void*>(&HookStruggleEndEvent),
                 "struggle end event #1 (sub_6BC6D0 <- X360 sub_82635B30)");
-    PatchBranch(0xE8, 0x006BC84E, kCall7E8290b, sizeof(kCall7E8290b), reinterpret_cast<void*>(&HookStruggleEndEvent),
+    PatchBranch(0xE8, EXE(0x006BC84E), exe::Pick(kCall7E8290b, kCall7E8290bGog), sizeof(kCall7E8290b), reinterpret_cast<void*>(&HookStruggleEndEvent),
                 "struggle end event #2 (sub_6BC6D0 <- X360 sub_82635B30)");
-    PatchBranch(0xE9, 0x00816A40, k816A40, sizeof(k816A40), reinterpret_cast<void*>(&SsFmEnemyEvent),
+    PatchBranch(0xE9, EXE(0x00816A40), k816A40, sizeof(k816A40), reinterpret_cast<void*>(&SsFmEnemyEvent),
                 "fight-manager enemy handler (sub_816A40 <- X360 sub_82730DC0)");
-    PatchBranch(0xE9, 0x00816B30, k816B30, sizeof(k816B30), reinterpret_cast<void*>(&SsTriggerStart),
+    PatchBranch(0xE9, EXE(0x00816B30), k816B30, sizeof(k816B30), reinterpret_cast<void*>(&SsTriggerStart),
                 "fight-manager trigger start (sub_816B30 <- X360 sub_82730F88)");
     static const uint8_t k7CD080[] = { 0x83, 0xEC, 0x10, 0x55, 0x8B, 0xE9 };
-    PatchBranch(0xE9, 0x007CD080, k7CD080, sizeof(k7CD080), reinterpret_cast<void*>(&SsFmRatingUpdate),
+    PatchBranch(0xE9, EXE(0x007CD080), k7CD080, sizeof(k7CD080), reinterpret_cast<void*>(&SsFmRatingUpdate),
                 "fight-manager record-B guard (sub_7CD080 <- X360 sub_826CE1B8)");
     static const uint8_t k7E8310[] = { 0x83, 0xEC, 0x1C, 0x53, 0x56, 0x33, 0xDB };
-    PatchBranch(0xE9, 0x007E8310, k7E8310, sizeof(k7E8310), reinterpret_cast<void*>(&SsFightOver),
+    PatchBranch(0xE9, EXE(0x007E8310), k7E8310, sizeof(k7E8310), reinterpret_cast<void*>(&SsFightOver),
                 "fight-over handler, empty record B (sub_7E8310) [S10]");
     static const uint8_t k7D5690[] = { 0x83, 0xEC, 0x0C, 0xF6, 0x81, 0x84, 0x07, 0x00, 0x00, 0x01 };
-    PatchBranch(0xE9, 0x007D5690, k7D5690, sizeof(k7D5690), reinterpret_cast<void*>(&SsFightExitTest),
+    PatchBranch(0xE9, EXE(0x007D5690), k7D5690, sizeof(k7D5690), reinterpret_cast<void*>(&SsFightExitTest),
                 "fight-state exit test (sub_7D5690 <- X360 sub_826DBB98)");
     static const uint8_t k82D160[] = { 0x56, 0x8B, 0xF1, 0x80, 0xBE, 0x99, 0x02, 0x00, 0x00, 0x00 };
-    PatchBranch(0xE9, 0x0082D160, k82D160, sizeof(k82D160), reinterpret_cast<void*>(&SsFightUpdate),
+    PatchBranch(0xE9, EXE(0x0082D160), k82D160, sizeof(k82D160), reinterpret_cast<void*>(&SsFightUpdate),
                 "fight-state update, record-B arrival (sub_82D160 <- X360 sub_82746F08)");
     static const uint8_t k7E0020[] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF0, 0x83, 0xEC, 0x24 };
-    PatchBranch(0xE9, 0x007E0020, k7E0020, sizeof(k7E0020), reinterpret_cast<void*>(&SsDuelFace),
+    PatchBranch(0xE9, EXE(0x007E0020), k7E0020, sizeof(k7E0020), reinterpret_cast<void*>(&SsDuelFace),
                 "duel facing update, off while the shift is pending (sub_7E0020 <- X360 sub_826ED480) [S11]");
     // [S13] duel-enter flag port DISABLED 2026-09-13: it runs on EVERY duel enter (the Mourning King
     // fight included) and did not change the Hunter's accept timing; suspected of breaking the MK fight.
     (void)&SsDuelEnter;
     // [S14] the correct twin: PC sub_82D7C0's tail clear -> sub_7CC970(entity, X360 record +862).
     static const uint8_t k82D8F6[] = { 0x6A, 0x00, 0x8B, 0xCF, 0xE8, 0x71, 0xCF, 0x03, 0x00 };
-    PatchBranch(0xE9, 0x0082D8F6, k82D8F6, sizeof(k82D8F6), reinterpret_cast<void*>(&Hook82D8F6),
+    static const uint8_t k82D8F6Gog[] = { 0x6A, 0x00, 0x8B, 0xCF, 0xE8, 0xF1, 0xD2, 0x03, 0x00 };
+    PatchBranch(0xE9, EXE(0x0082D8F6), exe::Pick(k82D8F6, k82D8F6Gog), sizeof(k82D8F6), reinterpret_cast<void*>(&Hook82D8F6),
                 "GoDuel enter keeps the shapeshifter flag while record B is replaced (sub_82D7C0 <- X360 sub_82747740) [S14]");
     const uintptr_t fakeHealth = reinterpret_cast<uintptr_t>(&g_fakeHudHealth);
     memcpy(g_fakeHudRec + 0x254, &fakeHealth, 4);
     static const uint8_t k7D140B[] = { 0x85, 0xFF, 0x74, 0xF1, 0xA1, 0x30, 0x81, 0xF3, 0x00 };
-    PatchBranch(0xE9, 0x007D140B, k7D140B, sizeof(k7D140B), reinterpret_cast<void*>(&Hook7D140B),
+    PatchBranch(0xE9, EXE(0x007D140B), k7D140B, sizeof(k7D140B), reinterpret_cast<void*>(&Hook7D140B),
                 "enemy health bar kept while record B is replaced (sub_7D1380 <- X360 sub_826D50E0) [S12]");
     g_noRevert = g_host->CfgHas && g_host->CfgHas("DLC_NO_SS_REVERT");
     g_riseAtSpot = !(g_host->CfgHas && g_host->CfgHas("DLC_NO_SS_RISE"));
     if (g_noRevert) Log("[ss] DLC_NO_SS_REVERT set: the Hunter never reverts to the Warrior");
     static const uint8_t k8244A7[] = { 0xE8, 0xF4, 0xEE, 0xFA, 0xFF };
-    PatchBranch(0xE8, 0x008244A7, k8244A7, sizeof(k8244A7), reinterpret_cast<void*>(&HookRevertChain),
+    static const uint8_t k8244A7Gog[] = { 0xE8, 0x94, 0xEA, 0xFA, 0xFF };
+    PatchBranch(0xE8, EXE(0x008244A7), exe::Pick(k8244A7, k8244A7Gog), sizeof(k8244A7), reinterpret_cast<void*>(&HookRevertChain),
                 "shapeshifter revert timer in the NPC decision chain (loc_824440 <- X360 sub_826E5550)");
     static const uint8_t k82930E[] = { 0xC6, 0x86, 0xB8, 0x05, 0x00, 0x00, 0x01 };
-    PatchBranch(0xE9, 0x0082930E, k82930E, sizeof(k82930E), reinterpret_cast<void*>(&HookRevertEvent27),
+    PatchBranch(0xE9, EXE(0x0082930E), k82930E, sizeof(k82930E), reinterpret_cast<void*>(&HookRevertEvent27),
                 "shapeshifter revert on event 27 (sub_8290A0 <- X360 sub_82742D28 case 27)");
 }
 

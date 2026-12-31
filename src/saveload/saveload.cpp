@@ -26,6 +26,7 @@
 #include <cstdarg>
 #include <cstdlib>
 #include "host_api.h"
+#include "../common/exe_addr.h"
 
 static const SaveLoadHost* g_host = nullptr;
 
@@ -45,19 +46,19 @@ static void Log(const char* fmt, ...) {
 }
 
 // ---- engine addresses (PC exe, fixed base) --------------------------------------------------------
-static const uintptr_t PC_STRNCMP          = 0x00B0CE59;   // _strncmp
-static const uintptr_t PC_ASSIGN_STRING    = 0x004048C0;   // __thiscall(char** dst, const char* src)
-static const uintptr_t PC_CURRENT_WORLD    = 0x00910730;   // __cdecl() -> World*
-static const uintptr_t PC_WORLD_FIND_HASH  = 0x0091D790;   // __thiscall(World*, typeHash) -> object
+static const uintptr_t PC_STRNCMP          = EXE(0x00B0CE59);   // _strncmp
+static const uintptr_t PC_ASSIGN_STRING    = EXE(0x004048C0);   // __thiscall(char** dst, const char* src)
+static const uintptr_t PC_CURRENT_WORLD    = EXE(0x00910730);   // __cdecl() -> World*
+static const uintptr_t PC_WORLD_FIND_HASH  = EXE(0x0091D790);   // __thiscall(World*, typeHash) -> object
 static const uint32_t  HASH_DLC_WORLD_COMPONENT = 0xB98B6142u;   // CRC32("DLCWorldComponent")
 
-static const uintptr_t PC_SAVE_CODE        = 0x006D5790;   // __thiscall(mgr, char** out), retn 4
-static const uintptr_t PC_LOAD_LIST        = 0x006ECD80;   // __thiscall(state, enumResult), retn 4
-static const uintptr_t PC_SAVE_LIST        = 0x006EE5D0;   // __thiscall(state, enumResult), retn 4
-static const uintptr_t PC_AUTOSAVE_CLEANUP = 0x008F8BE0;   // __thiscall(mgr, enumResult), retn 4
-static const uintptr_t PC_AUTOSAVE_PUSH    = 0x008F8BC0;   // push offset "AUTOSAV" in sub_8F8AA0
-static const uintptr_t PC_LOADFROMFILE_CALL= 0x006DF654;   // call SaveGameManager::LoadFromFile
-static const uintptr_t PC_LOADFROMFILE     = 0x008F50A0;
+static const uintptr_t PC_SAVE_CODE        = EXE(0x006D5790);   // __thiscall(mgr, char** out), retn 4
+static const uintptr_t PC_LOAD_LIST        = EXE(0x006ECD80);   // __thiscall(state, enumResult), retn 4
+static const uintptr_t PC_SAVE_LIST        = EXE(0x006EE5D0);   // __thiscall(state, enumResult), retn 4
+static const uintptr_t PC_AUTOSAVE_CLEANUP = EXE(0x008F8BE0);   // __thiscall(mgr, enumResult), retn 4
+static const uintptr_t PC_AUTOSAVE_PUSH    = EXE(0x008F8BC0);   // push offset "AUTOSAV" in sub_8F8AA0
+static const uintptr_t PC_LOADFROMFILE_CALL= EXE(0x006DF654);   // call SaveGameManager::LoadFromFile
+static const uintptr_t PC_LOADFROMFILE     = EXE(0x008F50A0);
 
 // ---- patch helpers --------------------------------------------------------------------------------
 static bool Unprotect(uintptr_t at, size_t n, DWORD* old) {
@@ -158,7 +159,7 @@ static bool DlcActiveInWorldNow() {
     void* vt = g_host->DlcWorldComponentVtable ? g_host->DlcWorldComponentVtable() : nullptr;
     __try {
         uint32_t stack = 0, arr = 0, packed = 0, world = 0;
-        if (!ReadU32(0x00F382E8, &stack) || !stack) return false;
+        if (!ReadU32(EXE(0x00F382E8), &stack) || !stack) return false;
         if (!ReadU32(stack + 72, &arr) || !ReadU32(stack + 76, &packed)) return false;
         uint32_t nWorlds = packed & 0x3FFF;
         if (!arr || !nWorlds) return false;
@@ -396,7 +397,7 @@ extern "C" void __cdecl PreLoadFromFile(const char* source) {
 // cached): the enumeration (sub_8EF0A0), naming (sub_8EF270), the free-space check (sub_8A9A50) and
 // the save manager's startup (sub_8FC110). Its nine call sites are retargeted here, so while the
 // Epilogue's package would be mounted every one of them sees <Documents>\Prince of Persia\dlcSave\.
-static const uintptr_t PC_SAVE_DIR = 0x008A3BE0;
+static const uintptr_t PC_SAVE_DIR = EXE(0x008A3BE0);
 static wchar_t     g_dlcSaveDir[MAX_PATH + 16];
 static volatile LONG g_dlcSaveDirReady = 0;
 
@@ -461,8 +462,8 @@ static const wchar_t* const kEpilogueRegionEnglish[11] = {
     L"Entrance", L"Alleyway", L"Water Tank", L"Chimney", L"Hammam", L"Avenue",
     L"Garden", L"Tunnel", L"Tomb", L"Promenade", L"Ballroom",
 };
-static const uintptr_t PC_TITLE_LOOKUP = 0x004E94A0;   // __thiscall(table, uint32 key[2]) -> entry, retn 4
-static const uintptr_t PC_CUR_LANGUAGE = 0x0051F1F0;   // __cdecl() -> language id (X360 sub_829ADAF8)
+static const uintptr_t PC_TITLE_LOOKUP = EXE(0x004E94A0);   // __thiscall(table, uint32 key[2]) -> entry, retn 4
+static const uintptr_t PC_CUR_LANGUAGE = EXE(0x0051F1F0);   // __cdecl() -> language id (X360 sub_829ADAF8)
 static const uint32_t  LOC_TABLE_SAVE_TITLES = 0xBD56F760u;   // pushed as -1118374048 at every title site
 
 // A loc entry as the title sites read it: wide text at +12, inline when the capacity at +32 is < 8,
@@ -560,7 +561,7 @@ extern "C" void* __cdecl EpilogueTitleLookup(const uint32_t* key, uintptr_t ret)
     int i = 0;
     for (; i < 11; ++i) if (key[1] == g_codeCrc[i]) break;
     if (i == 11) return nullptr;
-    const bool list = InRange(ret, 0x006ECD80, 0x006ED5D3) || InRange(ret, 0x006EE5D0, 0x006EED00);
+    const bool list = InRange(ret, EXE(0x006ECD80), EXE(0x006ED5D3)) || InRange(ret, EXE(0x006EE5D0), EXE(0x006EED00));
     TitleSet* t = CurrentTitles();
     if (!t) return nullptr;
     static int n = 0;
@@ -606,11 +607,11 @@ static void InstallTitles() {
 // Each entry carries the full path (sub_8B29D0 stores the path it opened, sub_8B33B0 copies it), so
 // load, overwrite and delete reach the right folder by themselves. So: enumerate Save, then enumerate
 // dlcSave into the same list with the list reset (0x8EF0BE..0x8EF0ED) skipped.
-static const uintptr_t PC_ENUMERATE      = 0x008EF0A0;   // __thiscall(worker)
-static const uintptr_t PC_ENUMERATE_CALL = 0x008F4E8A;   // sub_8F4DC0 case 4
-static const uintptr_t PC_ENUM_CLEAR     = 0x008EF0BE;   // mov eax,[ebx+8] / lea ebp,[ebx+4]
-static uintptr_t g_enumClearResume = 0x008EF0C4;
-static uintptr_t g_enumClearSkip   = 0x008EF0EE;         // after `and dword ptr [ebp+4], 0FFFFC000h`
+static const uintptr_t PC_ENUMERATE      = EXE(0x008EF0A0);   // __thiscall(worker)
+static const uintptr_t PC_ENUMERATE_CALL = EXE(0x008F4E8A);   // sub_8F4DC0 case 4
+static const uintptr_t PC_ENUM_CLEAR     = EXE(0x008EF0BE);   // mov eax,[ebx+8] / lea ebp,[ebx+4]
+static uintptr_t g_enumClearResume = EXE(0x008EF0C4);
+static uintptr_t g_enumClearSkip   = EXE(0x008EF0EE);         // after `and dword ptr [ebp+4], 0FFFFC000h`
 
 extern "C" int __cdecl EnumSkipClear() {
     return (g_enumSkipClear && GetCurrentThreadId() == g_enumThread) ? 1 : 0;
@@ -659,8 +660,8 @@ extern "C" int __fastcall EnumerateBothFolders(void* self, void* /*edx*/) {
 // the hooks are in: listener flag +124 = 1, worker vt[5](0, 0) = request command 4, then pump
 // vt[13](worker, mgr+4) until the completion callback (listener slot 1, sub_8A3F90) clears +124.
 // Game thread (SaveLoadInit runs from dinput8's tick), so the manager's own queue cannot interleave.
-static const uintptr_t PC_SAVE_MANAGER = 0x00F45070;   // dword_F45070 (sub_8FC920 this)
-static const uintptr_t PC_SAVE_WORKER  = 0x00F3C700;   // dword_F3C700 (manager + 8)
+static const uintptr_t PC_SAVE_MANAGER = EXE(0x00F45070);   // dword_F45070 (sub_8FC920 this)
+static const uintptr_t PC_SAVE_WORKER  = EXE(0x00F3C700);   // dword_F3C700 (manager + 8)
 
 static void ReenumerateSaves() {
     typedef int  (__thiscall *RequestFn)(void* worker, int a2, int a3);
@@ -704,11 +705,11 @@ static void InstallBothFolders() {
 //                            (+32 / PC +84) gets the package's display name through sub_8266FDC8 <-> PC
 //                            sub_6B3AF0 instead of the region key (sub_82671FD0 <-> sub_6E7990, vt[156]).
 // "Package mounted" is EffectiveDlc() (section header above); the Epilogue's display name is "Epilogue".
-static const uintptr_t PC_LIST_PREVIEW    = 0x006E6D30;   // __thiscall(this, entry), retn 4
-static const uintptr_t PC_LOADING_PREVIEW = 0x006E80F0;   // __thiscall(this, nameHolder), retn 4
-static const uintptr_t PC_LOADING_SETUP   = 0x006ED7B0;   // __thiscall(this), retn
-static const uintptr_t PC_MAPSPEC_FIND    = 0x00C2D340;   // __cdecl(set, const char* name) <- X360 sub_82A4AFF0
-static const uintptr_t PC_WIDGET_SET_TEXT = 0x006B3AF0;   // __thiscall(widget, const wstring&), retn 4
+static const uintptr_t PC_LIST_PREVIEW    = EXE(0x006E6D30);   // __thiscall(this, entry), retn 4
+static const uintptr_t PC_LOADING_PREVIEW = EXE(0x006E80F0);   // __thiscall(this, nameHolder), retn 4
+static const uintptr_t PC_LOADING_SETUP   = EXE(0x006ED7B0);   // __thiscall(this), retn
+static const uintptr_t PC_MAPSPEC_FIND    = EXE(0x00C2D340);   // __cdecl(set, const char* name) <- X360 sub_82A4AFF0
+static const uintptr_t PC_WIDGET_SET_TEXT = EXE(0x006B3AF0);   // __thiscall(widget, const wstring&), retn 4
 
 static void* g_trampListPreview    = nullptr;
 static void* g_trampLoadingPreview = nullptr;
@@ -863,11 +864,12 @@ extern "C" __declspec(dllexport) bool SaveLoadInit(const SaveLoadHost* host) {
         PatchJmp(PC_SAVE_CODE, proSaveCode, 9, &SaveCodeEntry, "save code (sub_6D5790)");
 
     if (!host->CfgHas("SL_NO_AUTODLC")) {
-        static const uintptr_t sites[] = { 0x006ECE7B, 0x006ECFBD, 0x006ED141, 0x006EE6ED,
-                                           0x008F8C9B, 0x008FC4BB };
+        static const uintptr_t sites[] = { EXE(0x006ECE7B), EXE(0x006ECFBD), EXE(0x006ED141), EXE(0x006EE6ED),
+                                           EXE(0x008F8C9B), EXE(0x008FC4BB) };
         for (uintptr_t s : sites) PatchCall(s, PC_STRNCMP, &AutosaveNameCmp, "autosave test");
         static const uint8_t pushAutosav[5] = { 0x68, 0x6C, 0xBC, 0xD5, 0x00 };
-        PatchJmp(PC_AUTOSAVE_PUSH, pushAutosav, 5, &AutosaveNamePush, "post-load autosave name");
+        static const uint8_t pushAutosavGog[5] = { 0x68, 0x44, 0xBD, 0xD5, 0x00 };
+        PatchJmp(PC_AUTOSAVE_PUSH, exe::Pick(pushAutosav, pushAutosavGog), 5, &AutosaveNamePush, "post-load autosave name");
     }
 
     if (!host->CfgHas("SL_NO_FILTER")) {
@@ -893,8 +895,8 @@ extern "C" __declspec(dllexport) bool SaveLoadInit(const SaveLoadHost* host) {
         PatchCall(PC_LOADFROMFILE_CALL, PC_LOADFROMFILE, &LoadFromFileCall, "load world select");
 
     if (!host->CfgHas("SL_NO_DLCSAVE_DIR")) {
-        static const uintptr_t dirSites[] = { 0x008A9A67, 0x008A9A87, 0x008A9AB5, 0x008EF0B2, 0x008EF0F6,
-                                              0x008EF144, 0x008EF2B5, 0x008EF3A5, 0x008FC174 };
+        static const uintptr_t dirSites[] = { EXE(0x008A9A67), EXE(0x008A9A87), EXE(0x008A9AB5), EXE(0x008EF0B2), EXE(0x008EF0F6),
+                                              EXE(0x008EF144), EXE(0x008EF2B5), EXE(0x008EF3A5), EXE(0x008FC174) };
         for (uintptr_t s : dirSites) PatchCall(s, PC_SAVE_DIR, &SaveDirHook, "save folder");
     }
 

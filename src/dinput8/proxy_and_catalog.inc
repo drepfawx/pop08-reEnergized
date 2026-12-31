@@ -36,7 +36,7 @@ static bool LoadRealDinput8() {
 // The collector sub_9945A0 walks ContentManager+8 (count +0xC & 0x3FFF), keeps entries with flag
 // bit 0x10000000, and sub_9827D0 keeps each package's Elements (+0x18, count +0x1C) whose
 // descriptor range desc+0x64/+0x66 lies inside the current context's.
-static const uintptr_t ADDR_DWORD_F38664 = 0x00F38664;   // ContentManager singleton
+static const uintptr_t ADDR_DWORD_F38664 = EXE(0x00F38664);   // ContentManager singleton
 
 static const char* DescriptorName(uintptr_t desc) {
     if (desc < MIN_PLAUSIBLE_POINTER || IsBadReadPtr(reinterpret_cast<void*>(desc), 0x30)) return nullptr;
@@ -127,8 +127,8 @@ static void DumpContentCatalog(const char* when) {
 // Diagnostic: ContentPackage ctor sub_503D10 (field init only; registration happens in whoever
 // mounts the content source). Logs the call chain per package. The 6-byte prologue
 // `push esi; mov esi,ecx; push edi; xor edi,edi` is relocatable; resume at 0x503D16.
-static const uintptr_t ADDR_SUB_503D10 = 0x00503D10;
-static const uintptr_t ADDR_SUB_503D10_RESUME = 0x00503D16;
+static const uintptr_t ADDR_SUB_503D10 = EXE(0x00503D10);
+static const uintptr_t ADDR_SUB_503D10_RESUME = EXE(0x00503D16);
 static uintptr_t g_cpResume = ADDR_SUB_503D10_RESUME;
 static volatile LONG g_cpHookCount = 0;
 
@@ -199,7 +199,7 @@ static bool PatchContentPackageCtor() {
 //     if (!id) skip the world, else sub_87AEB0(id, 0, 1)
 // sub_96AD80 walks registry+0x1C ({const char* name, u32 id}, count = registry+0x20 low 14 bits)
 // with _strnicmp over strlen(tableName): the table name must be a prefix of the request.
-static const uintptr_t ADDR_DWORD_F0E868 = 0x00F0E868;
+static const uintptr_t ADDR_DWORD_F0E868 = EXE(0x00F0E868);
 static void LogWorldOptions(const char* when);
 
 static void DumpWorldRegistry(const char* when) {
@@ -266,25 +266,25 @@ static DWORD WINAPI CatalogProbeThread(LPVOID) {
 //   1. `cmp eax,4` -> `cmp eax,5` and a 6-entry copy of the table; entry 5 sets action 4 the way
 //      entries 0..3 do (EDI = handler, ESI = this, EBX = 1) and falls into def_6CC27F.
 //   2. sub_6E97D0 is hooked to open the DLC menu on action 4.
-static const uintptr_t ADDR_SUB_6CC200_CMP   = 0x006CC275;   // cmp eax, 4
-static const uintptr_t ADDR_SUB_6CC200_JMP   = 0x006CC27F;   // jmp ds:jpt[eax*4]  (FF 24 85 <disp32>)
-static const uintptr_t ADDR_JPT_6CC27F       = 0x006CC37C;
+static const uintptr_t ADDR_SUB_6CC200_CMP   = EXE(0x006CC275);   // cmp eax, 4
+static const uintptr_t ADDR_SUB_6CC200_JMP   = EXE(0x006CC27F);   // jmp ds:jpt[eax*4]  (FF 24 85 <disp32>)
+static const uintptr_t ADDR_JPT_6CC27F       = EXE(0x006CC37C);
 // not const: the naked stub jumps through this variable's storage
-static uintptr_t g_def6CC27F = 0x006CC2C3;   // shared tail after the switch
+static uintptr_t g_def6CC27F = EXE(0x006CC2C3);   // shared tail after the switch
 
-static const uintptr_t ADDR_SUB_6E97D0       = 0x006E97D0;
-static const uintptr_t ADDR_SUB_6E9882       = 0x006E9882;
-static const uintptr_t ADDR_SUB_6E97D0_RESUME = 0x006E9895;  // default / attract mode check
+static const uintptr_t ADDR_SUB_6E97D0       = EXE(0x006E97D0);
+static const uintptr_t ADDR_SUB_6E9882       = EXE(0x006E9882);
+static const uintptr_t ADDR_SUB_6E97D0_RESUME = EXE(0x006E9895);  // default / attract mode check
 static uintptr_t g_resume6E97D0 = ADDR_SUB_6E97D0_RESUME;
 
 // submenu entry points, as the Extras state's enter (sub_6C6150) uses them
-static const uintptr_t ADDR_SUB_910730 = 0x00910730;   // get pregame subsystem
-static const uintptr_t ADDR_SUB_91D790 = 0x0091D790;   // __thiscall(subsys, hash) -> container
-static const uintptr_t ADDR_SUB_AB99D0 = 0x00AB99D0;   // __thiscall(menuRegistry, typehash) -> handler
-static const uintptr_t ADDR_SUB_416440 = 0x00416440;
-static const uintptr_t ADDR_DWORD_F0E808 = 0x00F0E808; // menu registry singleton
+static const uintptr_t ADDR_SUB_910730 = EXE(0x00910730);   // get pregame subsystem
+static const uintptr_t ADDR_SUB_91D790 = EXE(0x0091D790);   // __thiscall(subsys, hash) -> container
+static const uintptr_t ADDR_SUB_AB99D0 = EXE(0x00AB99D0);   // __thiscall(menuRegistry, typehash) -> handler
+static const uintptr_t ADDR_SUB_416440 = EXE(0x00416440);
+static const uintptr_t ADDR_DWORD_F0E808 = EXE(0x00F0E808); // menu registry singleton
 // pointer; sub_6E8920 and PreGameMenuHandler_m::Init test `[*p + 2] & 2` (video available)
-static const uintptr_t ADDR_DWORD_F0E828_PTR = 0x00F0E828;
+static const uintptr_t ADDR_DWORD_F0E828_PTR = EXE(0x00F0E828);
 static const uint32_t  TYPEHASH_DLC_MENU = 0x35F0EB94; // DownloadableContentMenuHandler_m
 static const uint32_t  HASH_PREGAME_CONTAINER = 0xC3A56A2A;
 
@@ -330,14 +330,14 @@ static bool     g_dlcPopulated    = false;  // list filled for the current visit
 //   * re-present the page if it stops being shown       (FUN_0050D848)
 //   * populate once the page exists                     (FUN_0050D218)
 //   * track the selected row and fire the selection event (list+0xB8 vs page+0x70)
-static const uintptr_t ADDR_SUB_ABC4B0 = 0x00ABC4B0;   // vtable[19]: "is this handler shown?"
+static const uintptr_t ADDR_SUB_ABC4B0 = EXE(0x00ABC4B0);   // vtable[19]: "is this handler shown?"
 typedef char (__thiscall* IsShownFn)(void* handler);
 
 static bool     g_wasShown     = false;
 // Menu enter/exit protocol of every pregame state (sub_6D9C10 enter, sub_6C6230 exit).
 // sub_ABA0E0(a2=0) suppresses every shown handler (++[0x66], [0x67] = a3); a2=1 releases them.
 // sub_ABA2C0 snapshots the state for the exit.
-static const uintptr_t ADDR_SUB_ABA0E0 = 0x00ABA0E0;
+static const uintptr_t ADDR_SUB_ABA0E0 = EXE(0x00ABA0E0);
 typedef void (__thiscall* SuppressFn)(void* registry, char a2, char a3, char a4);
 static uint8_t  g_dlcStateObj[0x40];
 static bool     g_dlcStateActive = false;
@@ -357,7 +357,7 @@ static bool     g_noPageBuild  = false;   // cfg DLC_NO_PAGEBUILD -- do not forc
 
 // sub_ABF790 is the page's build method, page->vtable[24](page, handler) from sub_ABC630:
 //     page+0x0C handler/descriptor (sub_ABF720), page+0x10 movie, page+0x14 root element
-static const uintptr_t ADDR_SUB_ABF790_BUILD = 0x00ABF790;
+static const uintptr_t ADDR_SUB_ABF790_BUILD = EXE(0x00ABF790);
 typedef char (__thiscall* BuildPageFn)(void* page, void* handler);
 
 // The DLC menu's channel. A PC menu screen is a 0xAC-byte channel: background bik, two request
@@ -368,11 +368,11 @@ typedef char (__thiscall* BuildPageFn)(void* page, void* handler);
 //     sub_4048C0(&nameSlot, "LoadGame.bik")
 //     sub_6E4270(mem, &nameSlot, 0 x8, -1 x4, word[mgr+0xAA], word[mgr+0xA8], 0)
 // sub_6E4270 -> sub_4623D0 builds the queues and states (sub_9507A0 into +0x4C) and enters state 0.
-static const uintptr_t ADDR_SUB_4048C0 = 0x004048C0;   // engine strdup into a char* slot
-static const uintptr_t ADDR_SUB_6E4270 = 0x006E4270;   // channel constructor
-static const uintptr_t ADDR_SUB_4162E0 = 0x004162E0;   // channel request-queue consumer
-static const uintptr_t ADDR_SUB_4163A0_POST4 = 0x004163A0; // push request code 4 (activate)
-static const uintptr_t ADDR_SUB_416440_POST0 = 0x00416440; // push request code 0
+static const uintptr_t ADDR_SUB_4048C0 = EXE(0x004048C0);   // engine strdup into a char* slot
+static const uintptr_t ADDR_SUB_6E4270 = EXE(0x006E4270);   // channel constructor
+static const uintptr_t ADDR_SUB_4162E0 = EXE(0x004162E0);   // channel request-queue consumer
+static const uintptr_t ADDR_SUB_4163A0_POST4 = EXE(0x004163A0); // push request code 4 (activate)
+static const uintptr_t ADDR_SUB_416440_POST0 = EXE(0x00416440); // push request code 0
 
 typedef void  (__thiscall* StrDupFn)(char** slot, const char* src);
 typedef void* (__thiscall* ChannelCtorFn)(void* chan, char** name,

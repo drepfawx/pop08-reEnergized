@@ -23,8 +23,8 @@
 // DLC_NO_MK_MATERIAL_RESET disables it.
 static bool g_noMkMaterialReset = false;
 
-static const uint32_t VT_EKAPOPMATERIAL    = 0x00DA1468;
-static const uint32_t VT_RIMLIGHTINGEXTEND = 0x00DA1758;
+static const uint32_t VT_EKAPOPMATERIAL    = EXE(0x00DA1468);
+static const uint32_t VT_RIMLIGHTINGEXTEND = EXE(0x00DA1758);
 static const uint32_t UID_KING_TEMPLATE    = 0x8DF08066u;
 
 // EKAPopMaterial: AlphaTestValue = byte +9 (in the flags at +8: BlendMode low bits of +8, TwoSided +0xC bit 0,
@@ -49,9 +49,9 @@ static const float    g_kingRimWidth = 0.25f, g_kingRimIntensity = 0.5f;
 static void* KingFindByUid(uint32_t uid) {
     typedef void* (__thiscall *FindByUidFn)(void* registry, uint32_t uid);
     __try {
-        void* reg = *reinterpret_cast<void**>(0x00F0E864);
+        void* reg = *reinterpret_cast<void**>(EXE(0x00F0E864));
         if (!reg) return nullptr;
-        return reinterpret_cast<FindByUidFn>(0x00534F20)(reg, uid);
+        return reinterpret_cast<FindByUidFn>(EXE(0x00534F20))(reg, uid);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 

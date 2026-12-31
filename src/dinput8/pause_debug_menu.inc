@@ -15,7 +15,7 @@ extern "C" char __fastcall PauseInitLog(uint8_t* self, void* /*edx*/, void* a2) 
     const LONG n = InterlockedIncrement(&g_pauseInits);
     const int after = PauseListRows(self);
     void* debugMenu = nullptr;
-    __try { debugMenu = reinterpret_cast<void* (__stdcall*)(uint32_t)>(0x00AB99D0)(0x5345255Fu); }
+    __try { debugMenu = reinterpret_cast<void* (__stdcall*)(uint32_t)>(EXE(0x00AB99D0))(0x5345255Fu); }
     __except (EXCEPTION_EXECUTE_HANDLER) { debugMenu = nullptr; }
     Log("[pause] list BUILD #%ld handler=%p ret=%d rows %d -> %d (builds %ld / clears %ld)%s  DebugMenuHandler_m=%p  caller=%p",
         n, self, r, before, after, n, g_pauseUninits,
@@ -37,16 +37,16 @@ extern "C" int __fastcall PauseUninitLog(uint8_t* self, void* /*edx*/) {
 // the world manager's world-changed signal (sub_894BD0 case 2 -> F382E8+84) and is the only caller
 // of handler Uninit (+0xC4). Logs, per MenuComponent, whether its page's world (page+116) matches
 // the new world.
-static const uintptr_t ADDR_MENU_WORLD_PASS = 0x00ABA440;
-static const uint32_t  VT_PAUSE_MAIN_HANDLER = 0x00D54478;
+static const uintptr_t ADDR_MENU_WORLD_PASS = EXE(0x00ABA440);
+static const uint32_t  VT_PAUSE_MAIN_HANDLER = EXE(0x00D54478);
 
 extern "C" void __cdecl OnMenuWorldPass(uint8_t* mgr) {
     __try {
-        const uint32_t top = reinterpret_cast<uint32_t (__cdecl*)()>(0x0084D8D0)();
+        const uint32_t top = reinterpret_cast<uint32_t (__cdecl*)()>(EXE(0x0084D8D0))();
         uint8_t** list = *reinterpret_cast<uint8_t***>(mgr + 188);
         const uint32_t n = *reinterpret_cast<uint32_t*>(mgr + 192) & 0x3FFF;
         Log("[pause] menu world pass: world top=%08X (mgr+132 was %08X), %u handler(s), InterfaceManager=%08X", top,
-            *reinterpret_cast<uint32_t*>(mgr + 132), n, *reinterpret_cast<uint32_t*>(0x00F3819C));
+            *reinterpret_cast<uint32_t*>(mgr + 132), n, *reinterpret_cast<uint32_t*>(EXE(0x00F3819C)));
         for (uint32_t i = 0; list && i < n && i < 64; ++i) {
             uint8_t* h = list[i];
             if (!h || IsBadReadPtr(h, 16)) continue;
@@ -60,6 +60,7 @@ extern "C" void __cdecl OnMenuWorldPass(uint8_t* mgr) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("[pause] menu world pass: probe faulted"); }
 }
 
+static const uintptr_t kExeABA447 = EXE(0x00ABA447);
 __declspec(naked) void MenuWorldPassHook() {
     __asm {
         pushad
@@ -75,7 +76,7 @@ __declspec(naked) void MenuWorldPassHook() {
         push esi
         push edi
         mov  edi, ecx
-        push 0x00ABA447
+        push kExeABA447
         ret
     }
 }
@@ -84,10 +85,10 @@ __declspec(naked) void MenuWorldPassHook() {
 // The activation counter is the byte at +101. Slot 13 (sub_6AD150) runs on 0 -> 1: it creates a
 // new page object at +0x74 and builds the list (sub_ABC630). Slot 15 (sub_6FD670 -> sub_ABC710)
 // runs when the counter drops back to 0 and clears through the page object at +0x74.
-static const uintptr_t VT_MAINPAUSE_SLOT13 = 0x00D544AC;   // -> sub_6AD150
-static const uintptr_t VT_MAINPAUSE_SLOT15 = 0x00D544B4;   // -> sub_6FD670 (jmp sub_ABC710)
-static const uintptr_t ADDR_MAINPAUSE_ACTIVATE   = 0x006AD150;
-static const uintptr_t ADDR_MAINPAUSE_DEACTIVATE = 0x006FD670;
+static const uintptr_t VT_MAINPAUSE_SLOT13 = EXE(0x00D544AC);   // -> sub_6AD150
+static const uintptr_t VT_MAINPAUSE_SLOT15 = EXE(0x00D544B4);   // -> sub_6FD670 (jmp sub_ABC710)
+static const uintptr_t ADDR_MAINPAUSE_ACTIVATE   = EXE(0x006AD150);
+static const uintptr_t ADDR_MAINPAUSE_DEACTIVATE = EXE(0x006FD670);
 
 static void PausePageState(uint8_t* h, uint8_t** page, uint8_t** list, int* counter) {
     *page = nullptr; *list = nullptr; *counter = -1;
@@ -125,19 +126,19 @@ extern "C" int __fastcall MainPauseDeactivateLog(uint8_t* self, void* /*edx*/) {
 
 // Diagnostic: InterfaceManager (0x4BC9474F, global dword_F3819C) slot 8, sub_AC44F0. Its teardown
 // runs sub_AC4000 / sub_AC4230, the only passes that lower menu activation counters.
-static const uintptr_t VT_IFMGR_SLOT8 = 0x00D9CE20;
-static const uintptr_t ADDR_IFMGR_TEARDOWN = 0x00AC44F0;
+static const uintptr_t VT_IFMGR_SLOT8 = EXE(0x00D9CE20);
+static const uintptr_t ADDR_IFMGR_TEARDOWN = EXE(0x00AC44F0);
 extern "C" void __fastcall IfMgrTeardownLog(uint8_t* self, void* /*edx*/) {
     Log("[pause] InterfaceManager %p TEARDOWN (slot 8) begin, global=%08X  caller=%p", self,
-        *reinterpret_cast<uint32_t*>(0x00F3819C), _ReturnAddress());
+        *reinterpret_cast<uint32_t*>(EXE(0x00F3819C)), _ReturnAddress());
     reinterpret_cast<void (__thiscall*)(uint8_t*)>(ADDR_IFMGR_TEARDOWN)(self);
     Log("[pause] InterfaceManager %p TEARDOWN end", self);
 }
 
 // Diagnostic: parent pause menu (PauseMenuHandler_m) slot 13, sub_6952C0. Resets the pause state
 // machine and runs sub_ABC630 on its own page object.
-static const uintptr_t VT_PAUSEPARENT_SLOT13 = 0x00D56F14;
-static const uintptr_t ADDR_PAUSEPARENT_ACTIVATE = 0x006952C0;
+static const uintptr_t VT_PAUSEPARENT_SLOT13 = EXE(0x00D56F14);
+static const uintptr_t ADDR_PAUSEPARENT_ACTIVATE = EXE(0x006952C0);
 extern "C" int __fastcall PauseParentActivateLog(uint8_t* self, void* /*edx*/) {
     uint8_t *p0, *l0, *p1, *l1; int c0, c1;
     PausePageState(self, &p0, &l0, &c0);
@@ -157,8 +158,8 @@ extern "C" int __fastcall PauseParentActivateLog(uint8_t* self, void* /*edx*/) {
 // Each pass increments every per-world menu's byte activation counter. When the pause menu's
 // counter wraps, the pause list is built a second time: four unlabelled "Option" rows, the first
 // opening DebugMenuHandler_m. Kill switch: DLC_NO_MENU_PASS_DIRECT.
-static const uintptr_t ADDR_WORLDSET_NULLSUB_CALL = 0x008950FA;   // E8 -> nullsub_3 (0x00A60A60)
-static const uintptr_t ADDR_NULLSUB_3             = 0x00A60A60;
+static const uintptr_t ADDR_WORLDSET_NULLSUB_CALL = EXE(0x008950FA);   // E8 -> nullsub_3 (0x00A60A60)
+static const uintptr_t ADDR_NULLSUB_3             = EXE(0x00A60A60);
 static LONG g_directMenuPasses = 0;
 
 extern "C" void __cdecl WorldSetDirectMenuPass(void* /*world*/) {

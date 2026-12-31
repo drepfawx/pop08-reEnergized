@@ -49,7 +49,7 @@ static bool MarkDlcWorldElement() {
 //     +0x9A0 + i*0x208  byte flag, (i == 0)
 //     +0x450E           mission name, 256 bytes
 // DataPC_DLCWorld.forge's datastream is named "DLCWorld".
-static const uintptr_t ADDR_DWORD_F0E824   = 0x00F0E824;   // CommandLineOptions singleton
+static const uintptr_t ADDR_DWORD_F0E824   = EXE(0x00F0E824);   // CommandLineOptions singleton
 static const uint32_t  OPT_WORLD_COUNT     = 0x798;
 static const uint32_t  OPT_WORLD_NAME      = 0x79C;
 static const uint32_t  OPT_WORLD_FLAG      = 0x9A0;
@@ -198,10 +198,10 @@ static bool SelectBaseGameWorld() {
 // the transition through. Deviation: the console pumps the world queue in its update; PC leaves it
 // to its frame loop, because a blocking pump cannot see references the main thread resolves
 // (sub_50C520).
-static const uintptr_t ADDR_WORLD_MGR_PTR     = 0x00F382E8;   // X360 dword_82E08710
-static const uintptr_t ADDR_RELEASE_REF_5104A0 = 0x005104A0;  // __thiscall(refMgr, handle) (+8 count)
-static const uintptr_t ADDR_REF_MGR           = 0x00E483B0;
-static const uintptr_t ADDR_FIND_HANDLER      = 0x00AB99D0;   // __stdcall(classHash)
+static const uintptr_t ADDR_WORLD_MGR_PTR     = EXE(0x00F382E8);   // X360 dword_82E08710
+static const uintptr_t ADDR_RELEASE_REF_5104A0 = EXE(0x005104A0);  // __thiscall(refMgr, handle) (+8 count)
+static const uintptr_t ADDR_REF_MGR           = EXE(0x00E483B0);
+static const uintptr_t ADDR_FIND_HANDLER      = EXE(0x00AB99D0);   // __stdcall(classHash)
 static const uint32_t  HASH_LOADING_SCREEN    = 0xC0BA7B20u;  // PreGameLoadingScreenMenuHandler_m
 static const uint32_t  HASH_LOAD_GAME_SCREEN  = 0xA8963292u;  // the Load Game handler (sub_6C6110)
 static const uint32_t  WORLD_UID_POP0         = 0xBDF9C023u;
@@ -273,7 +273,7 @@ static uint32_t g_optLastPP = 0;
 
 static uint32_t CurrentPopPlayer() {
     // current world's PopGamePlayManager (sub_6C83E0) -> +352 POPPlayer handle
-    const uint32_t gm = reinterpret_cast<uint32_t (__cdecl*)()>(0x006C83E0)();
+    const uint32_t gm = reinterpret_cast<uint32_t (__cdecl*)()>(EXE(0x006C83E0))();
     if (!gm) return 0;
     const uint32_t* h = *reinterpret_cast<uint32_t**>(gm + 352);
     if (!h || IsBadReadPtr(h, 12) || !(h[2] & 0x10000000u) || !h[0]) return 0;
@@ -294,8 +294,8 @@ static void OptionsCarryTick() {
                 uint8_t* p = reinterpret_cast<uint8_t*>(pp);
                 const uint8_t tutBefore = p[57], invHBefore = p[62], invVBefore = p[74];
                 memcpy(p + 8, g_optBlock, sizeof g_optBlock);
-                reinterpret_cast<void (__thiscall*)(void*)>(0x006C0B30)(p);   // commit live -> stored
-                reinterpret_cast<void (__thiscall*)(void*)>(0x006D05B0)(p);   // apply to the engine
+                reinterpret_cast<void (__thiscall*)(void*)>(EXE(0x006C0B30))(p);   // commit live -> stored
+                reinterpret_cast<void (__thiscall*)(void*)>(EXE(0x006D05B0))(p);   // apply to the engine
                 Log("[options] world %08x: POPPlayer %08x took the player's options from %08x "
                     "(tutorials %u -> %u, invert %u/%u -> %u/%u)", uid, pp, g_optFrom,
                     tutBefore, p[57], invHBefore, invVBefore, p[62], p[74]);
@@ -318,9 +318,9 @@ static void PostWorldChange(uint32_t uid) {
     g_optionsCarryPending = true;   // its POPPlayer will deserialize the world's default options
     g_optLastPP = 0;                // the next ready POPPlayer is the new world's (address may repeat)
     __try {
-        uint32_t* h = reinterpret_cast<HandleByUidFn>(0x00513BC0)(reinterpret_cast<void*>(ADDR_REF_MGR), uid, 0);
-        reinterpret_cast<void (__cdecl*)(uint32_t, int, int)>(0x0087AEB0)(uid, 0, 1);
-        reinterpret_cast<void (__cdecl*)(uint32_t**, char)>(0x0087AE90)(&h, 1);
+        uint32_t* h = reinterpret_cast<HandleByUidFn>(EXE(0x00513BC0))(reinterpret_cast<void*>(ADDR_REF_MGR), uid, 0);
+        reinterpret_cast<void (__cdecl*)(uint32_t, int, int)>(EXE(0x0087AEB0))(uid, 0, 1);
+        reinterpret_cast<void (__cdecl*)(uint32_t**, char)>(EXE(0x0087AE90))(&h, 1);
         if (h && (InterlockedDecrement(reinterpret_cast<LONG*>(h + 2)) & 0xE0FFFFFF) == 0)
             reinterpret_cast<ReleaseFn>(ADDR_RELEASE_REF_5104A0)(reinterpret_cast<void*>(ADDR_REF_MGR), h);
         Log("[world] world load posted (boot sequence: load + make current, unload previous): %08x -> %08x",
@@ -334,14 +334,14 @@ static void PostWorldChange(uint32_t uid) {
 // before queueing the load): make no world current and unload the previous one (case 2 ->
 // sub_93B660 + type 9). Loading DLCWorld while POP0WORLD is resident left DLC_Root, the mission
 // items and the rule books unresolved. dword_E484CC holds the engine's null handle (uid 0).
-static const uintptr_t ADDR_NULL_HANDLE_VAR = 0x00E484CC;
-static const uintptr_t ADDR_EXEC_FRAME      = 0x00E44FC0;   // command executor frame counter
+static const uintptr_t ADDR_NULL_HANDLE_VAR = EXE(0x00E484CC);
+static const uintptr_t ADDR_EXEC_FRAME      = EXE(0x00E44FC0);   // command executor frame counter
 static bool g_switchLoadFirst = true;                       // load the new world, then drop the old (cfg DLC_SWITCH_UNLOAD_FIRST = old order)
 
 static void PostWorldUnload() {
     __try {
         uint32_t before = CurrentWorldUid();
-        reinterpret_cast<void (__cdecl*)(uint32_t**, char)>(0x0087AE90)(
+        reinterpret_cast<void (__cdecl*)(uint32_t**, char)>(EXE(0x0087AE90))(
             reinterpret_cast<uint32_t**>(ADDR_NULL_HANDLE_VAR), 1);
         Log("[world] world unload posted (command 3 step 1: null world current, unload previous): %08x", before);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -356,7 +356,7 @@ static uint32_t ExecFrame() {
 
 static uint32_t PendingBundleJobs() {   // sub_4EDAA0: dword_F312E0+504
     __try {
-        uint32_t o = *reinterpret_cast<uint32_t*>(0x00F312E0);
+        uint32_t o = *reinterpret_cast<uint32_t*>(EXE(0x00F312E0));
         return o ? *reinterpret_cast<uint32_t*>(o + 504) : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
@@ -373,7 +373,7 @@ static int  g_refModePrev   = 0;
 
 static int RefMgrSetMode(int mode) {
     __try {
-        int prev = reinterpret_cast<int (__thiscall*)(void*, int)>(0x0050FCE0)(
+        int prev = reinterpret_cast<int (__thiscall*)(void*, int)>(EXE(0x0050FCE0))(
             reinterpret_cast<void*>(ADDR_REF_MGR), mode);
         Log("[world] reference manager mode %d -> %d (sub_50FCE0)", prev, mode);
         return prev;
@@ -412,7 +412,7 @@ static void HoldDlcRuleBooks() {
     for (int i = 0; i < 5; ++i) {
         if (g_heldDlcBooks[i]) continue;
         __try {
-            uint32_t* h = reinterpret_cast<HandleByUidFn>(0x00513BC0)(
+            uint32_t* h = reinterpret_cast<HandleByUidFn>(EXE(0x00513BC0))(
                 reinterpret_cast<void*>(ADDR_REF_MGR), kHeldDlcBookUids[i], 0);
             g_heldDlcBooks[i] = h;
             Log("[world] rule book %08x held across the world load: handle=%p obj=%08x flags=%08x",
@@ -459,15 +459,15 @@ static void HoldAndRequestDlcModels() {
         const uint32_t uid = kPreloadModelUids[i];
         __try {
             if (!g_heldModels[i])
-                g_heldModels[i] = reinterpret_cast<HandleByUidFn>(0x00513BC0)(reinterpret_cast<void*>(ADDR_REF_MGR), uid, 0);
+                g_heldModels[i] = reinterpret_cast<HandleByUidFn>(EXE(0x00513BC0))(reinterpret_cast<void*>(ADDR_REF_MGR), uid, 0);
             uint32_t* h = g_heldModels[i];
             if (h && (h[2] & 0x10000000u) && h[0]) {
                 Log("[world] DLC model %08x already resident (obj=%08x)", uid, h[0]);
                 continue;
             }
-            const int idx = reinterpret_cast<int (__cdecl*)(uint32_t)>(0x00915C30)(uid);   // fresh, never cached
+            const int idx = reinterpret_cast<int (__cdecl*)(uint32_t)>(EXE(0x00915C30))(uid);   // fresh, never cached
             if (idx < 0) { Log("[world] DLC model %08x: no archive index -- not requested", uid); continue; }
-            const char r = reinterpret_cast<ReqFn>(0x005167B0)(1, static_cast<uint32_t>(idx), 0, uid, 0x00E484CC, 0, 0, 0);
+            const char r = reinterpret_cast<ReqFn>(EXE(0x005167B0))(1, static_cast<uint32_t>(idx), 0, uid, EXE(0x00E484CC), 0, 0, 0);
             Log("[world] DLC model %08x requested from archive %d -> %d (handle %p)", uid, idx, r, h);
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             Log("[world] DLC model %08x request FAULTED (%08X)", uid, GetExceptionCode());
@@ -624,14 +624,14 @@ static void RestartBootMissionRoot(const char* why) {
     typedef void      (__thiscall *ReleaseFn)(void* refMgr, uint32_t* handle);
     typedef void      (__thiscall *SetRootFn)(void* holder, uint32_t** pHandle);
     __try {
-        const uint32_t mm = *reinterpret_cast<uint32_t*>(0x00F0E86C);      // MissionManager
+        const uint32_t mm = *reinterpret_cast<uint32_t*>(EXE(0x00F0E86C));      // MissionManager
         if (!mm) { Log("[mission] %s: no MissionManager", why); return; }
-        uint32_t* h = reinterpret_cast<HandleByUidFn>(0x00513BC0)(reinterpret_cast<void*>(ADDR_REF_MGR),
+        uint32_t* h = reinterpret_cast<HandleByUidFn>(EXE(0x00513BC0))(reinterpret_cast<void*>(ADDR_REF_MGR),
                                                                    g_bootRootUid, 0);
         if (h && (h[2] & 0x10000000u) && h[0]) {
             Log("[mission] %s: POP0WORLD is current -- restarting the boot mission root %08x "
                 "(sub_406EE0's SetRootMission, with the world loaded)", why, g_bootRootUid);
-            reinterpret_cast<SetRootFn>(0x00A88F30)(reinterpret_cast<void*>(mm + 40), &h);
+            reinterpret_cast<SetRootFn>(EXE(0x00A88F30))(reinterpret_cast<void*>(mm + 40), &h);
         } else {
             Log("[mission] %s: boot mission root %08x is not resident -- not restarted", why, g_bootRootUid);
         }
@@ -659,10 +659,10 @@ static bool g_noQuitUnload  = false;    // DLC_NO_QUIT_UNLOAD
 //      is released (sub_9BFA40 = sub_8244EDC0) on the way back to POP0WORLD and the next loading
 //      enter (sub_6D9C10 -> sub_9BA100) loads it fresh; its entities are in no world at that point.
 // DLC_NO_COMPONENT_DETACH / DLC_NO_GLOBAL_UNIT_RELOAD disable 3 / 4.
-static const uintptr_t ADDR_GAME_BOOTSTRAP      = 0x00F0E868;
-static const uintptr_t ADDR_ADD_GLOBAL_ENTITIES = 0x009876C0;   // __thiscall(bootstrap)
-static const uintptr_t ADDR_LOADEXIT_ADD_JMP    = 0x006C62A5;   // sub_6C6230: jmp sub_9876C0
-static const uintptr_t ADDR_RELEASE_GLOBAL_UNIT = 0x009BFA40;   // __thiscall(bootstrap)
+static const uintptr_t ADDR_GAME_BOOTSTRAP      = EXE(0x00F0E868);
+static const uintptr_t ADDR_ADD_GLOBAL_ENTITIES = EXE(0x009876C0);   // __thiscall(bootstrap)
+static const uintptr_t ADDR_LOADEXIT_ADD_JMP    = EXE(0x006C62A5);   // sub_6C6230: jmp sub_9876C0
+static const uintptr_t ADDR_RELEASE_GLOBAL_UNIT = EXE(0x009BFA40);   // __thiscall(bootstrap)
 static bool g_noComponentDetach = false;
 static bool g_noUnitReload      = false;
 
@@ -731,7 +731,7 @@ static void DetachGlobalEntityComponents(void* bootstrap) {
         const uint32_t unit = h[0];
         const uint32_t arr  = *reinterpret_cast<uint32_t*>(unit + 8);
         const uint32_t n    = *reinterpret_cast<uint32_t*>(unit + 12);
-        const uint8_t* cls  = reinterpret_cast<const uint8_t*>(reinterpret_cast<uint32_t (__cdecl*)()>(0x008405B0)());
+        const uint8_t* cls  = reinterpret_cast<const uint8_t*>(reinterpret_cast<uint32_t (__cdecl*)()>(EXE(0x008405B0))());
         int ents = 0, links = 0;
         for (uint32_t i = 0; arr && i < n; ++i) {
             uint32_t* eh = *reinterpret_cast<uint32_t**>(arr + 4 * i);
@@ -790,10 +790,10 @@ static void PatchLoadExitGlobalEntities() {
 // SetTexture crashes. So when the cache frees entries (sub_4A71B0 per texture id, except external
 // sources (src -1), and sub_4A7280 for the whole cache) and one is the pass's +100, it is cleared;
 // a null entry binds no texture and the pass refreshes +100 right after.
-static const uintptr_t ADDR_DISTORTION_PASS = 0x004BF210;   // sub esp,1Ch / push ebp / push esi
-static const uintptr_t ADDR_TEXCACHE_REMOVE = 0x004A71B0;   // sub esp,8 / push ebp / push edi
-static const uintptr_t ADDR_TEXCACHE_FLUSH  = 0x004A7280;   // sub esp,0Ch / push ebp / mov ebp,ecx
-static const uint32_t  TEXCACHE             = 0x00F2FCC8;
+static const uintptr_t ADDR_DISTORTION_PASS = EXE(0x004BF210);   // sub esp,1Ch / push ebp / push esi
+static const uintptr_t ADDR_TEXCACHE_REMOVE = EXE(0x004A71B0);   // sub esp,8 / push ebp / push edi
+static const uintptr_t ADDR_TEXCACHE_FLUSH  = EXE(0x004A7280);   // sub esp,0Ch / push ebp / mov ebp,ecx
+static const uint32_t  TEXCACHE             = EXE(0x00F2FCC8);
 static uintptr_t g_retDistortionPass = ADDR_DISTORTION_PASS + 5;
 static uintptr_t g_retTexcacheRemove = ADDR_TEXCACHE_REMOVE + 5;
 static uintptr_t g_retTexcacheFlush  = ADDR_TEXCACHE_FLUSH + 6;
@@ -899,9 +899,9 @@ static void PatchDistortionEntryGuard() {
 // Mixer = *dword_F381A4 (sub_8A4E50): +0x0C bus handles[4], +0x1C per-bus skip bytes, +0x28 gains
 // in dB[4]. Only the live volume changes (sub_C6F610(handle, dB)); stored gains are untouched.
 // DLC_NO_LOAD_MUTE disables it.
-static const uintptr_t ADDR_MIXER_PTR   = 0x00F381A4;
-static const uintptr_t ADDR_SOUND_ON    = 0x00E9DA51;
-static const uintptr_t ADDR_SET_BUS_VOL = 0x00C6F610;   // cdecl(int handle, float dB)
+static const uintptr_t ADDR_MIXER_PTR   = EXE(0x00F381A4);
+static const uintptr_t ADDR_SOUND_ON    = EXE(0x00E9DA51);
+static const uintptr_t ADDR_SET_BUS_VOL = EXE(0x00C6F610);   // cdecl(int handle, float dB)
 static bool  g_noLoadMute   = false;
 static int   g_loadMute     = 0;       // 0 off, 1 muted (loading), 2 ramping back
 static DWORD g_loadMuteRamp = 0;       // ramp start tick
@@ -1125,11 +1125,11 @@ static void LoadingWatchTick() {
     if (now < s_next) return;
     s_next = now + 2000;
     __try {
-        uint32_t lod  = *reinterpret_cast<uint32_t*>(0x00F0E82C);
+        uint32_t lod  = *reinterpret_cast<uint32_t*>(EXE(0x00F0E82C));
         uint32_t defq = lod ? (*reinterpret_cast<uint32_t*>(lod + 48) & 0x3FFF) : 0xFFFF;
-        uint32_t busyObj = *reinterpret_cast<uint32_t*>(0x00F312E0);
+        uint32_t busyObj = *reinterpret_cast<uint32_t*>(EXE(0x00F312E0));
         uint32_t busy = busyObj ? *reinterpret_cast<uint32_t*>(busyObj + 504) : 0xFFFFFFFF;
-        uint32_t f194 = *reinterpret_cast<uint32_t*>(0x00F38194);
+        uint32_t f194 = *reinterpret_cast<uint32_t*>(EXE(0x00F38194));
         int8_t   pend = f194 ? static_cast<int8_t>(*reinterpret_cast<uint8_t*>(f194 + 52)) : 99;
         uint32_t mgr  = *reinterpret_cast<uint32_t*>(ADDR_WORLD_MGR_PTR);
         uint32_t arr  = mgr ? *reinterpret_cast<uint32_t*>(mgr + 72) : 0;
@@ -1259,24 +1259,24 @@ static bool PendingWorldTick(void* state) {
                 typedef void     (__thiscall *AddFn)(void* darray, void* handleSlot, int alloc);
                 void* loaded = reinterpret_cast<void*>(mgr + 56);
                 void* cur    = reinterpret_cast<void*>(mgr + 64);
-                uint32_t it  = reinterpret_cast<FindFn>(0x00858600)(loaded, cur);
+                uint32_t it  = reinterpret_cast<FindFn>(EXE(0x00858600))(loaded, cur);
                 uint32_t la  = *reinterpret_cast<uint32_t*>(mgr + 56);
                 uint32_t ln  = *reinterpret_cast<uint32_t*>(mgr + 60) & 0x3FFF;
                 bool added = false;
-                if (it == la + 4 * ln) { reinterpret_cast<AddFn>(0x0045EF20)(loaded, cur, 0); added = true; }
+                if (it == la + 4 * ln) { reinterpret_cast<AddFn>(EXE(0x0045EF20))(loaded, cur, 0); added = true; }
                 // sub_AC7570(dword_F3335C->vt[25](sub_910730()->+0x80))
                 uint32_t world = h[0];
-                uint32_t svc   = *reinterpret_cast<uint32_t*>(0x00F3335C);
+                uint32_t svc   = *reinterpret_cast<uint32_t*>(EXE(0x00F3335C));
                 if (svc) {
                     typedef uint32_t (__thiscall *RegionFn)(void* self, uint32_t arg);
                     void** svt = *reinterpret_cast<void***>(svc);
                     uint32_t r = reinterpret_cast<RegionFn>(svt[25])(reinterpret_cast<void*>(svc),
                                      *reinterpret_cast<uint32_t*>(world + 0x80));
-                    reinterpret_cast<void (__cdecl*)(uint32_t)>(0x00AC7570)(r);
+                    reinterpret_cast<void (__cdecl*)(uint32_t)>(EXE(0x00AC7570))(r);
                 }
                 // re-announce the change (case 2 ends with sub_893680(2, currentWorld)); the engine's broadcast went
                 // out with a null world, leaving dword_F0E808+0x7F = 1 (pause menu without cursor or input)
-                reinterpret_cast<int (__cdecl*)(int, uint32_t)>(0x00893680)(2, world);
+                reinterpret_cast<int (__cdecl*)(int, uint32_t)>(EXE(0x00893680))(2, world);
                 Log("[world] %08x loaded (obj=%08x) but the world stack top was null -- stored it, "
                     "finished make-current (%s the loaded-world list) and re-announced the world",
                     g_pwt.world, world, added ? "added to" : "already in");
@@ -1324,18 +1324,18 @@ static bool PendingWorldTick(void* state) {
         // X360 sub_826734A0 preps after the switch (it reads the new world's player): loader on,
         // sub_82673028(mgr, flag), key 11
         if (epi) {
-            uint32_t ctx = *reinterpret_cast<uint32_t*>(0x00F0E82C);
+            uint32_t ctx = *reinterpret_cast<uint32_t*>(EXE(0x00F0E82C));
             if (ctx && !IsBadWritePtr(reinterpret_cast<void*>(ctx + 40), 1))
                 *reinterpret_cast<uint8_t*>(ctx + 40) = 1;
         }
         g_epilogueLaunch = epi;
         g_ourNewGame = epi;
-        __try { reinterpret_cast<void (__thiscall*)(void*)>(0x006E94E0)(mgr); }
+        __try { reinterpret_cast<void (__thiscall*)(void*)>(EXE(0x006E94E0))(mgr); }
         __except (EXCEPTION_EXECUTE_HANDLER) { Log("[world] new-game prep threw"); }
         g_ourNewGame = false;
         if (epi) mgr[0x21C] = 0;
     }
-    __try { reinterpret_cast<void (__thiscall*)(void*, int)>(0x0093D790)(sm, static_cast<int>(key)); }
+    __try { reinterpret_cast<void (__thiscall*)(void*, int)>(EXE(0x0093D790))(sm, static_cast<int>(key)); }
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("[world] resumed transition threw"); }
     return true;
 }
@@ -1385,8 +1385,8 @@ static bool IsDlcSave(const char* source) {
     return false;
 }
 
-static const uintptr_t ADDR_LOAD_FROM_FILE_CALL   = 0x006DF654;
-static const uintptr_t ADDR_LOAD_FROM_FILE_TARGET = 0x008F50A0;
+static const uintptr_t ADDR_LOAD_FROM_FILE_CALL   = EXE(0x006DF654);
+static const uintptr_t ADDR_LOAD_FROM_FILE_TARGET = EXE(0x008F50A0);
 
 extern "C" void __cdecl OnPreLoadFromFile(const char* source) {
     Log("[dlc] SaveGameManager::LoadFromFile(\"%s\") intercepted", source ? source : "<null>");
@@ -1442,7 +1442,7 @@ static bool PatchLoadFromFile() {
     return true;
 }
 
-static const uintptr_t ADDR_STR_NAME_ERROR = 0x00D5AEC0;
+static const uintptr_t ADDR_STR_NAME_ERROR = EXE(0x00D5AEC0);
 
 static bool PatchNameErrorString() {
     DWORD oldProtect;
@@ -1477,11 +1477,11 @@ static bool PatchNameErrorString() {
 // dispatched as fn(&desc[36], desc[44], pressedButtonCode).
 //
 // sub_8A9F30's case 5 is the game's only two-button alert; its loc keys carry our text.
-static const uintptr_t ADDR_MAKE_ALERT  = 0x00ABFEE0;   // __thiscall(out52, ...)
-static const uintptr_t ADDR_SHOW_ALERT  = 0x00AB9DA0;   // __thiscall(mgr, desc, clearStack)
-static const uintptr_t LOC_ALERT_BODY   = 0x00EA0AB8;   // case 5's body text
-static const uintptr_t LOC_ALERT_BTN0   = 0x00EA0B48;   // case 5's first button
-static const uintptr_t LOC_ALERT_BTN1   = 0x00EA0B40;   // case 5's second button
+static const uintptr_t ADDR_MAKE_ALERT  = EXE(0x00ABFEE0);   // __thiscall(out52, ...)
+static const uintptr_t ADDR_SHOW_ALERT  = EXE(0x00AB9DA0);   // __thiscall(mgr, desc, clearStack)
+static const uintptr_t LOC_ALERT_BODY   = EXE(0x00EA0AB8);   // case 5's body text
+static const uintptr_t LOC_ALERT_BTN0   = EXE(0x00EA0B48);   // case 5's first button
+static const uintptr_t LOC_ALERT_BTN1   = EXE(0x00EA0B40);   // case 5's second button
 // X360 sub_826BBD88's codes (0 -> key 0x15, 3 -> key 8)
 static const int       ALERT_CODE_NEW_GAME  = 0;
 static const int       ALERT_CODE_LOAD_GAME = 3;
@@ -1498,8 +1498,8 @@ static void* g_alertArg0      = nullptr; // sub_6CC200's arg_0, needed to replay
 //
 //   sub_6E94E0:  push esi / mov esi, ecx / mov byte ptr [esi+21Ch], 1
 //                56 8B F1 C6 86 1C 02 00 00 01   = 10 bytes, whole instructions
-static const uintptr_t ADDR_SUB_6E94E0_HK = 0x006E94E0;
-static uintptr_t g_ret6E94EA = 0x006E94EA;
+static const uintptr_t ADDR_SUB_6E94E0_HK = EXE(0x006E94E0);
+static uintptr_t g_ret6E94EA = EXE(0x006E94EA);
 bool g_ourNewGame = false;      // set only around our own sub_6E94E0 call
 
 // Value sub_6E94E0 stores into mgr+0x21C (retail: 1). X360's prep sub_82673028(mgr, flag) gets 1
@@ -1513,7 +1513,7 @@ extern "C" void __cdecl NewGamePrepHook() {
     const bool dlc = g_ourNewGame || g_epilogueLaunch;
     g_prepFlag = dlc ? 0 : 1;
     if (dlc) {
-        uint32_t ctx = *reinterpret_cast<uint32_t*>(0x00F0E82C);
+        uint32_t ctx = *reinterpret_cast<uint32_t*>(EXE(0x00F0E82C));
         if (ctx && !IsBadWritePtr(reinterpret_cast<void*>(ctx + 40), 1))
             *reinterpret_cast<uint8_t*>(ctx + 40) = 1;
         Log("[dlc] prep: DLC new game (ours=%d dlcWorld=%d) -> mgr+0x21C=0, loader enabled=1",
@@ -1559,7 +1559,7 @@ static DWORD    g_settleFirstAt  = 0;      // wall time the engine's own gate fi
 
 typedef char (__thiscall* LoadGateFn)(void* self);
 extern "C" char __fastcall LoadGateEntry(void* self, void* /*edx*/) {
-    const char ok = reinterpret_cast<LoadGateFn>(0x006CBF40)(self);
+    const char ok = reinterpret_cast<LoadGateFn>(EXE(0x006CBF40))(self);
     const DWORD now = GetTickCount();
     if (!ok || CurrentWorldUid() != WORLD_UID_DLC) { g_settleFirstAt = 0; return ok; }
     if (!g_settleFirstAt) { g_settleFirstAt = now; g_settleQuietAt = now; }
@@ -1575,13 +1575,13 @@ extern "C" char __fastcall LoadGateEntry(void* self, void* /*edx*/) {
 }
 
 static void PatchLoadGate() {
-    uint8_t* at = reinterpret_cast<uint8_t*>(0x006E7835);
-    if (at[0] != 0xE8 || static_cast<uintptr_t>(0x006E783A + *reinterpret_cast<int32_t*>(at + 1)) != 0x006CBF40) {
+    uint8_t* at = reinterpret_cast<uint8_t*>(EXE(0x006E7835));
+    if (at[0] != 0xE8 || static_cast<uintptr_t>(EXE(0x006E783A) + *reinterpret_cast<int32_t*>(at + 1)) != EXE(0x006CBF40)) {
         Log("[world] load gate: unexpected bytes at 0x6E7835 -- not installed"); return;
     }
     DWORD old;
     if (!VirtualProtect(at, 5, PAGE_EXECUTE_READWRITE, &old)) return;
-    *reinterpret_cast<int32_t*>(at + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&LoadGateEntry) - 0x006E783A);
+    *reinterpret_cast<int32_t*>(at + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&LoadGateEntry) - EXE(0x006E783A));
     VirtualProtect(at, 5, old, &old);
 }
 

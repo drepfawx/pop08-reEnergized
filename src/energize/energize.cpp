@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "host_api.h"
+#include "../common/exe_addr.h"
 
 static const EnergizeHost* g_host = nullptr;
 
@@ -19,8 +20,8 @@ static void Log(const char* fmt, ...) {
 }
 static bool CfgHas(const char* key) { return g_host && g_host->CfgHas && g_host->CfgHas(key); }
 
-static const uintptr_t ADDR_GAME_TIME_MS    = 0x00F312E8;   // qword, ms, stops while paused
-static const uintptr_t ADDR_PAUSE_REQUESTS  = 0x00F3332C;   // -> +4, count = packed & 0x3FFF
+static const uintptr_t ADDR_GAME_TIME_MS    = EXE(0x00F312E8);   // qword, ms, stops while paused
+static const uintptr_t ADDR_PAUSE_REQUESTS  = EXE(0x00F3332C);   // -> +4, count = packed & 0x3FFF
 
 static void* EnergizeObjectVtable() {
     return (g_host && g_host->energizeObjectVtable) ? *g_host->energizeObjectVtable : nullptr;
@@ -49,7 +50,7 @@ static bool GamePaused() {
         return (*reinterpret_cast<uint32_t*>(list + 4) & 0x3FFF) != 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-static const uintptr_t ADDR_PLATE_ACTIVATE = 0x006DEC90;
+static const uintptr_t ADDR_PLATE_ACTIVATE = EXE(0x006DEC90);
 static bool     g_inOurPlateCall = false;
 static bool     g_energizeArmed  = false;
 static void*    g_lastActivatedPlate = nullptr;
@@ -158,8 +159,8 @@ extern "C" void __cdecl OnPlateBounce(void* params, void* plate) {
     }
 }
 
-static const uintptr_t ADDR_SUB_5A86A0 = 0x005A86A0;
-static uintptr_t g_resume5A86A0 = 0x005A86A5;
+static const uintptr_t ADDR_SUB_5A86A0 = EXE(0x005A86A0);
+static uintptr_t g_resume5A86A0 = EXE(0x005A86A5);
 
 extern "C" void __cdecl OnPlateEventDispatch(void* thisPtr, void* a2, void* a3) {
     if (!a2) return;
@@ -260,7 +261,7 @@ static bool PatchPlateEventHook() {
 // calls (*(v3->vtable + 0xD8))(v3, hitRecord[0x42]) without checking v3, the owner entity, which
 // is null on phantom or inert shapes such as an energize wall. Returning 0 lets sub_61BBF0 register
 // the hit and stop the player, without the impact sound.
-static const uintptr_t ADDR_SUB_844DB0 = 0x00844DB0;
+static const uintptr_t ADDR_SUB_844DB0 = EXE(0x00844DB0);
 static void RecordWallContact(void* hitRecord);
 
 extern "C" int __cdecl SafeSub844DB0(void* hitRecord) {
@@ -319,6 +320,7 @@ static bool PatchSub844DB0() {
     return true;
 }
 
+static const uintptr_t kExe5A86A0 = EXE(0x005A86A0);
 __declspec(naked) void PlateBounceFxHook() {
     __asm {
         // at entry: [esp+0] ret to sub_5D31B0 (0x5D32A4), [esp+4] a2 (params + 0x10), [esp+8] a3 (edi,
@@ -328,7 +330,7 @@ __declspec(naked) void PlateBounceFxHook() {
         push dword ptr [esp + 8]   // push a3 (plate entity)
         push dword ptr [esp + 8]   // push a2 (params + 0x10)
         // ecx is still this
-        mov  eax, 0x005A86A0
+        mov  eax, kExe5A86A0
         call eax                   // sub_5A86A0(this=ecx, a2, a3) -> returns in eax, pops 8 bytes (the 2 copies we pushed)
 
         // [esp+0] ret to sub_5D31B0, [esp+4] a2, [esp+8] a3
@@ -348,7 +350,7 @@ __declspec(naked) void PlateBounceFxHook() {
 
 static bool PatchPlateBounceHook() {
     DWORD oldProtect;
-    uint8_t* p = reinterpret_cast<uint8_t*>(0x005D329F);
+    uint8_t* p = reinterpret_cast<uint8_t*>(EXE(0x005D329F));
     if (!VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &oldProtect)) {
         Log("[dlc] PatchPlateBounceHook: VirtualProtect failed %lu", GetLastError());
         return false;
@@ -358,7 +360,7 @@ static bool PatchPlateBounceHook() {
         Log("[dlc] PatchPlateBounceHook: unexpected opcode %02X at 0x005D329F", p[0]);
         return false;
     }
-    int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&PlateBounceFxHook) - (0x005D329F + 5));
+    int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&PlateBounceFxHook) - (EXE(0x005D329F) + 5));
     p[0] = 0xE8;
     memcpy(p + 1, &rel, 4);
     VirtualProtect(p, 5, oldProtect, &oldProtect);
@@ -384,8 +386,8 @@ static bool PatchPlateBounceHook() {
 //           manager = *(wallEntity + K) -> +0x30   (K: PC 116, PS3 100)
 //   stop    PC sub_7EE500(&inRef, wallEntity)               ==  PS3 sub_5B2050
 //           destroys only when the queried state != 2
-static const uintptr_t ADDR_SPAWN_FX = 0x007EE470;   // __cdecl (volatile signed __int32** outRef, void* fxTemplate, void* targetEntity)
-static const uintptr_t ADDR_STOP_FX  = 0x007EE500;   // __cdecl (void** inRef, void* targetEntity)
+static const uintptr_t ADDR_SPAWN_FX = EXE(0x007EE470);   // __cdecl (volatile signed __int32** outRef, void* fxTemplate, void* targetEntity)
+static const uintptr_t ADDR_STOP_FX  = EXE(0x007EE500);   // __cdecl (void** inRef, void* targetEntity)
 static const uint32_t  UID_FX_APPEAR = 0x8BD58000;   // FX_Energizer_Appearance
 static const uint32_t  UID_FX_WARN   = 0x8385B98F;   // FX_Energizer_Warning
 // Diagnostic helpers:
@@ -393,15 +395,15 @@ static const uint32_t  UID_FX_WARN   = 0x8385B98F;   // FX_Energizer_Warning
 //                    sub_513920 asks the same). __thiscall: ecx = *0xF0E864, as at retail's
 //                    call site sub_5137B0+0x26 (`mov ecx, dword_F0E864 ; push uid ; call`).
 //   byte_E46324     registry-enabled gate tested first by sub_534F20 and sub_534F70
-static const uintptr_t ADDR_FIND_BY_UID        = 0x00534F20;
-static const uintptr_t ADDR_UID_REGISTRY       = 0x00F0E864;   // holds the registry pointer
-static const uintptr_t ADDR_UID_REGISTRY_FLAG  = 0x00E46324;
+static const uintptr_t ADDR_FIND_BY_UID        = EXE(0x00534F20);
+static const uintptr_t ADDR_UID_REGISTRY       = EXE(0x00F0E864);   // holds the registry pointer
+static const uintptr_t ADDR_UID_REGISTRY_FLAG  = EXE(0x00E46324);
 static const uint32_t  UID_FX_GRAPPLE_ENTER    = 0x4D6F4066;   // FX_PWR_Grapple_Enter, control from the same bundle
 static const uint32_t  UID_WALL_ENTITY_01      = 0x8D80926C;   // DLC_BBL09_LDM_ENERGIZEWALL, known to resolve
 static int g_fxProbeLog = 0;
-static const uintptr_t ADDR_STAGE_GLOBAL_A = 0x0040C9D0;   // returns off_E2DFA4
-static const uintptr_t ADDR_STAGE_GLOBAL_B = 0x0068E220;   // returns off_E5A348
-static const uintptr_t ADDR_GET_POWERS_MGR = 0x006CAE20;
+static const uintptr_t ADDR_STAGE_GLOBAL_A = EXE(0x0040C9D0);   // returns off_E2DFA4
+static const uintptr_t ADDR_STAGE_GLOBAL_B = EXE(0x0068E220);   // returns off_E5A348
+static const uintptr_t ADDR_GET_POWERS_MGR = EXE(0x006CAE20);
 
 typedef void* (__cdecl *SpawnFxFn)(void** outRef, void* fxTemplate, void* targetEntity);
 typedef int (__cdecl *StopFxFn)(void** inRef, void* targetEntity);
@@ -588,8 +590,8 @@ static bool PointInWallVolume(void* wall, const float* p, float margin, float* o
 // Elika has been on it too. Singletons: X360 sub_826408A8 / PC sub_6C4080 store 0x62282978
 // (BhvPrince) and park in dword_82E09520 / dword_F37F34; sub_82640918 / sub_6C40C0 with 0x63033FAA
 // -> dword_F37F38. Each holds the live entity in a reference slot at +16.
-static const uintptr_t ADDR_ACTOR_PRINCE = 0x00F37F34;   // X360 dword_82E09520, BhvPrince 62282978
-static const uintptr_t ADDR_ACTOR_ELIKA  = 0x00F37F38;   // X360 dword_82E09524,          63033FAA
+static const uintptr_t ADDR_ACTOR_PRINCE = EXE(0x00F37F34);   // X360 dword_82E09520, BhvPrince 62282978
+static const uintptr_t ADDR_ACTOR_ELIKA  = EXE(0x00F37F38);   // X360 dword_82E09524,          63033FAA
 static const uint32_t  ACTOR_ENTITY_SLOT = 16;           // ref slot -> the live entity
 
 static int   g_energizeVolDump   = 0;
@@ -853,7 +855,7 @@ static float EoDelay(void* obj, int i) {
 //
 // sub_A0CCD0 already appends the event to dword_F38510, so sub_8839D0 is a flush. `this` needs
 // +112 (flag) and +116 (typehash).
-static const uintptr_t ADDR_ENABLE_COMPONENT_EVENT = 0x00A41AB0;   // __thiscall(this, ref** slot)
+static const uintptr_t ADDR_ENABLE_COMPONENT_EVENT = EXE(0x00A41AB0);   // __thiscall(this, ref** slot)
 static const uint32_t  ENERGIZE_COMPONENT_TYPEHASH = 0xCB0F23F4;   // == MagicPlateComponent's parent
 typedef void* (__thiscall *EnableComponentFn)(void* self, void** refSlot);
 
@@ -935,7 +937,7 @@ static bool SetWallActive(void* wall, bool active, void* ctx = nullptr) {
             // material through it. Writing the node there gave every energize-wall hit a garbage owner:
             // the lookup crashed (hence the SafeSub844DB0 guard) or returned no material, and the wall run
             // that starts on contact found no surface and dropped the Prince into the wall.
-            const bool isVisual = (vt == 0x00D313C8u || vt == 0x00D318E8u);
+            const bool isVisual = (vt == EXE(0x00D313C8) || vt == EXE(0x00D318E8));
             if (*pWallD4 && isVisual) {
                 *reinterpret_cast<uint32_t*>(cb + 44) = *pWallD4;
             }
@@ -961,12 +963,12 @@ static bool SetWallActive(void* wall, bool active, void* ctx = nullptr) {
             }
 
             // Visual component (or subclass)? Only on a placed entity (see above)
-            if (vt == 0x00D313C8u || vt == 0x00D318E8u) {
+            if (vt == EXE(0x00D313C8) || vt == EXE(0x00D318E8)) {
                 if (!placed) continue;
                 // create the renderInstance when activating
                 if (!r32 && active) {
                     typedef int* (__thiscall *CreateRenderInstFn)(void* self, int a2, int a3);
-                    reinterpret_cast<CreateRenderInstFn>(0x00430210)(comp, 0, 0);
+                    reinterpret_cast<CreateRenderInstFn>(EXE(0x00430210))(comp, 0, 0);
                     r32 = *reinterpret_cast<uint32_t*>(cb + 32);
                     Log("[dlc]   wall=%p Visual comp=%p created renderInstance=%08X", wall, comp, r32);
                 }
@@ -976,7 +978,7 @@ static bool SetWallActive(void* wall, bool active, void* ctx = nullptr) {
                     uint32_t r76 = *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(r32) + 76);
                     if (r76 == 0) {
                         typedef void (__thiscall *RegRenderInstFn)(void* self, void* owner);
-                        reinterpret_cast<RegRenderInstFn>(0x00465650)(reinterpret_cast<void*>(r32), wall);
+                        reinterpret_cast<RegRenderInstFn>(EXE(0x00465650))(reinterpret_cast<void*>(r32), wall);
                         Log("[dlc]   wall=%p Visual comp=%p registered r32 to pipeline", wall, comp);
                     }
 
@@ -1044,14 +1046,14 @@ static bool SetWallActive(void* wall, bool active, void* ctx = nullptr) {
         // 3. mark the render proxy dirty and update the transform
         if (*pWallD4) {
             typedef void* (__cdecl *GetRenderProxyFn)(void* self);
-            void* proxy = reinterpret_cast<GetRenderProxyFn>(0x00434A80)(wall);
+            void* proxy = reinterpret_cast<GetRenderProxyFn>(EXE(0x00434A80))(wall);
             if (proxy) {
                 uint8_t* pb = reinterpret_cast<uint8_t*>(proxy);
                 *reinterpret_cast<uint32_t*>(pb + 108) |= 0x4000u;
                 pb[104] |= 3u; // dirty transform and bounding volume
                 memcpy(pb, b + 16, 64); // copy 4x4 matrix from wall entity to render proxy
                 typedef void (__cdecl *Sub864FA0Fn)(void*);
-                reinterpret_cast<Sub864FA0Fn>(0x00864FA0)(wall);
+                reinterpret_cast<Sub864FA0Fn>(EXE(0x00864FA0))(wall);
             }
         }
 
@@ -1109,7 +1111,7 @@ static bool SetWallActive(void* wall, bool active, void* ctx = nullptr) {
                     (wp == 0) ? "*** WALL NODE HAS NO PARENT -- not in the scene graph ***" : "");
             }
             typedef void* (__cdecl *ProxyFn)(void*);
-            void* px = reinterpret_cast<ProxyFn>(0x00434A80)(wall);
+            void* px = reinterpret_cast<ProxyFn>(EXE(0x00434A80))(wall);
             if (px && !IsBadReadPtr(px, 0x70)) {
                 uint8_t* pb2 = reinterpret_cast<uint8_t*>(px);
                 Log("[dlc]   PROXY wall=%p proxy=%p +104=%02X +108=%08X (0x4000 = visible bit)",
@@ -1151,7 +1153,7 @@ static bool EnergizeWall(void* eo, uint32_t flagValue, void* ctx, const char* ta
 // its launch (sub_620890, mode 4) raycasts at the target for the wall surface it will run on. This logs
 // every plate use for 8 s after an energize use, with the walls' collision state at that moment, and the
 // Prince's position each frame for the first 3.5 s.
-static const uint32_t VT_INERT_COMPONENT = 0x00D893D8;
+static const uint32_t VT_INERT_COMPONENT = EXE(0x00D893D8);
 static const uint32_t INERT_IN_WORLD     = 237;    // sub_95AF30 sets it once the body is in the world
 static uint32_t g_traceArmAt     = 0;
 static void*    g_traceParams    = nullptr;
@@ -1218,7 +1220,7 @@ static int TracePlateActive(void* entity) {
         uint32_t cnt = *reinterpret_cast<uint32_t*>(b + 0x84) & 0x3FFF;
         for (uint32_t k = 0; cb && k < cnt && k < 64; ++k) {
             uint8_t* c = *reinterpret_cast<uint8_t**>(cb + 4 * k);
-            if (c && *reinterpret_cast<uint32_t*>(c) == 0x00D54350) return c[12];
+            if (c && *reinterpret_cast<uint32_t*>(c) == EXE(0x00D54350)) return c[12];
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { }
     return -1;
@@ -1259,7 +1261,7 @@ static void SafeReleaseFxRef(void** refPtr) {
             if (InterlockedDecrement(reinterpret_cast<volatile LONG*>(r + 1)) == 0) {
                 if ((r[2] & 0xE0FFFFFF) == 0) {
                     typedef void (__thiscall *FreeRefFn)(void* mgr, void* ref);
-                    reinterpret_cast<FreeRefFn>(0x0050E2B0)(reinterpret_cast<void*>(0x00E483B0), r);
+                    reinterpret_cast<FreeRefFn>(EXE(0x0050E2B0))(reinterpret_cast<void*>(EXE(0x00E483B0)), r);
                 }
             }
         }
@@ -1726,7 +1728,7 @@ static void ActivateEntityComponents(void* entity, const char* tag, bool doActiv
                 continue;
             }
             // Diagnostic: dump the Visual component (registered vs unregistered instance of vt 0xD313C8)
-            if (*reinterpret_cast<uint32_t*>(cb) == 0x00D313C8u && g_actLog < 40) {
+            if (*reinterpret_cast<uint32_t*>(cb) == EXE(0x00D313C8) && g_actLog < 40) {
                 char l1[100], l2[100]; l1[0]=l2[0]=0;
                 for (int i = 0; i < 16; ++i) { char t[4]; sprintf(t,"%02X ",cb[i]);      strcat(l1,t); }
                 for (int i = 16; i < 32; ++i){ char t[4]; sprintf(t,"%02X ",cb[i]);      strcat(l2,t); }
@@ -1796,7 +1798,7 @@ static void DumpEntityBytes(const char* what, void* e) {
 //       sub_A75FC0(ev, sub_D41C18(id) + 72)              // PC: sub_8839D0(sub_91DAF0(id) + 60)
 // PC's sub_A0CCD0 already appends to dword_F38510 (lock unk_F38520), so sub_8839D0 only notifies.
 // Each step is guarded separately.
-static void* const     PCF_REF_MGR       = reinterpret_cast<void*>(0x00E483B0);
+static void* const     PCF_REF_MGR       = reinterpret_cast<void*>(EXE(0x00E483B0));
 
 #define PORT_STEP(name, expr)                                                        \
     __try { expr; }                                                                  \
@@ -1833,7 +1835,7 @@ static void EnergizeControl(void* plateEntity) {
             got = true;
         }
         uint16_t glo = 0, ghi = 0;
-        void* st = reinterpret_cast<StageGlobalFn>(0x00840AB0)();
+        void* st = reinterpret_cast<StageGlobalFn>(EXE(0x00840AB0))();
         if (st) {
             glo = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(st) + 100);
             ghi = *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(st) + 102);
@@ -1844,8 +1846,8 @@ static void EnergizeControl(void* plateEntity) {
             passes ? "PASSES the gate" : "EXCLUDED by the gate");
 
         typedef void* (__thiscall *MakeRefFn2)(void* self, void* entity);
-        void* const REF_MGR = reinterpret_cast<void*>(0x00E483B0);
-        void* r = reinterpret_cast<MakeRefFn2>(0x00513AD0)(REF_MGR, plateEntity);
+        void* const REF_MGR = reinterpret_cast<void*>(EXE(0x00E483B0));
+        void* r = reinterpret_cast<MakeRefFn2>(EXE(0x00513AD0))(REF_MGR, plateEntity);
         if (!r) { Log("[dlc] CONTROL: could not make a ref to the plate"); return; }
         _InterlockedExchangeAdd(reinterpret_cast<volatile LONG*>(
             reinterpret_cast<uint8_t*>(r) + 4), 1);      // hold it; deliberately never released
@@ -1969,9 +1971,9 @@ static void EnergizeTickImpl() {
 // MagicPlateRebound's Init, which does not know +0x20/+0x24, so the two FX were freed 63 ms after
 // creation. We take the claim for the session, before the load: the loader's skip test reads
 // *handle, not the count, so the create still runs and the release goes 2 -> 1.
-static const uintptr_t ADDR_REF_MANAGER = 0x00E483B0;   // confirmed: sub_513B60's `this + 120h`
+static const uintptr_t ADDR_REF_MANAGER = EXE(0x00E483B0);   // confirmed: sub_513B60's `this + 120h`
                                                         // is the shared null ref at 0xE484D0
-static const uintptr_t ADDR_GET_HANDLE  = 0x00513B60;   // __thiscall(refMgr, uid, obj) -> handle
+static const uintptr_t ADDR_GET_HANDLE  = EXE(0x00513B60);   // __thiscall(refMgr, uid, obj) -> handle
                                                         // (retn 8; bumps handle+4 for the caller)
 static bool g_fxPinned = false;
 
@@ -2058,8 +2060,8 @@ static void EnergizeFxRegistryWatch() {
 //   sub_86AB80:  83 EC 0C            sub esp, 0Ch
 //                8B 44 24 14         mov eax, [esp+14h]
 //                57                  push edi            = 8 bytes, whole instructions
-static const uintptr_t ADDR_SUB_86AB80 = 0x0086AB80;
-static uintptr_t g_ret86AB88 = 0x0086AB88;
+static const uintptr_t ADDR_SUB_86AB80 = EXE(0x0086AB80);
+static uintptr_t g_ret86AB88 = EXE(0x0086AB88);
 
 extern "C" void __cdecl EntityActivateProbe(void* ent, int mode, uint32_t th, int bit, void* ret) {
     if (!g_energizeEnabled) return;
@@ -2122,14 +2124,14 @@ static void PlateToggleTick() {
     static int s_currentPlateState = -1;
     typedef void* (__cdecl* GetPowersMgrFn)(int);
     typedef void (__thiscall* ActPlatesFn)(void*, int, int);
-    void* pm = reinterpret_cast<GetPowersMgrFn>(0x006CAE20)(0);
+    void* pm = reinterpret_cast<GetPowersMgrFn>(EXE(0x006CAE20))(0);
     if (!pm) { s_currentPlateState = -1; return; }      // leaving the world / loading
     if (g_togglePlates > 1 || static_cast<int>(g_togglePlates) == s_currentPlateState) return;
     s_currentPlateState = static_cast<int>(g_togglePlates);
     __try {
         g_inOurPlateCall = true;
-        reinterpret_cast<ActPlatesFn>(0x006E5E40)(pm, 1, s_currentPlateState ? 1 : 0);
-        reinterpret_cast<ActPlatesFn>(0x006E5E40)(pm, 6, s_currentPlateState ? 1 : 0);
+        reinterpret_cast<ActPlatesFn>(EXE(0x006E5E40))(pm, 1, s_currentPlateState ? 1 : 0);
+        reinterpret_cast<ActPlatesFn>(EXE(0x006E5E40))(pm, 6, s_currentPlateState ? 1 : 0);
         g_inOurPlateCall = false;
         Log("[dlc] TOGGLE PLATES: type 1 and 6 set to %d (Cheat Engine)", s_currentPlateState);
     } __except (EXCEPTION_EXECUTE_HANDLER) {

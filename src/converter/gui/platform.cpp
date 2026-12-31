@@ -61,7 +61,7 @@ std::string pick_folder(void* owner, const wchar_t* title, const std::string& st
     return result;
 }
 
-std::string find_steam_game() {
+static std::string find_steam_game() {
     char buf[MAX_PATH] = {};
     DWORD size = sizeof(buf);
     if (RegGetValueA(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS)
@@ -84,6 +84,20 @@ std::string find_steam_game() {
         if (fs::exists(game / "PrinceOfPersia_Launcher.exe", ec)) return game.string();
     }
     return {};
+}
+
+static std::string find_gog_game() {
+    char buf[MAX_PATH] = {};
+    DWORD size = sizeof(buf);
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\GOG.com\\Games\\1207659109", "path", RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS)
+        return {};
+    std::error_code ec;
+    return fs::exists(fs::path(buf) / "Prince of Persia.exe", ec) ? buf : std::string();
+}
+
+std::string find_game() {
+    const std::string steam = find_steam_game();
+    return steam.empty() ? find_gog_game() : steam;
 }
 
 void capture_stdio(std::function<void(std::string)> sink) {

@@ -39,7 +39,7 @@ __declspec(naked) void Sub473C00Hook() {
 // memcpy in chunks of at most 0x10480, Unlock (+76). sub_C96950 takes numBytes from the sound
 // descriptor and src from soundDataTable[a4[18]].ptr + offset. Logs every fill whose source runs past
 // its committed region (VirtualQuery), the condition the memcpy faults on (0xB1BC2D).
-static uintptr_t g_resumeCB1330 = 0x00CB1336;   // 83 EC 14 8B 41 68 = 6 displaced bytes
+static uintptr_t g_resumeCB1330 = EXE(0x00CB1336);   // 83 EC 14 8B 41 68 = 6 displaced bytes
 
 static int g_nullFillCount2 = 0;
 
@@ -162,7 +162,7 @@ __declspec(naked) void SubCB1330Hook() {
 }
 
 typedef void (*FreeFn_t)(void* ptr, int a2, int a3, int a4);
-static FreeFn_t g_EngineFree = reinterpret_cast<FreeFn_t>(0x00CDE510);
+static FreeFn_t g_EngineFree = reinterpret_cast<FreeFn_t>(EXE(0x00CDE510));
 
 extern "C" void __cdecl SubCB0B00Safe(void* self) {
     if (!self || IsBadWritePtr(self, 28)) return;
@@ -215,7 +215,7 @@ __declspec(naked) void SubCB0B00Hook() {
 // Lock) the path at 0xC968E5 destroys and frees it, then sub_C95410 -> sub_CB0B00 destroys
 // channel+0x18 again. After the path frees the buffer, channel+0x18 is cleared.
 // Displaced: 8B 7C 24 44 (mov edi,[esp+44h] = the channel)  83 C4 18 (add esp,18h).
-static uintptr_t g_resumeC96907 = 0x00C96907;
+static uintptr_t g_resumeC96907 = EXE(0x00C96907);
 
 __declspec(naked) void SubC965C0FailHook() {
     __asm {
@@ -231,11 +231,11 @@ __declspec(naked) void SubC965C0FailHook() {
 
 static void PatchC965C0DoubleFree() {
     static const uint8_t kExpect[7] = { 0x8B, 0x7C, 0x24, 0x44, 0x83, 0xC4, 0x18 };
-    if (memcmp(reinterpret_cast<void*>(0x00C96900), kExpect, 7) != 0) {
+    if (memcmp(reinterpret_cast<void*>(EXE(0x00C96900)), kExpect, 7) != 0) {
         Log("[dlc] sub_C965C0 failure path: unexpected bytes at 00C96900 -- double-free fix not installed");
         return;
     }
-    PatchJmp(0x00C96900, &SubC965C0FailHook, 7, "sub_C965C0 failure path (clear channel+0x18 after freeing the buffer)");
+    PatchJmp(EXE(0x00C96900), &SubC965C0FailHook, 7, "sub_C965C0 failure path (clear channel+0x18 after freeing the buffer)");
 }
 
 // GoDuelData teardown guard (quit crash). sub_50E2B0 -> sub_846B20 -> sub_6556F0 -> sub_655A60 ->
@@ -328,7 +328,7 @@ __declspec(naked) void GddBlockCloneHook() {
 // element (`(**el)(el, 0)`, then free); GoDuelData's destructor (sub_7FFA20) runs it on the same
 // lists. Elements whose vt[0] is not live code are logged and nulled first (the original skips
 // nulls).
-static uintptr_t g_darResume = 0x008C0169;
+static uintptr_t g_darResume = EXE(0x008C0169);
 extern "C" void __stdcall OwnedListPrefilter(uint32_t list) {
     uint32_t data = 0, packed = 0;
     if (!ChargeReadU32(list, &data) || !ChargeReadU32(list + 4, &packed) || !data) return;
@@ -375,36 +375,36 @@ static void PatchBootProbes() {
     PatchC965C0DoubleFree();
     {   // GoDuelData vt[8] guard (see above): verify sub_7DBF50's head before taking it over
         static const uint8_t kGddHead[10] = { 0x51, 0x55, 0x56, 0x57, 0x8D, 0xB9, 0xC8, 0x00, 0x00, 0x00 };
-        if (memcmp(reinterpret_cast<void*>(0x007DBF50), kGddHead, 10) == 0)
-            PatchJmp(0x007DBF50, &GoDuelDataUninitHook, 10, "sub_7DBF50 (GoDuelData vt[8], quit guard)");
+        if (memcmp(reinterpret_cast<void*>(EXE(0x007DBF50)), kGddHead, 10) == 0)
+            PatchJmp(EXE(0x007DBF50), &GoDuelDataUninitHook, 10, "sub_7DBF50 (GoDuelData vt[8], quit guard)");
         else
             Log("[quit] sub_7DBF50: unexpected bytes -- GoDuelData guard not installed");
     }
     {   // owned-list destroy pre-filter (quit crash, second site)
         static const uint8_t kDarHead[9] = { 0x51, 0x8B, 0x41, 0x04, 0x25, 0xFF, 0x3F, 0x00, 0x00 };
-        if (memcmp(reinterpret_cast<void*>(0x008C0160), kDarHead, 9) == 0)
-            PatchJmp(0x008C0160, &OwnedListDestroyHook, 9, "sub_8C0160 (owned-list destroy, dead-element filter)");
+        if (memcmp(reinterpret_cast<void*>(EXE(0x008C0160)), kDarHead, 9) == 0)
+            PatchJmp(EXE(0x008C0160), &OwnedListDestroyHook, 9, "sub_8C0160 (owned-list destroy, dead-element filter)");
         else
             Log("[quit] sub_8C0160: unexpected bytes -- owned-list filter not installed");
     }
     {   // [gdd] block-clone probe (diagnostic)
         static const uint8_t kBlkHead[8] = { 0x53, 0x55, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x14 };
-        if (memcmp(reinterpret_cast<void*>(0x007FFD30), kBlkHead, 8) == 0) {
+        if (memcmp(reinterpret_cast<void*>(EXE(0x007FFD30)), kBlkHead, 8) == 0) {
             g_gddBlkTramp = static_cast<uint8_t*>(VirtualAlloc(nullptr, 16, MEM_COMMIT | MEM_RESERVE,
                                                                PAGE_EXECUTE_READWRITE));
             if (g_gddBlkTramp) {
                 memcpy(g_gddBlkTramp, kBlkHead, 8);
                 g_gddBlkTramp[8] = 0xE9;
                 *reinterpret_cast<int32_t*>(g_gddBlkTramp + 9) =
-                    static_cast<int32_t>(0x007FFD38 - (reinterpret_cast<uintptr_t>(g_gddBlkTramp) + 13));
-                PatchJmp(0x007FFD30, &GddBlockCloneHook, 8, "sub_7FFD30 (GoDuelData block clone probe)");
+                    static_cast<int32_t>(EXE(0x007FFD38) - (reinterpret_cast<uintptr_t>(g_gddBlkTramp) + 13));
+                PatchJmp(EXE(0x007FFD30), &GddBlockCloneHook, 8, "sub_7FFD30 (GoDuelData block clone probe)");
             }
         }
     }
     PatchJmp(ADDR_SUB_407150, &Sub407150Hook,      5, "sub_407150 (world load)");
-    PatchJmp(0x00CB1330, &SubCB1330Hook, 6, "sub_CB1330 (DirectSound fill)");
-    PatchJmp(0x00CB0B00, &SubCB0B00Hook, 7, "sub_CB0B00 (audio channel destructor)");
-    PatchJmp(0x00473C00, &Sub473C00Hook, 7, "sub_473C00 (in-place embedded)");
+    PatchJmp(EXE(0x00CB1330), &SubCB1330Hook, 6, "sub_CB1330 (DirectSound fill)");
+    PatchJmp(EXE(0x00CB0B00), &SubCB0B00Hook, 7, "sub_CB0B00 (audio channel destructor)");
+    PatchJmp(EXE(0x00473C00), &Sub473C00Hook, 7, "sub_473C00 (in-place embedded)");
     PatchJmp(ADDR_SUB_96AD80, &Sub96AD80Hook,      6, "sub_96AD80 (name lookup)");
     PatchJmp(ADDR_SUB_9CA650, &Sub9CA650EntryHook, 8, "sub_9CA650 (registry deser)");
     PatchJmp(ADDR_SUB_956C60_FWD, &WorldDeserHook, 5, "sub_956C60 (World::Deserialize)");
@@ -423,7 +423,7 @@ static void PatchBootProbes() {
 //     return (*(*(void**)*a2 + 8))(*a2, this);   // slot 2 = Deserialize
 // so nested objects are inline [uid][typehash][body]. At entry ecx is the stream (stream[4] =
 // cursor); the last N pairs are kept in a ring and dumped on demand.
-static uintptr_t g_resume515B50 = 0x00515B55;
+static uintptr_t g_resume515B50 = EXE(0x00515B55);
 
 struct NestPair { uint32_t uid, th; };
 static NestPair g_nestRing[48];
@@ -515,7 +515,7 @@ __declspec(naked) void NestedObjectHook() {
 
 // Diagnostic: sub_509C50(typehash, uid), construct-or-find by uid; logs World-typed requests.
 // Args on the stack: [esp+4] typehash, [esp+8] uid.
-static uintptr_t g_resume509C50 = 0x00509C55;
+static uintptr_t g_resume509C50 = EXE(0x00509C55);
 
 extern "C" void __cdecl LogConstructByUid(uint32_t typehash, uint32_t uid) {
     static int worldHits = 0;
@@ -549,7 +549,7 @@ __declspec(naked) void ConstructByUidHook() {
 // Diagnostic: cursor tracer for the World resource. sub_40C070(stream@ecx, out, count) is the u32
 // read; only cursors inside the World resource's byte range (captured by LogWorldDeser2) are
 // recorded, to compare against the converter's field offsets.
-static uintptr_t g_resume40C070 = 0x0040C076;
+static uintptr_t g_resume40C070 = EXE(0x0040C076);
 static uintptr_t g_worldLo = 0, g_worldHi = 0;
 static uint32_t  g_curLog[400];
 static int       g_curN = 0;
@@ -592,7 +592,7 @@ __declspec(naked) void CursorHook() {
 
 // Diagnostic: World::Deserialize (sub_956C60, World slot 2, descriptor 0xEB53B8). Logs where the
 // cursor is. Stream layout: a2[4] cursor, a2[5] end, a2[1] allocator.
-static uintptr_t g_resume956C60 = 0x00956C65;
+static uintptr_t g_resume956C60 = EXE(0x00956C65);
 
 void DumpNestRing(const char* why);
 
@@ -751,16 +751,16 @@ static uint8_t g_slot4BigFile[408] = {};
 static bool g_slot3BigFileInit = false;
 static bool g_slot4BigFileInit = false;
 
-static const uintptr_t ADDR_SUB_AC7880         = 0x00AC7880; // __thiscall mount(slot, name)
-static const uintptr_t ADDR_MOUNT_CALL         = 0x00AC8D7F; // call sub_AC7880 (slot 2)
-static const uintptr_t ADDR_CUR_LANG_ID        = 0x0051F1F0; // __cdecl int currentLanguage()
-static const uintptr_t ADDR_LANG_SUFFIX        = 0x0051F230; // __cdecl const char* suffix(int)
-static const uintptr_t ADDR_SUB_AE04F0         = 0x00AE04F0; // __stdcall void* OpenReader(const char* path)
-static const uintptr_t ADDR_SUB_51B0E0         = 0x0051B0E0; // __thiscall void* ConstructBigFile(void* mem, const char* name, char flag)
-static const uintptr_t ADDR_SUB_4EAEE0         = 0x004EAEE0; // __thiscall bool CloseSyncHandle(void* pHandle)
-static const uintptr_t ADDR_PROBE_LOOKUP_CALL  = 0x00AC752C; // call sub_509BD0 in sub_AC7500
-static const uintptr_t ADDR_ALLOC_LOOKUP_CALL  = 0x00AC87B0; // call sub_509BD0 in sub_AC8740
-static const uintptr_t ADDR_READER_LOOKUP_SITE = 0x00AC84B2; // 7 bytes: mov ecx, [edi+4]; mov ecx, [eax+ecx*4+0Ch] in sub_AC84A0
+static const uintptr_t ADDR_SUB_AC7880         = EXE(0x00AC7880); // __thiscall mount(slot, name)
+static const uintptr_t ADDR_MOUNT_CALL         = EXE(0x00AC8D7F); // call sub_AC7880 (slot 2)
+static const uintptr_t ADDR_CUR_LANG_ID        = EXE(0x0051F1F0); // __cdecl int currentLanguage()
+static const uintptr_t ADDR_LANG_SUFFIX        = EXE(0x0051F230); // __cdecl const char* suffix(int)
+static const uintptr_t ADDR_SUB_AE04F0         = EXE(0x00AE04F0); // __stdcall void* OpenReader(const char* path)
+static const uintptr_t ADDR_SUB_51B0E0         = EXE(0x0051B0E0); // __thiscall void* ConstructBigFile(void* mem, const char* name, char flag)
+static const uintptr_t ADDR_SUB_4EAEE0         = EXE(0x004EAEE0); // __thiscall bool CloseSyncHandle(void* pHandle)
+static const uintptr_t ADDR_PROBE_LOOKUP_CALL  = EXE(0x00AC752C); // call sub_509BD0 in sub_AC7500
+static const uintptr_t ADDR_ALLOC_LOOKUP_CALL  = EXE(0x00AC87B0); // call sub_509BD0 in sub_AC8740
+static const uintptr_t ADDR_READER_LOOKUP_SITE = EXE(0x00AC84B2); // 7 bytes: mov ecx, [edi+4]; mov ecx, [eax+ecx*4+0Ch] in sub_AC84A0
 
 typedef void* (__stdcall* OpenReaderFn)(const char* path);
 typedef void* (__thiscall* ConstructBigFileFn)(void* mem, const char* name, char flag);

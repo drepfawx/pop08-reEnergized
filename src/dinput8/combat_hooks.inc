@@ -11,7 +11,7 @@ __declspec(naked) void FmResetHook() {
 }
 
 static void PatchFmResetHook() {
-    uint8_t* p = reinterpret_cast<uint8_t*>(0x00816450);
+    uint8_t* p = reinterpret_cast<uint8_t*>(EXE(0x00816450));
     static const uint8_t want[9] = { 0x55, 0x8B,0xEC, 0x83,0xE4,0xF0, 0x83,0xEC,0x14 };
     if (memcmp(p, want, 9) != 0) {
         Log("[spawn] FM reset hook: unexpected bytes at 00816450 -- not patching");
@@ -19,7 +19,7 @@ static void PatchFmResetHook() {
     }
     DWORD old;
     if (!VirtualProtect(p, 9, PAGE_EXECUTE_READWRITE, &old)) return;
-    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&FmResetHook) - (0x00816450 + 5));
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&FmResetHook) - (EXE(0x00816450) + 5));
     p[0] = 0xE9;
     memcpy(p + 1, &rel, 4);
     for (int i = 5; i < 9; ++i) p[i] = 0x90;
@@ -45,18 +45,18 @@ static void PatchFmResetHook() {
 //              X360 rec+844 (DuelPackAddon) is PC rec+0x248 (chargeclash/engine.h, measured);
 //              sub_826EC360 = +2760, sub_826EC310 = +2740; sub_826E9F60 <-> sub_7DDDC0,
 //              sub_826CE078 <-> sub_7CCEF0. PC DArray counts are packed & 0x3FFF.
-static const uintptr_t ADDR_STRUGGLE_VALIDATE = 0x0069377B;   // mov bl,al / test bl,bl / jz 6937C6
-static const uintptr_t ADDR_STRUGGLE_ENT_DEF  = 0x006BC266;   // cmp [esi+5Ch],0 / jz 6BC279
-static const uintptr_t ADDR_STRUGGLE_ENT_ATT  = 0x006BC2BA;   // cmp [esi+5Ch],0 / jz 6BC2D1
-static uintptr_t g_svElikaLookup = 0x00693781, g_svNoElika   = 0x006937C6;
-static uintptr_t g_seDefPlay     = 0x006BC282, g_seDefAlt    = 0x006BC26C, g_seDefBase = 0x006BC279;
-static uintptr_t g_seAttPlay     = 0x006BC2DE, g_seAttAlt    = 0x006BC2C0, g_seAttBase = 0x006BC2D1;
+static const uintptr_t ADDR_STRUGGLE_VALIDATE = EXE(0x0069377B);   // mov bl,al / test bl,bl / jz 6937C6
+static const uintptr_t ADDR_STRUGGLE_ENT_DEF  = EXE(0x006BC266);   // cmp [esi+5Ch],0 / jz 6BC279
+static const uintptr_t ADDR_STRUGGLE_ENT_ATT  = EXE(0x006BC2BA);   // cmp [esi+5Ch],0 / jz 6BC2D1
+static uintptr_t g_svElikaLookup = EXE(0x00693781), g_svNoElika   = EXE(0x006937C6);
+static uintptr_t g_seDefPlay     = EXE(0x006BC282), g_seDefAlt    = EXE(0x006BC26C), g_seDefBase = EXE(0x006BC279);
+static uintptr_t g_seAttPlay     = EXE(0x006BC2DE), g_seAttAlt    = EXE(0x006BC2C0), g_seAttBase = EXE(0x006BC2D1);
 
 static bool StruggleIsAddonPack(uint32_t pack) {
     if (!pack || IsBadReadPtr(reinterpret_cast<void*>(pack), 2780)) return false;
     void* vp = *reinterpret_cast<void**>(pack);
     if (g_duelPackAddonVtable && vp == g_duelPackAddonVtable) return true;
-    if (g_dpaVptr && vp == g_dpaVptr && vp != reinterpret_cast<void*>(0x00D6D204)) return true;
+    if (g_dpaVptr && vp == g_dpaVptr && vp != reinterpret_cast<void*>(EXE(0x00D6D204))) return true;
     for (int i = 0; i < g_duelPackN; ++i) if (g_duelPacks[i] == reinterpret_cast<void*>(pack)) return true;
     return false;
 }
@@ -105,8 +105,8 @@ extern "C" uint32_t __cdecl StruggleAddonAction(uint32_t st, uint32_t attacker) 
             return 0;
         }
         uint32_t fm = *reinterpret_cast<uint32_t*>(st + 4);
-        ent = reinterpret_cast<EseThis0>(0x007CCEF0)(fm);
-        act = reinterpret_cast<EseThis1>(0x007DDDC0)(elem + 8, ent);
+        ent = reinterpret_cast<EseThis0>(EXE(0x007CCEF0))(fm);
+        act = reinterpret_cast<EseThis1>(EXE(0x007DDDC0))(elem + 8, ent);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[struggle] %s lookup FAULTED (code %08X) st=%08x rec=%08x pack=%08x -- pack action",
             side, GetExceptionCode(), st, rec, pack);
@@ -221,8 +221,8 @@ static void PatchStruggleNoElika() {
 // fights. Without it every Elika hit queued weak state 4 locked; the record's state change asks the
 // duel for transition 0x19 (sub_80FD70 -> slot 75), which leaves the pair-hit state (+0x2040) for the
 // fight root and its idle enter sub_811A10, so the stumble was cut off in the frame it started.
-static const uintptr_t ADDR_ELIKA_WEAK_SEND = 0x008030D6;   // mov edi,[esi+6Ch] / cmp edi,ebp / jz 803106
-static uintptr_t g_ewSend = 0x008030DD, g_ewSkip = 0x00803106;
+static const uintptr_t ADDR_ELIKA_WEAK_SEND = EXE(0x008030D6);   // mov edi,[esi+6Ch] / cmp edi,ebp / jz 803106
+static uintptr_t g_ewSend = EXE(0x008030DD), g_ewSkip = EXE(0x00803106);
 
 extern "C" int __stdcall ElikaWeakAllowed(uint32_t duel) {
     if (!g_fmDlcBytes[5]) return 1;
@@ -283,7 +283,7 @@ static void PatchElikaNoWeak() {
 // redirected to InvulListStub, which answers "listed" while the flag is set, so the whole guarded block
 // is skipped exactly as on X360. Hit type 16 has no list test; its damage call goes to InvulDamageStub.
 // Set by all three DLC_11 Mourning King fights.
-static uintptr_t g_sub7DF010 = 0x007DF010, g_sub7F8CC0 = 0x007F8CC0;
+static uintptr_t g_sub7DF010 = EXE(0x007DF010), g_sub7F8CC0 = EXE(0x007F8CC0);
 
 __declspec(naked) void InvulListStub() {
     __asm {
@@ -323,10 +323,10 @@ static bool RedirectCall(uintptr_t at, uintptr_t expect, void* stub) {
 static void PatchInvulnerableEnemy() {
     struct Site { uintptr_t at, expect; void* stub; };
     const Site sites[] = {
-        { 0x0082948D, 0x007DF010, &InvulListStub },     // event 43
-        { 0x007FF425, 0x007DF010, &InvulListStub },     // hit type 1
-        { 0x007FF0FF, 0x007DF010, &InvulListStub },     // damage over time
-        { 0x007FF3AD, 0x007F8CC0, &InvulDamageStub },   // hit type 16
+        { EXE(0x0082948D), EXE(0x007DF010), &InvulListStub },     // event 43
+        { EXE(0x007FF425), EXE(0x007DF010), &InvulListStub },     // hit type 1
+        { EXE(0x007FF0FF), EXE(0x007DF010), &InvulListStub },     // damage over time
+        { EXE(0x007FF3AD), EXE(0x007F8CC0), &InvulDamageStub },   // hit type 16
     };
     for (const Site& s : sites) {
         const uint8_t* p = reinterpret_cast<const uint8_t*>(s.at);
@@ -347,8 +347,8 @@ static void PatchInvulnerableEnemy() {
 // GooStruggle and Goo as a plain return; PC's switch (cmp 10h / ja) sends it to the default branch,
 // which banks the amount in rec+1376 for event 43, sets the hit flag and timers and restarts the
 // state timer. The clash's own outcome (WonClash / the loser's stun) is all console does with it.
-static const uintptr_t ADDR_HIT_SWITCH = 0x007FF35E;   // cmp eax,10h / push ebp / ja 007FF550
-static uintptr_t g_hsDispatch = 0x007FF368, g_hsDefault = 0x007FF550, g_hsReturn = 0x007FF3B2;
+static const uintptr_t ADDR_HIT_SWITCH = EXE(0x007FF35E);   // cmp eax,10h / push ebp / ja 007FF550
+static uintptr_t g_hsDispatch = EXE(0x007FF368), g_hsDefault = EXE(0x007FF550), g_hsReturn = EXE(0x007FF3B2);
 
 extern "C" void __cdecl ClashHitNote(uint32_t rec) {
     static int n = 0;
@@ -406,9 +406,9 @@ static void PatchClashHitIgnore() {
 // the stale mark takes the duel to the root and its idle enter sub_811A10 in the same frame: no
 // stumble, health untouched. Clearing the mark on entry keeps a check made during THIS hit valid and
 // drops one left over from an earlier hit. DLC enemies only (pack IsA DuelPackAddon).
-static const uintptr_t ADDR_PAIR_HIT_ENTER = 0x00802EB0;     // sub esp,60h / push ebx / push ebp / push esi
-static uintptr_t g_phResume = 0x00802EB6;
-static const uint32_t PH_SWITCH_TRANS = 0x20E0, VT_HSM_TRANSITION = 0x00D48A18;
+static const uintptr_t ADDR_PAIR_HIT_ENTER = EXE(0x00802EB0);     // sub esp,60h / push ebx / push ebp / push esi
+static uintptr_t g_phResume = EXE(0x00802EB6);
+static const uint32_t PH_SWITCH_TRANS = 0x20E0, VT_HSM_TRANSITION = EXE(0x00D48A18);
 
 extern "C" void __stdcall PairHitEnterNote(uint32_t duel) {
     __try {
@@ -467,10 +467,10 @@ static void PatchPairHitStaleSwitch() {
 // The guard clears +428 synchronously when it still holds this clip's set; the engine's own
 // clear is a queued event (sub_883A10) that would land after the free.
 static volatile LONG g_princeAbilityData = 0;   // last BhvPrinceData the handler resolved
-static uintptr_t g_abilityHandlerResume = 0x00695C84;
-static const uintptr_t ADDR_ABILITY_HANDLER_PROBE = 0x00695C7D;   // after `call edx` (vt[240])
-static const uintptr_t ADDR_ABILITYCLIP_VT = 0x00D4F3C8;
-static const uintptr_t VT_BHVPRINCEDATA = 0x00D5030C;
+static uintptr_t g_abilityHandlerResume = EXE(0x00695C84);
+static const uintptr_t ADDR_ABILITY_HANDLER_PROBE = EXE(0x00695C7D);   // after `call edx` (vt[240])
+static const uintptr_t ADDR_ABILITYCLIP_VT = EXE(0x00D4F3C8);
+static const uintptr_t VT_BHVPRINCEDATA = EXE(0x00D5030C);
 
 __declspec(naked) void AbilityHandlerDataProbe() {
     __asm {
@@ -502,7 +502,7 @@ extern "C" uint32_t __fastcall AbilityClipDestroy(uint32_t self, uint32_t) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[ability] destroy guard FAULTED (code %08X) clip=%08x", GetExceptionCode(), self);
     }
-    return reinterpret_cast<EseThis0>(0x00652DF0)(self);
+    return reinterpret_cast<EseThis0>(EXE(0x00652DF0))(self);
 }
 
 static void AbilityClipLog(const char* what, uint32_t self) {
@@ -521,12 +521,12 @@ static void AbilityClipLog(const char* what, uint32_t self) {
 }
 
 extern "C" void __fastcall AbilityClipStart(uint32_t self, uint32_t) {
-    reinterpret_cast<void (__thiscall*)(uint32_t)>(0x00679190)(self);
+    reinterpret_cast<void (__thiscall*)(uint32_t)>(EXE(0x00679190))(self);
     AbilityClipLog("START", self);
 }
 
 extern "C" void __fastcall AbilityClipEnd(uint32_t self, uint32_t) {
-    reinterpret_cast<void (__thiscall*)(uint32_t)>(0x00679210)(self);
+    reinterpret_cast<void (__thiscall*)(uint32_t)>(EXE(0x00679210))(self);
     AbilityClipLog("END", self);
 }
 
@@ -558,7 +558,7 @@ static void PatchAbilityClipGuard() {
     static const uint8_t kProbe[7] = { 0x8B,0x54,0x24,0x04, 0x8B,0x4A,0x18 };
     uint32_t* vt = reinterpret_cast<uint32_t*>(ADDR_ABILITYCLIP_VT);
     if (memcmp(reinterpret_cast<void*>(ADDR_ABILITY_HANDLER_PROBE), kProbe, 7) != 0 ||
-        vt[8] != 0x00652DF0u || vt[22] != 0x00679190u || vt[23] != 0x00679210u) {
+        vt[8] != EXE(0x00652DF0) || vt[22] != EXE(0x00679190) || vt[23] != EXE(0x00679210)) {
         Log("[ability] AbilitySetClip guard NOT installed: unexpected bytes/vtable");
         return;
     }
@@ -576,9 +576,9 @@ static void PatchAbilityClipGuard() {
     VirtualProtect(vt, 96, old, &old);
     // sub_658200 -> AbilityPairQuery (jmp at the entry; the function is 0x39 bytes, self-contained)
     static const uint8_t kPair[6] = { 0x8B,0x01, 0x85,0xC0, 0x75,0x06 };
-    uint8_t* q = reinterpret_cast<uint8_t*>(0x00658200);
+    uint8_t* q = reinterpret_cast<uint8_t*>(EXE(0x00658200));
     if (memcmp(q, kPair, 6) == 0 && VirtualProtect(q, 5, PAGE_EXECUTE_READWRITE, &old)) {
-        const int32_t r2 = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&AbilityPairQuery) - (0x00658200 + 5));
+        const int32_t r2 = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&AbilityPairQuery) - (EXE(0x00658200) + 5));
         q[0] = 0xE9; memcpy(q + 1, &r2, 4);
         VirtualProtect(q, 5, old, &old);
     } else {
@@ -604,7 +604,7 @@ static void AddDlcGraphStates(int* reg) {
         { 150, 312 }, { 312, 313 }, { 312, 315 }, { 312, 314 },
         { 150, 317 }, { 317, 318 }, { 317, 320 }, { 317, 321 }, { 317, 319 }, { 317, 322 },
     };
-    const auto AddChild = reinterpret_cast<GraphTreeAddChildFn>(0x005EB9D0);
+    const auto AddChild = reinterpret_cast<GraphTreeAddChildFn>(EXE(0x005EB9D0));
     for (const auto& e : kEdges) AddChild(reg, &e[0], &e[1]);
 
     // X360 adds 316 right after 267; sub_5EB9D0 appends, so move it back into that slot.
@@ -632,16 +632,16 @@ static void AddDlcGraphStates(int* reg) {
 }
 
 static void __fastcall GraphTreeBuildHook(int* reg, int /*edx*/) {
-    reinterpret_cast<GraphTreeBuildFn>(0x00605A70)(reg);
+    reinterpret_cast<GraphTreeBuildFn>(EXE(0x00605A70))(reg);
     AddDlcGraphStates(reg);
 }
 
 static void PatchGraphTreeBuild() {
-    const uintptr_t site = 0x0063B134;
+    const uintptr_t site = EXE(0x0063B134);
     uint8_t* p = reinterpret_cast<uint8_t*>(site);
     int32_t rel;
     memcpy(&rel, p + 1, 4);
-    if (p[0] != 0xE8 || site + 5 + rel != 0x00605A70) {
+    if (p[0] != 0xE8 || site + 5 + rel != EXE(0x00605A70)) {
         Log("[graph] CGST tree: unexpected call at 0063B134 -- not patching");
         return;
     }

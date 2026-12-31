@@ -1,11 +1,11 @@
 static void DuelProbeTick() {
     static bool done = false;
     if (done) return;
-    void* reg = *reinterpret_cast<void**>(0x00F0E864);
+    void* reg = *reinterpret_cast<void**>(EXE(0x00F0E864));
     if (!reg) return;
     typedef void* (__thiscall *FindByUidFn)(void*, uint32_t);
     void* ent = nullptr;
-    __try { ent = reinterpret_cast<FindByUidFn>(0x00534F20)(reg, 0x8DF08066u); }
+    __try { ent = reinterpret_cast<FindByUidFn>(EXE(0x00534F20))(reg, 0x8DF08066u); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     if (!ent || IsBadReadPtr(ent, 272)) return;
     done = true;
@@ -77,7 +77,7 @@ static void DuelProbeTick() {
 // The component is found as sub_86B320 does: walk the component DArray at +128, get each descriptor
 // through slot 5, and take the one whose RTTI interval [desc+100, desc+102] lies inside
 // CharacterBehavior's (descriptor cell 0xE8D66C). The intervals are assigned at registration.
-static const uintptr_t ADDR_CHARBHV_CELL = 0x00E8D66C;   // -> CharacterBehavior class descriptor
+static const uintptr_t ADDR_CHARBHV_CELL = EXE(0x00E8D66C);   // -> CharacterBehavior class descriptor
 static const uint32_t  OFF_CBD_DUELPACK  = 112;
 
 static bool g_noMkDuel = false;
@@ -299,7 +299,7 @@ static void ChargeDumpComponents(uint32_t ent) {
     }
 }
 
-static const uint32_t  VT_ACTIONCOMPONENT  = 0x00D940C8;
+static const uint32_t  VT_ACTIONCOMPONENT  = EXE(0x00D940C8);
 
 // the entity's ActionComponent, found by vtable in the component DArray at +128
 static uint32_t ChargeTypeHash(uint32_t obj);
@@ -385,7 +385,7 @@ static void ChargeNoteParticipant(uint32_t ent, uint32_t bhv, uint32_t pack) {
 // {id, action} table (block+24, count block+28 & 0x3FFF) over the DArray at moveset+0x2C/+0x30, then
 // the reference DArray at moveset+0x10/+0x14. An unknown id silently plays nothing. The DLC's
 // AdditionalActionBlocks belong in the moveset (ActionComponent+0x18 -> resolved -> +0x54).
-static const uintptr_t ADDR_ACTION_LOOKUP = 0x00A22A50;   // __thiscall(moveset, id) -> action
+static const uintptr_t ADDR_ACTION_LOOKUP = EXE(0x00A22A50);   // __thiscall(moveset, id) -> action
 typedef uint32_t (__thiscall* ActionLookupFn)(void* moveset, uint32_t id);
 
 // resolve a reference as the engine does: obj if the resolved bit is set, else 0
@@ -475,7 +475,7 @@ static uint32_t ObjUidOf(uint32_t obj) {
         uint32_t packed = 0, pages = 0, page = 0, uid = 0;
         if (!obj || !ChargeReadU32(obj + 4, &packed)) return 0;
         const uint32_t idx = (packed & 0xE3FFFFFFu) - 1;
-        if (idx == 0xFFFFFFFFu || !ChargeReadU32(0x00E483B0 + 112, &pages) || !pages) return 0;
+        if (idx == 0xFFFFFFFFu || !ChargeReadU32(EXE(0x00E483B0) + 112, &pages) || !pages) return 0;
         if (!ChargeReadU32(pages + 12 * (idx >> 14), &page) || !page) return 0;
         return ChargeReadU32(page + 16 * (idx & 0x3FFF) + 12, &uid) ? uid : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
@@ -736,8 +736,8 @@ static bool ChargeTakeAttackPress() {
 // Path: Root -> Fight -> <state> -> <phase>, e.g. sub_812770 calls
 // sub_6BBF90(entity+196, 150, 156, 144) = Fight/Attack/Enter; PS3's charge uses (150, 311, 313).
 // (150 Fight, 156 Attack, 144 Enter, 309 Any.)
-static const uintptr_t ADDR_CGST_CONTAINER = 0x00F37F7C;   // holds the root container object
-static const uintptr_t ADDR_CGST_GETADD    = 0x005EB910;   // __thiscall(container, &id) -> node
+static const uintptr_t ADDR_CGST_CONTAINER = EXE(0x00F37F7C);   // holds the root container object
+static const uintptr_t ADDR_CGST_GETADD    = EXE(0x005EB910);   // __thiscall(container, &id) -> node
 // __thiscall(manager, entity+196, Fight, state, phase), retn 10h. Call site in sub_812770:
 //     mov edx,[esi+6Ch] / push 90h(144 Enter) / push 9Dh(157) / push 96h(150 Fight)
 //     add edx,0C4h / push edx / mov ecx, dword_F37F28 / call sub_6BBF90
@@ -872,7 +872,7 @@ static void ChargeEnsureCgstNodes() {
 //   pending -> current (sub_654910), slot 5 returns pending (sub_812770 stores it at duelState+816).
 //   AI selector: vtable 0xD506F8, 24 bytes, slot 5 `return this[4]`; player's: vtable 0xD681D0,
 //   36 bytes, slot 5 `return *this[4]`.
-static const uintptr_t ADDR_DUELMGR_PTR = 0x00F38130;
+static const uintptr_t ADDR_DUELMGR_PTR = EXE(0x00F38130);
 
 static uint32_t ChargeDuelMgr() {
     uint32_t m = 0;
@@ -1056,7 +1056,7 @@ static const char* kDashSide[4] = { "Up/none", "Down", "Left", "Right" };
 //     Select 8, Start 9, ShoulderLeft1 10, ShoulderLeft2 11, ShoulderRight1 12,
 //     ShoulderRight2 13, StickLeft 14, StickRight 15.
 
-static const uintptr_t ADDR_INPUT_ROOT = 0x00F0E804;
+static const uintptr_t ADDR_INPUT_ROOT = EXE(0x00F0E804);
 
 static const char* const kPadButtonNames[16] = {
     "Button1","Button2","Button3","Button4","PadDown","PadLeft","PadUp","PadRight",

@@ -123,6 +123,11 @@ std::vector<std::string> dll_names() {
     return names;
 }
 
+bool is_game_folder(const fs::path& game) {
+    std::error_code ec;
+    return fs::exists(game / "PrinceOfPersia_Launcher.exe", ec) || fs::exists(game / "Prince of Persia.exe", ec);
+}
+
 bool dlc_installed(const fs::path& game) {
     std::error_code ec;
     return fs::exists(game / "dlc" / "DataPC_DLCWorld.forge", ec);

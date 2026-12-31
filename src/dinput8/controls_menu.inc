@@ -11,9 +11,9 @@
 // Step 1 (here): give the keyboard table a default key for button 15. Step 2: the screen row.
 // DLC_NO_RESET_CAMERA turns this off; DLC_RESETCAM_KEY=<DirectInput scancode> picks the key (default 0x2D, X).
 
-static const uintptr_t ADDR_KEYBOARD_DEFAULTS = 0x00D70588;
-static const uintptr_t ADDR_DEFCONTROLS_VT_SLOT = 0x00D49D10;   // &vtable[...] holding sub_5ED5A0 (page refresh)
-static const uintptr_t ADDR_DEFCONTROLS_REFRESH = 0x005ED5A0;
+static const uintptr_t ADDR_KEYBOARD_DEFAULTS = EXE(0x00D70588);
+static const uintptr_t ADDR_DEFCONTROLS_VT_SLOT = EXE(0x00D49D10);   // &vtable[...] holding sub_5ED5A0 (page refresh)
+static const uintptr_t ADDR_DEFCONTROLS_REFRESH = EXE(0x005ED5A0);
 static const size_t BIND_ENTRY_SIZE = 56;
 static const size_t BIND_TABLE_HEADER = 8;
 static const size_t BIND_TABLE_ENTRIES = 32;
@@ -143,9 +143,9 @@ static void PatchDefineControlsProbe() {
 // So: hook sub_60D0A0, let it finish, then push a row for (15, button) with the right-stick icon and
 // the "Move Camera Right" label key (an unresolved key makes sub_C2D0D0 fail), moved to sit under it;
 // hook sub_60DBD0, let it build the items, and overwrite that item's label column with "Reset Camera".
-static const uintptr_t ADDR_DEFCONTROLS_ROWS  = 0x0060D0A0;
-static const uintptr_t ADDR_DEFCONTROLS_BUILD = 0x0060DBD0;
-static const uintptr_t ADDR_ALLOCATOR_GLOBAL  = 0x00F37420;
+static const uintptr_t ADDR_DEFCONTROLS_ROWS  = EXE(0x0060D0A0);
+static const uintptr_t ADDR_DEFCONTROLS_BUILD = EXE(0x0060DBD0);
+static const uintptr_t ADDR_ALLOCATOR_GLOBAL  = EXE(0x00F37420);
 static const size_t ROW_SIZE = 544;
 static const int ROW_AFTER = 9;                       // "Move Camera Right" (targets (1,3))
 static const wchar_t kResetCameraLabel[] = L"Reset Camera";
@@ -185,24 +185,24 @@ static bool AppendResetCameraRow(void* self) {
     }
     __declspec(align(16)) uint8_t row[ROW_SIZE];
     memset(row, 0, sizeof(row));
-    reinterpret_cast<RowCtorFn>(0x005D79D0)(row, 15, 4, assets);
+    reinterpret_cast<RowCtorFn>(EXE(0x005D79D0))(row, 15, 4, assets);
     // right-stick icon and char code (as sub_5B0AA0 gives the camera rows), camera label key
-    *reinterpret_cast<void**>(row + 16)    = reinterpret_cast<AssetByNameFn>(0x00C2D340)(assets, "PC_right_thumbstick_MapSpec");
+    *reinterpret_cast<void**>(row + 16)    = reinterpret_cast<AssetByNameFn>(EXE(0x00C2D340))(assets, "PC_right_thumbstick_MapSpec");
     *reinterpret_cast<uint16_t*>(row + 20) = 287;
     memcpy(row + 8, data + ROW_AFTER * ROW_SIZE + 8, 8);
 
     const uint32_t alloc = *reinterpret_cast<uint32_t*>(ADDR_ALLOCATOR_GLOBAL);
     uint32_t w = *reinterpret_cast<uint32_t*>(vec + 4);
     if ((w & 0x3FFF) + 1 > ((w >> 14) & 0x3FFF)) {
-        uint32_t cap = reinterpret_cast<VecGrowSizeFn>(0x00402DD0)(vec);
-        reinterpret_cast<VecReserveFn>(0x005F0C70)(vec, cap, alloc);
+        uint32_t cap = reinterpret_cast<VecGrowSizeFn>(EXE(0x00402DD0))(vec);
+        reinterpret_cast<VecReserveFn>(EXE(0x005F0C70))(vec, cap, alloc);
     }
     w = *reinterpret_cast<uint32_t*>(vec + 4);
     uint32_t n = (w & 0x3FFF) + 1;
     *reinterpret_cast<uint32_t*>(vec + 4) = ((n ^ w) & 0x3FFF) ^ w;
     data = *reinterpret_cast<uint8_t**>(vec);
-    reinterpret_cast<RowCopyFn>(0x005EB5C0)(data + (n - 1) * ROW_SIZE, row);
-    reinterpret_cast<RowDtorFn>(0x005CDEE0)(row);
+    reinterpret_cast<RowCopyFn>(EXE(0x005EB5C0))(data + (n - 1) * ROW_SIZE, row);
+    reinterpret_cast<RowDtorFn>(EXE(0x005CDEE0))(row);
     // move the new last row up under "Move Camera Right" (plain byte moves: ownership travels with them)
     __declspec(align(16)) uint8_t last[ROW_SIZE];
     uint8_t* at = data + (ROW_AFTER + 1) * ROW_SIZE;
@@ -243,7 +243,7 @@ static void __fastcall DefControlsBuildHook(void* self, void* /*edx*/) {
         if (!data || !cols || rows <= static_cast<uint32_t>(ROW_AFTER + 1) || after != rows) return;
         if (!RowHasTarget(data + (ROW_AFTER + 1) * ROW_SIZE, 15, 4)) return;
         void* list = *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(self) + 32);
-        reinterpret_cast<ListSetTextFn>(0x00C2B250)(list, static_cast<short>(ROW_AFTER + 1), static_cast<char>(cols[0]),
+        reinterpret_cast<ListSetTextFn>(EXE(0x00C2B250))(list, static_cast<short>(ROW_AFTER + 1), static_cast<char>(cols[0]),
                                                     kResetCameraLabel);
         Log("[ctrl] Reset Camera item labelled (items %u)", after);
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("[ctrl] row label faulted (%08lx)", GetExceptionCode()); }

@@ -9,6 +9,7 @@
 #pragma once
 #include <windows.h>
 #include <stdint.h>
+#include "../common/exe_addr.h"
 
 namespace eng {
 
@@ -43,18 +44,18 @@ inline bool WrU32(uint32_t a, uint32_t v) {
 }
 
 // ---- globals -----------------------------------------------------------------------------------
-inline uint32_t FightManager() { uint32_t v = 0; RdU32(0x00F38130, &v); return v; }   // dword_82E09510
-static const uint32_t ADDR_TIMESCALE_MGR = 0x00F38218;
-static const uint32_t ADDR_PLAY_CONTEXT  = 0x00D8E898;   // the ctx ActionComponent::Play wants
+inline uint32_t FightManager() { uint32_t v = 0; RdU32(EXE(0x00F38130), &v); return v; }   // dword_82E09510
+static const uint32_t ADDR_TIMESCALE_MGR = EXE(0x00F38218);
+static const uint32_t ADDR_PLAY_CONTEXT  = EXE(0x00D8E898);   // the ctx ActionComponent::Play wants
 
 // ---- fight manager -----------------------------------------------------------------------------
 typedef uint32_t (__thiscall* GetRecordFn)(uint32_t mgr, uint32_t entity, char flag);   // sub_826CDC00
-static const GetRecordFn GetRecord = reinterpret_cast<GetRecordFn>(0x007CCC80);
+static const GetRecordFn GetRecord = reinterpret_cast<GetRecordFn>(EXE(0x007CCC80));
 
 typedef int (__thiscall* Broadcast1Fn)(uint32_t list, int a);        // the 1-arg sibling
 typedef int (__thiscall* Broadcast2Fn)(uint32_t list, int a, int b); // sub_824D7898
-static const Broadcast1Fn Broadcast1 = reinterpret_cast<Broadcast1Fn>(0x004F27A0);
-static const Broadcast2Fn Broadcast2 = reinterpret_cast<Broadcast2Fn>(0x0065A770);
+static const Broadcast1Fn Broadcast1 = reinterpret_cast<Broadcast1Fn>(EXE(0x004F27A0));
+static const Broadcast2Fn Broadcast2 = reinterpret_cast<Broadcast2Fn>(EXE(0x0065A770));
 enum : uint32_t { FM_LISTENERS = 12, FM_CAMERA = 32 };
 
 // FM_PAIRDISTSQ -- the fight manager's own cached distance SQUARED between the two duellists.
@@ -199,8 +200,8 @@ enum : uint32_t { CTRL_IS_WEAK = 396, CTRL_DIRECTION = 484 };
 // these corroborate that independently. Using them means the bind takes its two actors from the
 // engine exactly where the console takes them, rather than from anything we maintain ourselves.
 typedef uint32_t (__thiscall* GetDuellistFn)(uint32_t mgr);
-static const GetDuellistFn GetDuellistA = reinterpret_cast<GetDuellistFn>(0x007CCEC0);  // sub_826CE038
-static const GetDuellistFn GetDuellistB = reinterpret_cast<GetDuellistFn>(0x007CCEF0);  // sub_826CE078
+static const GetDuellistFn GetDuellistA = reinterpret_cast<GetDuellistFn>(EXE(0x007CCEC0));  // sub_826CE038
+static const GetDuellistFn GetDuellistB = reinterpret_cast<GetDuellistFn>(EXE(0x007CCEF0));  // sub_826CE078
 
 inline uint32_t DuellistA() {
     const uint32_t mgr = FightManager();
@@ -230,7 +231,7 @@ inline uint32_t RecEntity(uint32_t rec) {
 // accessor for it -- sub_7CCEA0(fightMgr, entity) returns record[146]. Same field, same gate, PC's
 // own function, no offset arithmetic of ours.
 typedef uint32_t (__thiscall* GetPackFn)(uint32_t mgr, uint32_t entity);
-static const GetPackFn GetPackRaw = reinterpret_cast<GetPackFn>(0x007CCEA0);
+static const GetPackFn GetPackRaw = reinterpret_cast<GetPackFn>(EXE(0x007CCEA0));
 
 inline uint32_t GetPack(uint32_t entity) {
     const uint32_t mgr = FightManager();
@@ -240,16 +241,16 @@ inline uint32_t GetPack(uint32_t entity) {
 
 typedef int (__thiscall* RefreshPositioningFn)(uint32_t posBlock, uint32_t entity);   // sub_8273F570
 static const RefreshPositioningFn RefreshPositioning =
-    reinterpret_cast<RefreshPositioningFn>(0x00825E20);
+    reinterpret_cast<RefreshPositioningFn>(EXE(0x00825E20));
 
 // sub_8028C0 position snap and orientation
 typedef int (__thiscall* SetEntityPosFn)(uint32_t ent, const float* pos);
 static const SetEntityPosFn SetEntityPos =
-    reinterpret_cast<SetEntityPosFn>(0x00591590);
+    reinterpret_cast<SetEntityPosFn>(EXE(0x00591590));
 
 typedef int (__thiscall* SetEntityOrientationFn)(uint32_t ent, const float* facing, const float* up);
 static const SetEntityOrientationFn SetEntityOrientation =
-    reinterpret_cast<SetEntityOrientationFn>(0x00A382F0);
+    reinterpret_cast<SetEntityOrientationFn>(EXE(0x00A382F0));
 
 inline bool GetEntityPos(uint32_t ent, float* out) {
     if (!ent || !out) return false;
@@ -257,7 +258,7 @@ inline bool GetEntityPos(uint32_t ent, float* out) {
     RdU32(ent + 80, &node);
     if (node) {
         typedef uint32_t (*GetSpatialFn)(uint32_t);
-        static const GetSpatialFn GetSpatial = reinterpret_cast<GetSpatialFn>(0x0097A110);
+        const GetSpatialFn GetSpatial = reinterpret_cast<GetSpatialFn>(EXE(0x0097A110));
         __try {
             uint32_t posPtr = GetSpatial(node);
             if (posPtr) {
@@ -278,13 +279,13 @@ inline bool GetEntityPos(uint32_t ent, float* out) {
 typedef uint32_t (__thiscall* GetCharCompFn)(uint32_t entity);      // sub_821D94D8
 typedef int      (__thiscall* PushModeFn)(uint32_t modeObj, int m); // sub_821CC1A8
 typedef int      (__thiscall* PopModeFn)(uint32_t modeObj);         // sub_821A2DA0
-static const GetCharCompFn GetCharComp = reinterpret_cast<GetCharCompFn>(0x0087B9E0);
-static const PushModeFn    PushMode    = reinterpret_cast<PushModeFn>(0x00871DC0);
-static const PopModeFn     PopMode     = reinterpret_cast<PopModeFn>(0x008537E0);
+static const GetCharCompFn GetCharComp = reinterpret_cast<GetCharCompFn>(EXE(0x0087B9E0));
+static const PushModeFn    PushMode    = reinterpret_cast<PushModeFn>(EXE(0x00871DC0));
+static const PopModeFn     PopMode     = reinterpret_cast<PopModeFn>(EXE(0x008537E0));
 enum : uint32_t { CC_MOTIONMODE = 116, CC_VELOCITY = 1424, CC_FLAG1488 = 1488, CC_CHARGE_MODE = 20 };
 
 // ---- actions -----------------------------------------------------------------------------------
-static const uint32_t VT_ACTIONCOMPONENT = 0x00D940C8;
+static const uint32_t VT_ACTIONCOMPONENT = EXE(0x00D940C8);
 typedef void  (__thiscall* PlayActionFn)(uint32_t comp, uint32_t id, int loop, int a3, void* ctx);
 // sub_822BAE68 / PC sub_A576F0 -- (component, index, alsoAcceptNearlyDone). Console: (comp, 0, 1).
 typedef char  (__thiscall* ComponentFreeFn)(uint32_t comp, int a2, int a3);
@@ -295,7 +296,7 @@ typedef float (__thiscall* ActionProgressFn)(uint32_t comp, int slot);  // sub_8
 // end on exactly those same two slots with the same body (the `& 0x3FFF` vs `>> 18` DArray tell
 // confirms the pairing). sub_827EDCB8 needs the elapsed time, not the fraction.
 typedef float (__thiscall* ActionElapsedFn)(uint32_t comp, int slot);   // sub_822BB368
-static const PlayActionFn     PlayActionRaw  = reinterpret_cast<PlayActionFn>(0x00A57150);
+static const PlayActionFn     PlayActionRaw  = reinterpret_cast<PlayActionFn>(EXE(0x00A57150));
 // CORRECTED, 2026-09-12: this was 0x00A580D0, which is NOT sub_822BAE68's twin -- it is a
 // different function with the OPPOSITE polarity, and that is what froze the charge forever.
 //
@@ -318,9 +319,9 @@ static const PlayActionFn     PlayActionRaw  = reinterpret_cast<PlayActionFn>(0x
 // PC sub_9F0380 is the near-miss sibling: it reads the LAST array element instead of the current
 // index and returns field +40, so it is a different question. Console's call is (comp, 0, 1) and PC's
 // own call sites push the same (0, 1).
-static const ComponentFreeFn  ComponentFreeRaw = reinterpret_cast<ComponentFreeFn>(0x00A576F0);
-static const ActionProgressFn ActionProgressRaw = reinterpret_cast<ActionProgressFn>(0x00A57EC0);
-static const ActionElapsedFn  ActionElapsedRaw  = reinterpret_cast<ActionElapsedFn>(0x00A57A80);
+static const ComponentFreeFn  ComponentFreeRaw = reinterpret_cast<ComponentFreeFn>(EXE(0x00A576F0));
+static const ActionProgressFn ActionProgressRaw = reinterpret_cast<ActionProgressFn>(EXE(0x00A57EC0));
+static const ActionElapsedFn  ActionElapsedRaw  = reinterpret_cast<ActionElapsedFn>(EXE(0x00A57A80));
 
 // RETIRED, 2026-09-12 -- do not use. This found the ActionComponent by walking the entity's
 // component array and matching VT_ACTIONCOMPONENT, a constant that was never verified. When the
@@ -343,7 +344,7 @@ inline uint32_t ActionComponent_RETIRED_DoNotUse(uint32_t ent) {
 
 // ---- duel events -------------------------------------------------------------------------------
 typedef void (__stdcall* FireDuelEventFn)(int type, uint32_t target, int f, int payload); // sub_827046A8
-static const FireDuelEventFn FireDuelEvent = reinterpret_cast<FireDuelEventFn>(0x007E8290);
+static const FireDuelEventFn FireDuelEvent = reinterpret_cast<FireDuelEventFn>(EXE(0x007E8290));
 enum : int {
     DE_COMPLEX_ATTACK_SUCCESS   = 8,
     DE_COMPLEX_ATTACK_FAILED    = 9,
@@ -360,8 +361,8 @@ enum : int {
 // PC sub_6BBF90 is a __thiscall member function on the Graph Manager object pointed to by *0x00F37F28
 // (the twin of X360's dword_82E03114). Passes 	his in ecx and pushes (channel, a, b, c).
 typedef int (__thiscall* SetGraphStateFn)(uint32_t graphMgr, uint32_t graphChannel, int a, int b, int c);
-static const SetGraphStateFn SetGraphState = reinterpret_cast<SetGraphStateFn>(0x006BBF90);
-static const uint32_t ADDR_GRAPH_MGR = 0x00F37F28;
+static const SetGraphStateFn SetGraphState = reinterpret_cast<SetGraphStateFn>(EXE(0x006BBF90));
+static const uint32_t ADDR_GRAPH_MGR = EXE(0x00F37F28);
 enum : uint32_t { ENT_GRAPH_CHANNEL = 196 };
 enum : int {
     CGST_ENTER = 144, CGST_EXIT = 149, CGST_FIGHT = 150,
@@ -373,10 +374,10 @@ enum : int {
 // sub_823C56C8 -- lay a curve: (scale, rampIn, hold, rampOut). __thiscall on the curve manager.
 typedef void (__thiscall* SetTimeScaleFn)(uint32_t mgr, float scale, float rampIn, float hold,
                                           float rampOut);
-static const SetTimeScaleFn SetTimeScale = reinterpret_cast<SetTimeScaleFn>(0x009035F0);
+static const SetTimeScaleFn SetTimeScale = reinterpret_cast<SetTimeScaleFn>(EXE(0x009035F0));
 // sub_82382FD0 -- cancel ours.
 typedef int (__thiscall* ClearTimeScaleFn)(uint32_t mgr);
-static const ClearTimeScaleFn ClearTimeScale = reinterpret_cast<ClearTimeScaleFn>(0x008D10E0);
+static const ClearTimeScaleFn ClearTimeScale = reinterpret_cast<ClearTimeScaleFn>(EXE(0x008D10E0));
 
 // ---- the pack ----------------------------------------------------------------------------------
 enum : uint32_t { CHARGE_BASE = 1836 };
@@ -510,7 +511,7 @@ inline uint32_t RecActionComp(uint32_t rec) {
 // action bank at comp+84, calls this, and if it comes back 0 it simply returns. No action, no error,
 // no observable difference from a successful play. So resolve the UID ourselves first and say so.
 typedef uint32_t (__thiscall* ResolveUidFn)(uint32_t bank, uint32_t uid);
-static const ResolveUidFn ResolveUid = reinterpret_cast<ResolveUidFn>(0x00A22A50);
+static const ResolveUidFn ResolveUid = reinterpret_cast<ResolveUidFn>(EXE(0x00A22A50));
 
 // The action bank sub_A56F50 looks the UID up in: `*(this + 21)`, i.e. component + 84, filled from
 // the weak handle at component + 24 the first time it is needed.
@@ -535,7 +536,7 @@ inline uint32_t ActionBank(uint32_t comp) {
 // is not lost and nobody re-adds the call by accident.
 typedef uint32_t (__stdcall* RegistryFindFn)(uint32_t uid);
 static const RegistryFindFn RegistryFind_DoNotCallFromTick =
-    reinterpret_cast<RegistryFindFn>(0x00534F20);
+    reinterpret_cast<RegistryFindFn>(EXE(0x00534F20));
 
 // The action bank's two lists, exactly as sub_A22A50 walks them:
 //
@@ -585,7 +586,7 @@ inline bool PlayOnRecEx(uint32_t rec, uint32_t action, uint32_t flags, uint32_t 
 //     sub_A56790(comp, actionObject, flags, a4, a5, 0)
 typedef void (__thiscall* PlayResolvedFn)(uint32_t comp, uint32_t actionObj,
                                          uint32_t flags, uint32_t a4, uint32_t a5, uint32_t a6);
-static const PlayResolvedFn PlayResolvedRaw = reinterpret_cast<PlayResolvedFn>(0x00A56790);
+static const PlayResolvedFn PlayResolvedRaw = reinterpret_cast<PlayResolvedFn>(EXE(0x00A56790));
 
 // One ActionBlock's own (uid -> action) lookup, the same search sub_A22A50 does per block: an
 // ascending-sorted array of 8-byte [uid][object] pairs, base at +24, packed count at +28. The
@@ -754,13 +755,13 @@ enum : uint32_t {
 // X360 sub_826CE0E8(fightMgr) <-> PC sub_7CCF40 (__thiscall): `mgr+52 != 1 && byte(mgr+2687 | PC +1882)
 // && handle(mgr+1824 | PC +1280) resolved ? *handle : 0`. Same function, PC's fight manager offsets.
 typedef uint32_t (__thiscall* GetElikaFn)(uint32_t mgr);
-static const GetElikaFn GetElikaRaw = reinterpret_cast<GetElikaFn>(0x007CCF40);
+static const GetElikaFn GetElikaRaw = reinterpret_cast<GetElikaFn>(EXE(0x007CCF40));
 // X360 sub_826CD778(mgr, elika, flag) <-> PC sub_7CC970 (__stdcall, retn 8) -- PC dropped the unused
 // manager argument. Body: sub_821C12E8/sub_86A870(elika, flag); c = sub_821C12D8/sub_86A820(elika);
 // if (c && c->vt[+256]()) sub_82762010/sub_72ED40(that, flag). PC callers do
 // `push flag; mov ecx, dword_F38130; call sub_7CCF40; push eax; call sub_7CC970`.
 typedef void (__stdcall* ElikaSetFn)(uint32_t elika, int flag);
-static const ElikaSetFn ElikaSetRaw = reinterpret_cast<ElikaSetFn>(0x007CC970);
+static const ElikaSetFn ElikaSetRaw = reinterpret_cast<ElikaSetFn>(EXE(0x007CC970));
 
 inline uint32_t GetElika(uint32_t mgr) {
     if (!mgr) return 0;
@@ -775,8 +776,8 @@ inline uint32_t GetElika(uint32_t mgr) {
 // sub_827FD638 writes node+20 = 1 on an in-window press and 0 otherwise, for record A's entity.
 typedef uint32_t (__stdcall*  GraphChannelIndexFn)(uint32_t channel);
 typedef uint32_t (__thiscall* GraphChannelNodeFn)(uint32_t graphMgr, uint32_t index);
-static const GraphChannelIndexFn GraphChannelIndex = reinterpret_cast<GraphChannelIndexFn>(0x00691540);
-static const GraphChannelNodeFn  GraphChannelNode  = reinterpret_cast<GraphChannelNodeFn>(0x006A2E50);
+static const GraphChannelIndexFn GraphChannelIndex = reinterpret_cast<GraphChannelIndexFn>(EXE(0x00691540));
+static const GraphChannelNodeFn  GraphChannelNode  = reinterpret_cast<GraphChannelNodeFn>(EXE(0x006A2E50));
 enum : uint32_t { GRAPH_NODE_MASH = 20 };
 
 // ---- the fight manager's MOVE slots ---------------------------------------------------------------
@@ -805,7 +806,7 @@ enum : uint32_t {
     FM_RUNNING_MOVE = 1908, FM_PENDING_MOVE = 1912, FM_RUNNING_TYPE = 1916, FM_PENDING_TYPE = 1920,
 };
 enum : uint32_t { MOVE_TYPE_COMPLEX_CHARGE = 16 };
-static const uint32_t ADDR_MOVE_BASE_VT = 0x00D5478C;   // PC move base class (X360 0x820456CC)
+static const uint32_t ADDR_MOVE_BASE_VT = EXE(0x00D5478C);   // PC move base class (X360 0x820456CC)
 
 // The factory's allocation, byte for byte (sub_7D5980 case 4):
 //     pool = sub_522AC0(size, align, dword_F37420)                    __cdecl
@@ -814,8 +815,8 @@ static const uint32_t ADDR_MOVE_BASE_VT = 0x00D5478C;   // PC move base class (X
 typedef uint32_t (__cdecl*    PoolForSizeFn)(uint32_t size, uint32_t align, uint32_t pool);
 typedef uint32_t (__thiscall* EngineAllocFn)(uint32_t self, int kind, uint32_t size, uint32_t pool,
                                              int, int, int, int, int);
-static const PoolForSizeFn PoolForSize = reinterpret_cast<PoolForSizeFn>(0x00522AC0);
-static const uint32_t ADDR_ALLOCATOR = 0x00F95598, ADDR_ALLOC_POOL = 0x00F37420;
+static const PoolForSizeFn PoolForSize = reinterpret_cast<PoolForSizeFn>(EXE(0x00522AC0));
+static const uint32_t ADDR_ALLOCATOR = EXE(0x00F95598), ADDR_ALLOC_POOL = EXE(0x00F37420);
 
 inline uint32_t EngineAllocMove(uint32_t size) {
     uint32_t pp = 0, self = 0, vt = 0, fn = 0, poolArg = 0;
@@ -860,14 +861,14 @@ enum : uint32_t {
 
 // X360 sub_826CDD08(mgr, ent) <-> PC sub_7CCD40 (__thiscall): the entity's opponent.
 typedef uint32_t (__thiscall* OpponentOfFn)(uint32_t mgr, uint32_t ent);
-static const OpponentOfFn OpponentOf = reinterpret_cast<OpponentOfFn>(0x007CCD40);
+static const OpponentOfFn OpponentOf = reinterpret_cast<OpponentOfFn>(EXE(0x007CCD40));
 // X360 sub_826CECE8(mgr, ent) <-> PC sub_7CD8C0 (__thiscall): record(opponent,0)->selector->vt[24]().
 typedef uint32_t (__thiscall* OpponentAttackFn)(uint32_t mgr, uint32_t ent);
-static const OpponentAttackFn OpponentAttack = reinterpret_cast<OpponentAttackFn>(0x007CD8C0);
+static const OpponentAttackFn OpponentAttack = reinterpret_cast<OpponentAttackFn>(EXE(0x007CD8C0));
 // X360 sub_82181958(channel, key) <-> PC sub_840A00 (__thiscall, retn 4). sub_813550 calls it as
 // (entity + 0xC4, &{1,0,0}) exactly where X360 sub_8272D458 calls sub_82181958(entity + 196, {1,0,0}).
 typedef bool (__thiscall* ChannelIsFn)(uint32_t channel, const int32_t* key);
-static const ChannelIsFn ChannelIs = reinterpret_cast<ChannelIsFn>(0x00840A00);
+static const ChannelIsFn ChannelIs = reinterpret_cast<ChannelIsFn>(EXE(0x00840A00));
 
 // The path check, exactly as PC sub_81E7C0 calls it (twin of X360 sub_82739E20 / the player's
 // sub_827C1968 call of sub_826EAB00):
@@ -882,12 +883,12 @@ typedef float (__stdcall*  DuelRadiusFn)(uint32_t ent);                         
 typedef bool  (__thiscall* PathHitFn)(uint32_t mgr, uint32_t ent116, const float* pos, const float* dir,
                                       float len, float radius, void* buf, int flags); // sub_7E8680, retn 1Ch
 typedef void* (__thiscall* PathBufFn)(void* buf);                                    // sub_613CE0 / sub_60E020
-static const EntityPosPtrFn EntityPosPtr = reinterpret_cast<EntityPosPtrFn>(0x0041C6F0);
-static const VecLengthFn    VecLength    = reinterpret_cast<VecLengthFn>(0x004188A0);
-static const VecNearZeroFn  VecNearZero  = reinterpret_cast<VecNearZeroFn>(0x0040DD10);
-static const DuelRadiusFn   DuelRadius   = reinterpret_cast<DuelRadiusFn>(0x007D54D0);
-static const PathHitFn      PathHit      = reinterpret_cast<PathHitFn>(0x007E8680);
-static const PathBufFn      PathBufCtor  = reinterpret_cast<PathBufFn>(0x00613CE0);
-static const PathBufFn      PathBufDtor  = reinterpret_cast<PathBufFn>(0x0060E020);
+static const EntityPosPtrFn EntityPosPtr = reinterpret_cast<EntityPosPtrFn>(EXE(0x0041C6F0));
+static const VecLengthFn    VecLength    = reinterpret_cast<VecLengthFn>(EXE(0x004188A0));
+static const VecNearZeroFn  VecNearZero  = reinterpret_cast<VecNearZeroFn>(EXE(0x0040DD10));
+static const DuelRadiusFn   DuelRadius   = reinterpret_cast<DuelRadiusFn>(EXE(0x007D54D0));
+static const PathHitFn      PathHit      = reinterpret_cast<PathHitFn>(EXE(0x007E8680));
+static const PathBufFn      PathBufCtor  = reinterpret_cast<PathBufFn>(EXE(0x00613CE0));
+static const PathBufFn      PathBufDtor  = reinterpret_cast<PathBufFn>(EXE(0x0060E020));
 
 }  // namespace eng

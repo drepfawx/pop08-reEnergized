@@ -20,20 +20,20 @@ static uint32_t LocRequestPackage(uint32_t uid, uint32_t* held) {
     __try {
         if (!*held)
             *held = reinterpret_cast<uint32_t>(
-                reinterpret_cast<HandleByUidFn>(0x00513BC0)(reinterpret_cast<void*>(ADDR_REF_MGR), uid, 0));
+                reinterpret_cast<HandleByUidFn>(EXE(0x00513BC0))(reinterpret_cast<void*>(ADDR_REF_MGR), uid, 0));
         uint32_t* h = reinterpret_cast<uint32_t*>(*held);
         if (!h || IsBadReadPtr(h, 16)) return 0;
         if ((h[2] & 0x10000000u) && h[0]) return h[0];          // resident
         if (!InterlockedCompareExchange(&g_archiveSafe, 1, 1)) return 0;   // not while tearing down
-        const int idx = reinterpret_cast<int (__cdecl*)(uint32_t)>(0x00915C30)(uid);
+        const int idx = reinterpret_cast<int (__cdecl*)(uint32_t)>(EXE(0x00915C30))(uid);
         if (idx < 0) {
             static int gripe = 0;
             if (gripe++ < 3) Log("[subs] package %08x: no archive index -- is DataPC_lod_dlc.forge "
                                  "mounted?", uid);
             return 0;
         }
-        const char r = reinterpret_cast<ReqFn>(0x005167B0)(1, static_cast<uint32_t>(idx), 0, uid,
-                                                           0x00E484CC, 0, 0, 0);
+        const char r = reinterpret_cast<ReqFn>(EXE(0x005167B0))(1, static_cast<uint32_t>(idx), 0, uid,
+                                                           EXE(0x00E484CC), 0, 0, 0);
         static int n = 0;
         if (n++ < 12) Log("[subs] requested LocalizationPackage %08x from archive %d -> %d", uid, idx, r);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -195,7 +195,7 @@ static volatile LONG g_tutHandled = 0;
 static const wchar_t* DlcStringFor(const char* key) {
     if (!key || !*key) return nullptr;
     int lang = 1;
-    __try { lang = reinterpret_cast<int (__cdecl*)()>(0x0051F1F0)(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { lang = reinterpret_cast<int (__cdecl*)()>(EXE(0x0051F1F0))(); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     const wchar_t* english = nullptr;
     for (const auto& r : kDlcStrings) {
         if (_stricmp(r.key, key) != 0) continue;
@@ -216,10 +216,10 @@ static void __cdecl TutorialFallback(uint8_t* handler, int which) {
         const wchar_t* text = DlcStringFor(key);
         if (!text || !field) return;
         const wchar_t* shown = text;
-        void* glyphs = reinterpret_cast<void* (__cdecl*)()>(0x0083FFC0)();
+        void* glyphs = reinterpret_cast<void* (__cdecl*)()>(EXE(0x0083FFC0))();
         if (glyphs)
-            shown = reinterpret_cast<const wchar_t* (__thiscall*)(void*, const wchar_t*)>(0x00879670)(glyphs, text);
-        reinterpret_cast<int (__thiscall*)(void*, const wchar_t*)>(0x006B3B30)(field, shown);
+            shown = reinterpret_cast<const wchar_t* (__thiscall*)(void*, const wchar_t*)>(EXE(0x00879670))(glyphs, text);
+        reinterpret_cast<int (__thiscall*)(void*, const wchar_t*)>(EXE(0x006B3B30))(field, shown);
         g_tutHandled = 1;
         static char lastKey[64];
         if (strncmp(lastKey, key, sizeof lastKey - 1) != 0) {
@@ -233,6 +233,8 @@ static void __cdecl TutorialFallback(uint8_t* handler, int which) {
 }
 
 // 0x7B7142: mov eax,[esi+54h] / add eax,4 / mov eax,[eax]   (8 bytes) -> title fallback
+static const uintptr_t kExe7B7148 = EXE(0x007B7148);
+static const uintptr_t kExe7B7181 = EXE(0x007B7181);
 __declspec(naked) void TutorialTitleHook() {
     __asm {
         pushad
@@ -246,15 +248,17 @@ __declspec(naked) void TutorialTitleHook() {
         mov eax, [esi+54h]
         add eax, 4
         mov eax, [eax]
-        push 0x007B7148
+        push kExe7B7148
         ret
     handled:
-        push 0x007B7181
+        push kExe7B7181
         ret
     }
 }
 
 // 0x7B722E: mov eax,[esi+54h] / add eax,8 / mov eax,[eax]   (8 bytes) -> exit-line fallback
+static const uintptr_t kExe7B7234 = EXE(0x007B7234);
+static const uintptr_t kExe7B726D = EXE(0x007B726D);
 __declspec(naked) void TutorialExitHook() {
     __asm {
         pushad
@@ -268,10 +272,10 @@ __declspec(naked) void TutorialExitHook() {
         mov eax, [esi+54h]
         add eax, 8
         mov eax, [eax]
-        push 0x007B7234
+        push kExe7B7234
         ret
     handled:
-        push 0x007B726D
+        push kExe7B726D
         ret
     }
 }
@@ -279,12 +283,12 @@ __declspec(naked) void TutorialExitHook() {
 static void PatchTutorialText() {
     static const uint8_t kA[8] = {0x8B, 0x46, 0x54, 0x83, 0xC0, 0x04, 0x8B, 0x00};
     static const uint8_t kB[8] = {0x8B, 0x46, 0x54, 0x83, 0xC0, 0x08, 0x8B, 0x00};
-    if (memcmp(reinterpret_cast<void*>(0x007B7142), kA, 8) != 0 || memcmp(reinterpret_cast<void*>(0x007B722E), kB, 8) != 0) {
+    if (memcmp(reinterpret_cast<void*>(EXE(0x007B7142)), kA, 8) != 0 || memcmp(reinterpret_cast<void*>(EXE(0x007B722E)), kB, 8) != 0) {
         Log("[tut] StartTutorial bytes differ from the expected build: tutorial text fallback NOT installed");
         return;
     }
-    PatchJmp(0x007B7142, reinterpret_cast<void*>(&TutorialTitleHook), 8, "[tut] tutorial title fallback");
-    PatchJmp(0x007B722E, reinterpret_cast<void*>(&TutorialExitHook), 8, "[tut] tutorial exit-line fallback");
+    PatchJmp(EXE(0x007B7142), reinterpret_cast<void*>(&TutorialTitleHook), 8, "[tut] tutorial title fallback");
+    PatchJmp(EXE(0x007B722E), reinterpret_cast<void*>(&TutorialExitHook), 8, "[tut] tutorial exit-line fallback");
 }
 
 static void DlcLocalizationTick() {
@@ -430,7 +434,7 @@ static void DlcLocalizationTick() {
 // PC: manager dword_F3827C (built by sub_801410, class 3807CDAB); ExtraOasisInfo = +0 OasisID,
 // +4 DareID, +8 LineDirection, +12 DisplaySubtitle (byte); count = packed & 0x3FFF (sub_7E0EB0);
 // the lookup is a binary search, so the merged array is sorted by DareID.
-static const uintptr_t ADDR_OASIS_MGR_PTR = 0x00F3827C;  // -> the ExtraOasisInfoManager instance
+static const uintptr_t ADDR_OASIS_MGR_PTR = EXE(0x00F3827C);  // -> the ExtraOasisInfoManager instance
 static const uint32_t  EOI_ARRAY   = 8;    // ExtraOasisInfos: data at +8, packed count at +12
 static const uint32_t  EOI_OASISID = 0;
 static const uint32_t  EOI_DAREID  = 4;

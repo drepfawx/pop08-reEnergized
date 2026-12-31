@@ -55,7 +55,7 @@ extern "C" void __fastcall EnergizeObjectDeserialize(void* obj, void* /*edx*/, v
 // +0x28/+0x30/+0x38/+0x40. The +0x1C uid is the parent's inlined tail; PC's parent
 // MagicPlateReboundComponentParams (sub_6B0FE0) already reads it, so it is not read here.
 // PC parent: descriptor 0xE5DC70, vtable 0xD56AD8, slot 2 sub_6B0FE0.
-static const uintptr_t ADDR_MPRCP_DESER = 0x006B0FE0;
+static const uintptr_t ADDR_MPRCP_DESER = EXE(0x006B0FE0);
 static int g_mpecpCount = 0;
 
 extern "C" void __fastcall MagicPlateEnergizeComponentParamsDeserialize(void* obj, void* /*edx*/,
@@ -109,16 +109,16 @@ static void DelegateToParentDeser(void* obj, void* stream, uintptr_t parentDeser
 }
 
 extern "C" void __fastcall DLCFrescoEventDeserialize(void* obj, void*, void* stream) {
-    DelegateToParentDeser(obj, stream, 0x008728B0, "DLCFrescoEvent");
+    DelegateToParentDeser(obj, stream, EXE(0x008728B0), "DLCFrescoEvent");
 }
 extern "C" void __fastcall DLCFrescoEventSeedDeserialize(void* obj, void*, void* stream) {
-    DelegateToParentDeser(obj, stream, 0x00910120, "DLCFrescoEventSeed");
+    DelegateToParentDeser(obj, stream, EXE(0x00910120), "DLCFrescoEventSeed");
 }
 extern "C" void __fastcall DLCGameStageEventSeedDeserialize(void* obj, void*, void* stream) {
-    DelegateToParentDeser(obj, stream, 0x00910120, "DLCGameStageEventSeed");
+    DelegateToParentDeser(obj, stream, EXE(0x00910120), "DLCGameStageEventSeed");
 }
 extern "C" void __fastcall EnemySpawnEventSeedDeserialize(void* obj, void*, void* stream) {
-    DelegateToParentDeser(obj, stream, 0x007C8280, "EnemySpawnEventSeed");
+    DelegateToParentDeser(obj, stream, EXE(0x007C8280), "EnemySpawnEventSeed");
 }
 
 // Slot-2 placeholder for unported Deserialize: reads nothing (the stream desyncs after it),
@@ -172,7 +172,7 @@ static void DlcTeardownImplInner(void* obj, const char* via) {
                 break;
             }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(0x00F3762C);
+    CRITICAL_SECTION* cs = *reinterpret_cast<CRITICAL_SECTION**>(EXE(0x00F3762C));
     const DWORD me = GetCurrentThreadId();
     LONG depthBefore = 0;
     if (cs && static_cast<DWORD>(reinterpret_cast<uintptr_t>(cs->OwningThread)) == me)
@@ -180,9 +180,9 @@ static void DlcTeardownImplInner(void* obj, const char* via) {
     uint32_t uid = 0;
     __try {
         // __thiscall: sub_534FE0 erases from [ecx] and [ecx+38h]; ecx = the uid-map manager (*0xF0E864)
-        const uint32_t mgr = *reinterpret_cast<uint32_t*>(0x00F0E864);
+        const uint32_t mgr = *reinterpret_cast<uint32_t*>(EXE(0x00F0E864));
         if (mgr)
-            uid = reinterpret_cast<uint32_t (__thiscall*)(uint32_t, uintptr_t)>(0x00534FE0)(
+            uid = reinterpret_cast<uint32_t (__thiscall*)(uint32_t, uintptr_t)>(EXE(0x00534FE0))(
                 mgr, reinterpret_cast<uintptr_t>(obj));
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         while (cs && static_cast<DWORD>(reinterpret_cast<uintptr_t>(cs->OwningThread)) == me &&
@@ -311,30 +311,30 @@ static void* BuildClassVtable(int slot, uint32_t ownHash, void* descriptor) {
     // slots = the vtable's real length measured in IDA (where the next vtable or non-code data
     // begins). Copying past it picks up the next class's vtable, which still looks like code.
     struct ParentVtableByHash { uint32_t parentHash; uintptr_t vtable; int slots; };
-    static const ParentVtableByHash kParentVtableByHash[] = {
-        { 0xFA6F25A3u, 0x00D63488, 11 },   // Event
-        { 0x691A6344u, 0x00D63768, 11 },   // EntityEvent
-        { 0xBB96607Du, 0x00D2EA84, 12 },   // ManagedObject
+    const ParentVtableByHash kParentVtableByHash[] = {
+        { 0xFA6F25A3u, EXE(0x00D63488), 11 },   // Event
+        { 0x691A6344u, EXE(0x00D63768), 11 },   // EntityEvent
+        { 0xBB96607Du, EXE(0x00D2EA84), 12 },   // ManagedObject
         // DuelPack: the real vtable is found by its getter sub_7C8B60 (mov eax,64F6C656h) at slot 6.
         // (0xD6B41C belongs to the unrelated class 0xFA99D49E; its slot 8 caused a quit crash.)
-        { 0x64F6C656u, 0x00D6D204, 12 },   // DuelPack
-        { 0xE7FF04CEu, 0x00D76260, 16 },   // EnableGraphRuleExecution
-        { 0xA279DA53u, 0x00D6BD30, 18 },   // FXPopTargetEntityOperator
-        { 0x4B2E508Eu, 0x00D56AD8,  9 },   // MagicPlateReboundComponentParams
-        { 0xBDAFC86Eu, 0x00D7B0F8, 16 },   // PlayVocalizationExecution
-        { 0x3A4628D0u, 0x00D82200, 11 },   // WorldContentElement
+        { 0x64F6C656u, EXE(0x00D6D204), 12 },   // DuelPack
+        { 0xE7FF04CEu, EXE(0x00D76260), 16 },   // EnableGraphRuleExecution
+        { 0xA279DA53u, EXE(0x00D6BD30), 18 },   // FXPopTargetEntityOperator
+        { 0x4B2E508Eu, EXE(0x00D56AD8),  9 },   // MagicPlateReboundComponentParams
+        { 0xBDAFC86Eu, EXE(0x00D7B0F8), 16 },   // PlayVocalizationExecution
+        { 0x3A4628D0u, EXE(0x00D82200), 11 },   // WorldContentElement
         // WorldComponent, parent of DLCWorldComponent (X360 vtable 0x82034E50). Getter sub_910890 at
         // slot 6. World teardown (sub_923AA0) calls slot 14 with ecx only; slots 12/13/14 are plain retn.
-        { 0xDD4B9F35u, 0x00D821B8, 18 },   // WorldComponent
+        { 0xDD4B9F35u, EXE(0x00D821B8), 18 },   // WorldComponent
         // IRuleCondition, parent of the PopAchievement* conditions. Getter sub_95B9E0 at slot 6.
         // Graph teardown (sub_96BEA0 -> sub_9AC520) calls slots 12/13 with ecx only.
-        { 0x5F45D02Du, 0x00D87E88, 13 },   // IRuleCondition
+        { 0x5F45D02Du, EXE(0x00D87E88), 13 },   // IRuleCondition
         // EventSeed is abstract (slots 9/10 __purecall); EnemySpawnEventSeed overrides both
-        { 0x3AE012B2u, 0x00D75434, 13 },   // EventSeed
+        { 0x3AE012B2u, EXE(0x00D75434), 13 },   // EventSeed
         // SenderOverrideBroadcastingEventSeed, parent of DLCGameStageEventSeed and DLCFrescoEventSeed.
         // ctor sub_8615B0, getter sub_841120 at slot 6. Slot 9 is the shared fire sub_893B50 (X360
         // sub_821FC388, retn 0Ch); slots 10/13 are __purecall.
-        { 0x7519B348u, 0x00D76580, 15 },   // SenderOverrideBroadcastingEventSeed
+        { 0x7519B348u, EXE(0x00D76580), 15 },   // SenderOverrideBroadcastingEventSeed
     };
     // parentHash is at ClassDescriptor+0x24
     uint32_t parentHash = 0;
@@ -361,7 +361,7 @@ static void* BuildClassVtable(int slot, uint32_t ownHash, void* descriptor) {
                 void* e = (i < parentSlots)
                             ? *reinterpret_cast<void**>(parentVt + i * 4) : nullptr;
                 uintptr_t v = reinterpret_cast<uintptr_t>(e);
-                if (i < parentSlots && v == 0x00B05F7Eu) {
+                if (i < parentSlots && v == EXE(0x00B05F7E)) {
                     // __purecall: the DLC class should override it; until ported keep the placeholder
                     // (the real entry raises R6025)
                     g_classVtables[slot][i] = reinterpret_cast<void*>(&VtableNoOpStub);
@@ -472,7 +472,7 @@ static void* BuildClassVtable(int slot, uint32_t ownHash, void* descriptor) {
         g_classVtables[slot][4]  = reinterpret_cast<void*>(&DgsSeedClone);
         g_classVtables[slot][9]  = reinterpret_cast<void*>(&DgsSeedFire);
         g_classVtables[slot][10] = reinterpret_cast<void*>(&DgsSeedNewEvent);
-        g_classVtables[slot][13] = reinterpret_cast<void*>(0x009D7360);   // return dword_F381A0
+        g_classVtables[slot][13] = reinterpret_cast<void*>(EXE(0x009D7360));   // return dword_F381A0
         Log("[dlc]   installed DLCGameStageEventSeed: dtor 0, clone 4, FIRE 9, new-event 10, channel 13 (X360 port)");
     } else if (ownHash == 0x8FED6C70u) {                // DLCFrescoEventSeed
         g_classVtables[slot][9] = reinterpret_cast<void*>(&DlcFrescoSeedFireUnported);
@@ -595,6 +595,9 @@ static void* BuildDescriptor(int slot, const DlcClassInfo& info) {
     // place; the `& 0xFFFC0000` test keeps a second pass idempotent.
     for (uint32_t i = 0; info.fields && i < info.fieldCount; ++i) {
         uint32_t& w4 = info.fields[i].w4;
+        // array callbacks: the generated table holds the Steam address of nullsub_1
+        if (info.fields[i].w5 == 0x008A3D40u) info.fields[i].w5 = EXE(0x008A3D40);
+        if (info.fields[i].w6 == 0x008A3D40u) info.fields[i].w6 = EXE(0x008A3D40);
         if (w4 != 0 && (w4 & 0xFFFC0000u) == 0) w4 = (w4 >> 2) << 18;
     }
     *reinterpret_cast<FieldDesc**>(d + 0x00) = info.fields;

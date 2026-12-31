@@ -78,7 +78,7 @@ extern "C" void __cdecl StartDlcNewGameNow(void* curState) {
     // hard-wires 1, which leaves LoadRulesOnDemand books (CombatFX Rules) in the deferred queue. So:
     // enable, prep, store the console's 0.
     {
-        uint32_t ctx = *reinterpret_cast<uint32_t*>(0x00F0E82C);
+        uint32_t ctx = *reinterpret_cast<uint32_t*>(EXE(0x00F0E82C));
         if (ctx && !IsBadWritePtr(reinterpret_cast<void*>(ctx + 40), 1))
             *reinterpret_cast<uint8_t*>(ctx + 40) = 1;
     }
@@ -98,7 +98,7 @@ extern "C" void __cdecl StartDlcNewGameNow(void* curState) {
 // needs it) and can skip the update after a deferred start.
 //
 //   sub_6E97D0:  push ebx / push esi / push edi / mov edi, ecx      (53 56 57 8B F9, 5 bytes)
-static uintptr_t g_ret6E97D5 = 0x006E97D5;
+static uintptr_t g_ret6E97D5 = EXE(0x006E97D5);
 void* g_menuStateLive = nullptr;
 volatile LONG g_startAtTick = 0;   // deferred DLC start, so the exit animation is visible first
 // Set once the deferred start has run: the transition destroys the main-menu state, so
@@ -255,8 +255,8 @@ static void PatchMenuStateProbe() {
 // sub_6CC910 (Load Game state update) entry hook, same prologue as sub_6E97D0. While a key 9
 // transition is held for a world switch the screen does nothing; the load resumes once the save's
 // world is current.
-static const uintptr_t ADDR_SUB_6CC910 = 0x006CC910;
-static uintptr_t g_ret6CC915 = 0x006CC915;
+static const uintptr_t ADDR_SUB_6CC910 = EXE(0x006CC910);
+static uintptr_t g_ret6CC915 = EXE(0x006CC915);
 volatile LONG g_skipLoadGameUpdate = 0;
 
 extern "C" void __cdecl LoadGameStateProbe(void* state) {
@@ -309,8 +309,8 @@ static void PatchLoadGameProbe() {
 
 // sub_6C5B30 (key 5 update, X360 sub_826432B0) entry hook: key 0x17's wait (see Leaving the
 // Epilogue). PendingWorldTick resumes the exit once POP0WORLD is current.
-static const uintptr_t ADDR_SUB_6C5B30 = 0x006C5B30;
-static uintptr_t g_ret6C5B36 = 0x006C5B36;
+static const uintptr_t ADDR_SUB_6C5B30 = EXE(0x006C5B30);
+static uintptr_t g_ret6C5B36 = EXE(0x006C5B36);
 volatile LONG g_skipLeaveUpdate = 0;
 
 extern "C" void __cdecl LeaveSessionStateProbe(void* state) {
@@ -364,13 +364,13 @@ static void PatchLeaveSessionProbe() {
 // sub_8DB630) it calls sub_6E9470, which reads sub_6C83E0()+332 unchecked (the current world's
 // checkpoint component, 0xC3A56A2A; X360 sub_82672F18 is the same). With no current world: log and
 // skip this tick; the update retries next tick.
-static const uintptr_t ADDR_LOADSAVE_FINISH = 0x006E99FF;   // 8B 4E 0C  E8 69 FA FF FF
-static uintptr_t g_loadSaveFinishCall = 0x006E9A07;
-static uintptr_t g_loadSaveFinishSkip = 0x006E9A11;
+static const uintptr_t ADDR_LOADSAVE_FINISH = EXE(0x006E99FF);   // 8B 4E 0C  E8 69 FA FF FF
+static uintptr_t g_loadSaveFinishCall = EXE(0x006E9A07);
+static uintptr_t g_loadSaveFinishSkip = EXE(0x006E9A11);
 
 extern "C" bool __cdecl LoadSaveFinishReady() {
     uint32_t comp = 0;
-    __try { comp = reinterpret_cast<uint32_t (__cdecl*)()>(0x006C83E0)(); }
+    __try { comp = reinterpret_cast<uint32_t (__cdecl*)()>(EXE(0x006C83E0))(); }
     __except (EXCEPTION_EXECUTE_HANDLER) { comp = 0; }
     static DWORD s_last = 0;
     static int   s_n = 0;
@@ -390,6 +390,7 @@ extern "C" bool __cdecl LoadSaveFinishReady() {
     return comp != 0;
 }
 
+static const uintptr_t kExe6E9470 = EXE(0x006E9470);
 __declspec(naked) void LoadSaveFinishStub() {
     __asm {
         pushad
@@ -400,7 +401,7 @@ __declspec(naked) void LoadSaveFinishStub() {
         popfd
         popad
         mov  ecx, [esi+0Ch]           // displaced
-        mov  eax, 0x006E9470
+        mov  eax, kExe6E9470
         call eax                      // sub_6E9470(mgr)
         jmp  [g_loadSaveFinishCall]   // -> push 0Bh / sub_93D790
     not_ready:
@@ -497,8 +498,8 @@ __declspec(naked) void MainMenuUpdateHook() {
 
 // Diagnostic: main-menu item structure. sub_6CC200 reads the focused item from [this+0x50] and its
 // index from the word at item+0xB8. Logs the controller and focused item on focus change.
-static const uintptr_t ADDR_SUB_6CC200 = 0x006CC200;
-static const uintptr_t ADDR_SUB_6CC200_RESUME = 0x006CC205;  // past `push ebx; mov ebx,[esp+8]`
+static const uintptr_t ADDR_SUB_6CC200 = EXE(0x006CC200);
+static const uintptr_t ADDR_SUB_6CC200_RESUME = EXE(0x006CC205);  // past `push ebx; mov ebx,[esp+8]`
 static uintptr_t g_resume6CC200 = ADDR_SUB_6CC200_RESUME;
 static void* g_lastFocusedItem = nullptr;
 
@@ -615,7 +616,7 @@ struct EngineWString {
 // push_backs it into the vector at list+0x7C, and sub_C270D0 creates the last entry's visual object
 // (entry+0x4C)
 typedef int (__thiscall* AddItemFn)(void* list, const EngineWString* src, int a2);
-static const uintptr_t ADDR_SUB_C2D030 = 0x00C2D030;
+static const uintptr_t ADDR_SUB_C2D030 = EXE(0x00C2D030);
 
 static void InsertBonusContentEntry(void* w) {
     uint8_t* b = reinterpret_cast<uint8_t*>(w);
@@ -665,7 +666,7 @@ static void InsertBonusContentEntry(void* w) {
 
     // index 4 Bonus Content, 5 Quit
     g_jumpTable[4] = reinterpret_cast<uintptr_t>(&MenuCase5_BonusContent);
-    g_jumpTable[5] = 0x006CC2BE;                   // the original Quit case
+    g_jumpTable[5] = EXE(0x006CC2BE);                   // the original Quit case
 
     g_itemInserted = true;
     Log("[dlc] menu insert: added \"%S\" via AddItem, swapped to index 4 (count now 6)", BONUS_LABEL);
@@ -741,9 +742,9 @@ static void DumpHandlerRaw(const char* tag, void* h) {
 // OptionsMenuHandler::Init (0x6A87E0) shows the missing tail: sub_C2D430(root, <elementHash>), then
 // a cast via vtable[2](obj, &dword_FA08A4). The DLC element hash is unknown, so the page's children
 // are cast-tested; the one that casts is the list.
-static const uintptr_t ADDR_SUB_ABF2A0   = 0x00ABF2A0;   // GetChildElement(container, n)
-static const uintptr_t ADDR_DWORD_FA08A4 = 0x00FA08A4;   // the list widget's runtime type token
-static const uintptr_t ADDR_SUB_C2CBE0   = 0x00C2CBE0;   // list clear
+static const uintptr_t ADDR_SUB_ABF2A0   = EXE(0x00ABF2A0);   // GetChildElement(container, n)
+static const uintptr_t ADDR_DWORD_FA08A4 = EXE(0x00FA08A4);   // the list widget's runtime type token
+static const uintptr_t ADDR_SUB_C2CBE0   = EXE(0x00C2CBE0);   // list clear
 
 typedef void* (__cdecl*    GetChildFn)(void* container, int index);   // sub_ABF2A0
 typedef void* (__thiscall* CastToFn)(void* obj, const void* typeToken);
@@ -864,7 +865,7 @@ static void PopulateDlcList(void* handler) {
 
 // Diagnostic: log every AddItem with its caller. sub_C2D030's `push -1` / `push <SEH>` are
 // relocatable; resume at +7.
-static const uintptr_t ADDR_SUB_C2D030_RESUME = 0x00C2D037;
+static const uintptr_t ADDR_SUB_C2D030_RESUME = EXE(0x00C2D037);
 static uintptr_t g_resumeC2D030 = ADDR_SUB_C2D030_RESUME;
 
 extern "C" void __cdecl LogAddItem(void* list, const EngineWString* src, uintptr_t ret) {
@@ -884,6 +885,7 @@ extern "C" void __cdecl LogAddItem(void* list, const EngineWString* src, uintptr
     Log("[dlc] AddItem list=%p caller=%08x label=\"%s\"", list, ret, buf);
 }
 
+static const uintptr_t kExeD0D948 = EXE(0x00D0D948);
 __declspec(naked) void AddItemHook() {
     __asm {
         pushad
@@ -899,7 +901,7 @@ __declspec(naked) void AddItemHook() {
         popfd
         popad
         push 0FFFFFFFFh             // the two original prologue instructions
-        push 0D0D948h
+        push kExeD0D948
         jmp [g_resumeC2D030]
     }
 }
@@ -911,8 +913,8 @@ __declspec(naked) void AddItemHook() {
 // Repointing the last call appends our entry right before Quit, so the engine lays out all six rows
 // with their own visuals. The following `push 4; call sub_59FB60` finishes the Quit row, which is
 // now index 5.
-static const uintptr_t ADDR_MAINMENU_QUIT_CALL = 0x006D9620;   // call sub_C2D030
-static const uintptr_t ADDR_MAINMENU_PUSH4     = 0x006D963B;   // push 4  (6A 04)
+static const uintptr_t ADDR_MAINMENU_QUIT_CALL = EXE(0x006D9620);   // call sub_C2D030
+static const uintptr_t ADDR_MAINMENU_PUSH4     = EXE(0x006D963B);   // push 4  (6A 04)
 
 static const wchar_t kEpilogueLabel[] = L"Epilogue";
 static EngineWString g_epilogueStr;
@@ -924,9 +926,9 @@ static uintptr_t g_addItemFn = ADDR_SUB_C2D030;
 // then free the temporary with sub_964360 if it outgrew the inline form, as sub_6D93D0 does.
 typedef void* (__cdecl* MakeWStringFn)(void* dst, const char* ascii);
 typedef void  (__cdecl* FreeStrBufFn)(void* buf);
-static const uintptr_t ADDR_SUB_C3D540 = 0x00C3D540;
-static const uintptr_t ADDR_SUB_964360 = 0x00964360;
-static const uintptr_t ADDR_SUB_79D560 = 0x0079D560;
+static const uintptr_t ADDR_SUB_C3D540 = EXE(0x00C3D540);
+static const uintptr_t ADDR_SUB_964360 = EXE(0x00964360);
+static const uintptr_t ADDR_SUB_79D560 = EXE(0x0079D560);
 
 // Each AddItem is followed by
 //     vis = sub_59FB60(index);  sub_79D560(vis, <asset pair>);
@@ -935,9 +937,9 @@ static const uintptr_t ADDR_SUB_79D560 = 0x0079D560;
 //     2 Options     E655F4/E655F8      3 Extras     E655FC/E65600
 //     4 Quit Game   E65A4C/E65A50
 // An unbound row shows the template's "Option". Ours reuses the Extras pair (art names, shareable).
-static const uintptr_t ADDR_SUB_59FB60      = 0x0059FB60;
-static const uintptr_t ADDR_ASSET_PAIR_EXTRAS_A = 0x00E655FC;
-static const uintptr_t ADDR_ASSET_PAIR_EXTRAS_B = 0x00E65600;
+static const uintptr_t ADDR_SUB_59FB60      = EXE(0x0059FB60);
+static const uintptr_t ADDR_ASSET_PAIR_EXTRAS_A = EXE(0x00E655FC);
+static const uintptr_t ADDR_ASSET_PAIR_EXTRAS_B = EXE(0x00E65600);
 
 typedef void* (__thiscall* GetRowVisualFn)(void* list, int index);
 typedef void  (__cdecl*    BindRowFn)(void* visual, uint32_t a, uint32_t b);
@@ -1012,7 +1014,7 @@ static void EpilogueApplyLabel(bool atBuild) {
             if (!obj || IsBadReadPtr(obj, 4)) continue;
             void** vt = *reinterpret_cast<void***>(obj);
             if (!vt || IsBadReadPtr(vt, 12)) continue;
-            void* elem = reinterpret_cast<GetElemFn>(vt[2])(obj, reinterpret_cast<void*>(0x00FA1344));
+            void* elem = reinterpret_cast<GetElemFn>(vt[2])(obj, reinterpret_cast<void*>(EXE(0x00FA1344)));
             if (!elem || IsBadReadPtr(elem, 0x5C)) continue;
             void** slot = reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(elem) + 0x58);
             void* locObj = *slot;
@@ -1099,7 +1101,7 @@ static bool PatchMainMenuBuilder() {
 
     // Epilogue at index 4, Quit at 5
     g_jumpTable[4] = reinterpret_cast<uintptr_t>(&MenuCase5_BonusContent);
-    g_jumpTable[5] = 0x006CC2BE;        // the original Quit case
+    g_jumpTable[5] = EXE(0x006CC2BE);        // the original Quit case
 
     Log("[dlc] main menu builder patched: \"%S\" will be added before Quit Game", kEpilogueLabel);
     return true;
@@ -1108,8 +1110,8 @@ static bool PatchMainMenuBuilder() {
 // Diagnostic: page activations. sub_AB9BF0(this, a2, a3, pageName, a5, a6) finds the named page and
 // activates it through sub_C3A7E0. (Its trailing (**dword_F95598 + 20)(P0, 4, name, ...) frees the
 // temporary name.) Logs each activation with its caller.
-static const uintptr_t ADDR_SUB_AB9BF0 = 0x00AB9BF0;
-static const uintptr_t ADDR_SUB_AB9BF0_RESUME = 0x00AB9BF6;   // past push ecx/push ebx/mov ebx,[esp+14]
+static const uintptr_t ADDR_SUB_AB9BF0 = EXE(0x00AB9BF0);
+static const uintptr_t ADDR_SUB_AB9BF0_RESUME = EXE(0x00AB9BF6);   // past push ecx/push ebx/mov ebx,[esp+14]
 static uintptr_t g_resumeAB9BF0 = ADDR_SUB_AB9BF0_RESUME;
 
 // Optional gate on the activation itself while a world transition is held (the new world's P_HUD
@@ -1118,8 +1120,8 @@ static uintptr_t g_resumeAB9BF0 = ADDR_SUB_AB9BF0_RESUME;
 // name. sub_C3A7E0 is __thiscall (ecx loaded and tested right before the pushes, retn 0Ch); the
 // decompiler drops ecx. __fastcall(self, edx, ...) is the same ABI.
 typedef void (__thiscall *PageShowFn)(void* self, void* page, int a5, int a6);
-static const uintptr_t ADDR_PAGE_SHOW_FN  = 0x00C3A7E0;
-static const uintptr_t ADDR_PAGESHOW_CALL = 0x00AB9C95;
+static const uintptr_t ADDR_PAGE_SHOW_FN  = EXE(0x00C3A7E0);
+static const uintptr_t ADDR_PAGESHOW_CALL = EXE(0x00AB9C95);
 static volatile LONG g_suppressPageShow = 0;
 static bool g_suppressHudInHold = false;   // cfg DLC_SUPPRESS_HUD_IN_HOLD sets it (experiment, off)
 
@@ -1191,8 +1193,8 @@ __declspec(naked) void PageActivateHook() {
 
 // Diagnostic: menu Close. vtable[0x44] (0x6C1E90) is `jmp sub_ABD780`; report when it targets our
 // handler.
-static const uintptr_t ADDR_SUB_ABD780 = 0x00ABD780;
-static const uintptr_t ADDR_SUB_ABD780_RESUME = 0x00ABD785;   // past push esi/mov esi,ecx/mov eax,[esi]
+static const uintptr_t ADDR_SUB_ABD780 = EXE(0x00ABD780);
+static const uintptr_t ADDR_SUB_ABD780_RESUME = EXE(0x00ABD785);   // past push esi/mov esi,ecx/mov eax,[esi]
 static uintptr_t g_resumeABD780 = ADDR_SUB_ABD780_RESUME;
 
 extern "C" void __cdecl LogMenuClose(void* self, uintptr_t ret) {
@@ -1223,8 +1225,8 @@ __declspec(naked) void MenuCloseHook() {
 // dword_F0E820+0x2C). Every menu event passes through it with the code at a2+0x10:
 //     3/4/5/6 -> play the transition animation      7/8/9 -> container+0x134 = 1/2/3
 // Logs each code and who raised it. (0x6C5700 is a separate Init.)
-static const uintptr_t ADDR_SUB_6C5770 = 0x006C5770;
-static const uintptr_t ADDR_SUB_6C577A = 0x006C577A;   // past the 10-byte prologue we re-execute
+static const uintptr_t ADDR_SUB_6C5770 = EXE(0x006C5770);
+static const uintptr_t ADDR_SUB_6C577A = EXE(0x006C577A);   // past the 10-byte prologue we re-execute
 static uintptr_t g_resume6C5770 = ADDR_SUB_6C577A;
 
 extern "C" void __cdecl LogMenuEvent(void* self, void* evt, uintptr_t ret, uintptr_t espAtEntry) {
@@ -1313,8 +1315,8 @@ static bool PatchMenuEventProbe() {
 
 // Diagnostic: sub_C3A7E0, the real page activator. sub_AB9BF0 only reaches it when it finds the
 // page and *(page+0x0C) is non-zero. Prologue `push -1; push <SEH>` is relocatable.
-static const uintptr_t ADDR_SUB_C3A7E0 = 0x00C3A7E0;
-static const uintptr_t ADDR_SUB_C3A7E0_RESUME = 0x00C3A7E7;
+static const uintptr_t ADDR_SUB_C3A7E0 = EXE(0x00C3A7E0);
+static const uintptr_t ADDR_SUB_C3A7E0_RESUME = EXE(0x00C3A7E7);
 static uintptr_t g_resumeC3A7E0 = ADDR_SUB_C3A7E0_RESUME;
 
 // sub_C3A7E0(this = page stack, a2 = page element, a3 = replace the stack, a4 = layer). It plays
@@ -1355,6 +1357,7 @@ extern "C" void __cdecl LogPageShow(void* stack, void* elem, uint32_t a3, uint32
     }
 }
 
+static const uintptr_t kExeD0E7C8 = EXE(0x00D0E7C8);
 __declspec(naked) void PageShowHook() {
     __asm {
         pushad
@@ -1376,7 +1379,7 @@ __declspec(naked) void PageShowHook() {
         popfd
         popad
         push 0FFFFFFFFh             // the two original prologue instructions
-        push 0D0E7C8h
+        push kExeD0E7C8
         jmp [g_resumeC3A7E0]
     }
 }
@@ -1555,11 +1558,11 @@ static bool PatchBonusContentMenu() {
     DWORD oldProtect;
 
     // our copy of the switch table, with a sixth entry
-    g_jumpTable[0] = 0x006CC286;
-    g_jumpTable[1] = 0x006CC295;
-    g_jumpTable[2] = 0x006CC2A0;
-    g_jumpTable[3] = 0x006CC2AF;
-    g_jumpTable[4] = 0x006CC2BE;
+    g_jumpTable[0] = EXE(0x006CC286);
+    g_jumpTable[1] = EXE(0x006CC295);
+    g_jumpTable[2] = EXE(0x006CC2A0);
+    g_jumpTable[3] = EXE(0x006CC2AF);
+    g_jumpTable[4] = EXE(0x006CC2BE);
     g_jumpTable[5] = reinterpret_cast<uintptr_t>(&MenuCase5_BonusContent);
 
     // check the original table before trusting the hard-coded case addresses
@@ -1618,7 +1621,7 @@ static bool PatchBonusContentMenu() {
 // DllMain runs before WinMain, so patching the .rdata string equals editing the exe, without touching
 // the disk. POP0WORLD -> DLCWorld and pop0_root -> DLC_Root are 9 -> 8 chars; the tail is padded with
 // a space. "DLC_Root" is the DLCWorld bundle's only *_Root resource.
-static const uintptr_t ADDR_DEFAULT_CMDLINE = 0x00D29DB0;
+static const uintptr_t ADDR_DEFAULT_CMDLINE = EXE(0x00D29DB0);
 
 // Diagnostic: archive index lookup sub_509BD0. Chain of the historic DLC_BOOT_WORLD AV at
 // 0x449D39 (ECX = 0x50):
@@ -1629,6 +1632,6 @@ static const uintptr_t ADDR_DEFAULT_CMDLINE = 0x00D29DB0;
 //     lea ecx, [eax+50h]            ; the map sub_449D30 dereferences
 // so ECX = 0x50 means archive+0x28 was NULL. The open routine sub_518400 copies the resolved path to
 // archive+44 (OS handle +300, "game:%s" handle +304); that path is logged.
-static const uintptr_t ADDR_SUB_509BD0 = 0x00509BD0;
+static const uintptr_t ADDR_SUB_509BD0 = EXE(0x00509BD0);
 // displaced: mov ecx,[esp+arg_4] (4) + push esi (1); resume at 0x509BD5
-static uintptr_t g_resume509BD0 = 0x00509BD5;
+static uintptr_t g_resume509BD0 = EXE(0x00509BD5);

@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include "host_api.h"
+#include "../common/exe_addr.h"
 
 static const DwcHost* g_host = nullptr;
 
@@ -56,15 +57,15 @@ static void Log(const char* fmt, ...) {
 static bool CfgHas(const char* k) { return g_host && g_host->CfgHas && g_host->CfgHas(k); }
 
 // ---- engine addresses (PC retail, fixed base) ----------------------------------------------------
-static const uintptr_t ADDR_POSTLOAD_LOOP_JNZ = 0x00953091;   // sub_952F20: jnz loc_952FC0 (6 bytes)
-static uintptr_t       g_postLoadLoopTop      = 0x00952FC0;
-static uintptr_t       g_postLoadAfter        = 0x00953097;
-static const uintptr_t ADDR_WORLD_SLOT8       = 0x00942F90;   // World vtable 0x00D83C30 slot 8
-static uintptr_t       g_worldSlot8Resume     = 0x00942F96;
-static const uintptr_t ADDR_SET_ROOT_MISSION  = 0x00A88F30;   // X360 sub_8230ADE8
-static const uintptr_t ADDR_MISSION_MGR_PTR   = 0x00F0E86C;   // X360 dword_82E02FF8
-static const uintptr_t ADDR_REF_MANAGER       = 0x00E483B0;   // X360 dword_82DDD6D0
-static const uintptr_t ADDR_RELEASE_REF       = 0x005104A0;   // X360 sub_82A084E0
+static const uintptr_t ADDR_POSTLOAD_LOOP_JNZ = EXE(0x00953091);   // sub_952F20: jnz loc_952FC0 (6 bytes)
+static uintptr_t       g_postLoadLoopTop      = EXE(0x00952FC0);
+static uintptr_t       g_postLoadAfter        = EXE(0x00953097);
+static const uintptr_t ADDR_WORLD_SLOT8       = EXE(0x00942F90);   // World vtable 0x00D83C30 slot 8
+static uintptr_t       g_worldSlot8Resume     = EXE(0x00942F96);
+static const uintptr_t ADDR_SET_ROOT_MISSION  = EXE(0x00A88F30);   // X360 sub_8230ADE8
+static const uintptr_t ADDR_MISSION_MGR_PTR   = EXE(0x00F0E86C);   // X360 dword_82E02FF8
+static const uintptr_t ADDR_REF_MANAGER       = EXE(0x00E483B0);   // X360 dword_82DDD6D0
+static const uintptr_t ADDR_RELEASE_REF       = EXE(0x005104A0);   // X360 sub_82A084E0
 
 enum : uint32_t {
     WORLD_COMPONENTS = 88,              // World: DArray of component handles (+88 ptr, +92 packed)
@@ -248,13 +249,13 @@ extern "C" void __fastcall MissionAddonUnapply(uint8_t* self, void*, void* world
 //   sub_826710C8: find type state in pm[4] (+4 == type) -> sub_825F1668(state, v) = PC sub_68E1B0,
 //                 then the plate walk + refresh                             = PC sub_6E5E40(pm, type, v)
 //                 (PC's own event handler sub_6EC1D0 runs the same pair)
-static const uintptr_t ADDR_GAMEPLAY_MGR   = 0x006C83E0;
-static const uintptr_t ADDR_TRAPS_MGR      = 0x007A1E10;
-static const uintptr_t ADDR_POWERS_MGR     = 0x006CAE20;
-static const uintptr_t ADDR_TRAP_ENTRY_SET = 0x007B0350;   // thiscall(entry, v), retn 4
-static const uintptr_t ADDR_TRAP_NOTIFY    = 0x007AC6B0;   // thiscall(mgr, id, char v, 0, 0), retn 10h
-static const uintptr_t ADDR_PLATE_STATE    = 0x0068E1B0;   // thiscall(typeState, v), retn 4
-static const uintptr_t ADDR_PLATES_OF_TYPE = 0x006E5E40;   // thiscall(pm, type, v), retn 8
+static const uintptr_t ADDR_GAMEPLAY_MGR   = EXE(0x006C83E0);
+static const uintptr_t ADDR_TRAPS_MGR      = EXE(0x007A1E10);
+static const uintptr_t ADDR_POWERS_MGR     = EXE(0x006CAE20);
+static const uintptr_t ADDR_TRAP_ENTRY_SET = EXE(0x007B0350);   // thiscall(entry, v), retn 4
+static const uintptr_t ADDR_TRAP_NOTIFY    = EXE(0x007AC6B0);   // thiscall(mgr, id, char v, 0, 0), retn 10h
+static const uintptr_t ADDR_PLATE_STATE    = EXE(0x0068E1B0);   // thiscall(typeState, v), retn 4
+static const uintptr_t ADDR_PLATES_OF_TYPE = EXE(0x006E5E40);   // thiscall(pm, type, v), retn 8
 typedef uint32_t (__cdecl*    GetMgr0Fn)();
 typedef uint32_t (__cdecl*    GetMgr1Fn)(uint32_t);
 typedef void     (__thiscall* ThisArg1Fn)(uint32_t self, uint32_t a);
@@ -333,7 +334,7 @@ extern "C" void __fastcall GamePlayAddonDeactivate(void* self, void*) { GamePlay
 // NumberSaveMe ToReduceDifficulty). X360 reads them only in sub_826CE1B8 and its gate in sub_826F5520;
 // the PC twins are sub_7CD080 and sub_7E7D90, the only PC readers. Epilogue sets all three to 0 (no drop).
 // Epilogue values (DLCWorld resource dec10069): +8 0, +16 0, +20 0, +24 0.1, +28 0, +40 60, +44 3, +48 2.
-static const uintptr_t ADDR_GAMEPLAY_SETTINGS_PTR = 0x00F37F64;
+static const uintptr_t ADDR_GAMEPLAY_SETTINGS_PTR = EXE(0x00F37F64);
 struct GpsField { uint32_t addonOff, mgrOff; const char* what; };
 static const GpsField kGpsFields[] = {
     {  8, 0x08, "+0x08 difficulty drop time (lo)" },

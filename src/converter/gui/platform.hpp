@@ -7,7 +7,7 @@ namespace gui {
 
 std::string pick_folder(void* owner, const wchar_t* title, const std::string& start);
 
-std::string find_steam_game();
+std::string find_game();
 
 void capture_stdio(std::function<void(std::string)> sink);
 

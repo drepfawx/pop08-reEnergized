@@ -181,11 +181,11 @@ static void PatchDuelWeakStateAddon() {
 static void PatchStackLeakProbes() {
     static const uint8_t want4[7] = { 0x8D,0x54,0x24,0x08, 0x52, 0xFF,0xD0 };
     static const uint8_t want5[8] = { 0x8B,0x42,0x24, 0x51, 0x8B,0xCB, 0xFF,0xD0 };
-    const bool s1 = LeakPatchCall(0x008B4CD8, 0x0086B850, &Leak1_86B850);
-    const bool s2 = LeakPatchCall(0x0086B8E9, 0x005423D0, &Leak2_5423D0);
-    const bool s3 = LeakPatchCall(0x0086B8F9, 0x0053B920, &Leak3_53B920);
-    const bool s4 = LeakPatchJmp(0x0086B866, want4, 7, &Leak4_Slot21);
-    const bool s5 = LeakPatchJmp(0x008B4D17, want5, 8, &Leak5_Slot9);
+    const bool s1 = LeakPatchCall(EXE(0x008B4CD8), EXE(0x0086B850), &Leak1_86B850);
+    const bool s2 = LeakPatchCall(EXE(0x0086B8E9), EXE(0x005423D0), &Leak2_5423D0);
+    const bool s3 = LeakPatchCall(EXE(0x0086B8F9), EXE(0x0053B920), &Leak3_53B920);
+    const bool s4 = LeakPatchJmp(EXE(0x0086B866), want4, 7, &Leak4_Slot21);
+    const bool s5 = LeakPatchJmp(EXE(0x008B4D17), want5, 8, &Leak5_Slot9);
     Log("[leak] probe: stack-balance probes installed: site1=%d site2=%d site3=%d site4=%d site5=%d",
         s1, s2, s3, s4, s5);
 }
@@ -197,7 +197,7 @@ static void PatchStackLeakProbes() {
 // and is read as a SendEventClip. This logs any element whose vtable isn't a Clip vtable.
 //
 // Prologue (7 bytes, no relative operands): 53 55 8B D9 8B 43 14.
-static const uintptr_t ADDR_CLIPLIST = 0x00885D10;
+static const uintptr_t ADDR_CLIPLIST = EXE(0x00885D10);
 static uintptr_t g_resumeClipList = ADDR_CLIPLIST + 7;
 
 extern "C" void __cdecl LogClipList(uint32_t self) {
@@ -212,7 +212,7 @@ extern "C" void __cdecl LogClipList(uint32_t self) {
         uint32_t e = *reinterpret_cast<uint32_t*>(arr + 4 * i);
         if (!e || IsBadReadPtr(reinterpret_cast<void*>(e), 4)) { bad = true; break; }
         uint32_t evt = *reinterpret_cast<uint32_t*>(e);
-        if (evt == 0x00D767BCu || evt == 0x00D80808u) { bad = true; break; }
+        if (evt == EXE(0x00D767BC) || evt == EXE(0x00D80808)) { bad = true; break; }
         if (evt < 0x00C00000u || evt > 0x00F50000u)   { bad = true; break; }
     }
     if (!bad && n >= 10) return;
@@ -224,9 +224,9 @@ extern "C" void __cdecl LogClipList(uint32_t self) {
         uint32_t evt = (e && !IsBadReadPtr(reinterpret_cast<void*>(e), 4))
                          ? *reinterpret_cast<uint32_t*>(e) : 0;
         const char* what = "";
-        if (evt == 0x00D7D580u)      what = "  SendEventClip";
-        else if (evt == 0x00D767BCu) what = "  <== 36-byte node (NOT a clip)";
-        else if (evt == 0x00D80808u) what = "  <== 36-byte node (NOT a clip)";
+        if (evt == EXE(0x00D7D580))      what = "  SendEventClip";
+        else if (evt == EXE(0x00D767BC)) what = "  <== 36-byte node (NOT a clip)";
+        else if (evt == EXE(0x00D80808)) what = "  <== 36-byte node (NOT a clip)";
         else if (!evt)               what = "  <== unreadable";
         Log("[list]    [%2u] obj=%08x vt=%08x%s", i, e, evt, what);
     }
@@ -273,8 +273,8 @@ static void PatchClipListProbe() {
 // event +0x14 type, +0x18 float, +0x1C subtype; record +20 = entity. Each event the MK record
 // receives is logged with a few record fields; nothing is written.
 static uint8_t* g_mkRecord = nullptr;
-static const uintptr_t ADDR_DUEL_EVENT = 0x008290A0;
-static uintptr_t g_resumeDuelEvent = 0x008290A6;
+static const uintptr_t ADDR_DUEL_EVENT = EXE(0x008290A0);
+static uintptr_t g_resumeDuelEvent = EXE(0x008290A6);
 
 extern "C" void __cdecl DuelEventProbe(uint8_t* rec, uint8_t* ev) {
     __try {
@@ -302,8 +302,8 @@ extern "C" void __cdecl DuelEventProbe(uint8_t* rec, uint8_t* ev) {
         int hp = -1, hpMax = -1;
         __try {
             typedef uint8_t* (__thiscall* FindDuellistFn)(void* fm, void* ent, int which);
-            void* fm = *reinterpret_cast<void**>(0x00F38130);
-            uint8_t* d = fm ? reinterpret_cast<FindDuellistFn>(0x007CCC80)(fm, entity, 1) : nullptr;
+            void* fm = *reinterpret_cast<void**>(EXE(0x00F38130));
+            uint8_t* d = fm ? reinterpret_cast<FindDuellistFn>(EXE(0x007CCC80))(fm, entity, 1) : nullptr;
             uint8_t* h = d && !IsBadReadPtr(d + 596, 4) ? *reinterpret_cast<uint8_t**>(d + 596) : nullptr;
             if (h && !IsBadReadPtr(h, 4)) {
                 void** vt = *reinterpret_cast<void***>(h);
@@ -314,7 +314,7 @@ extern "C" void __cdecl DuelEventProbe(uint8_t* rec, uint8_t* ev) {
         // the reaction the hit-reaction roll picked (PC sub_7EF7E0 writes fightMgr+2048, X360 +2864):
         // 0..3, 2 = switch state (e.g. raise the tentacle aura)
         int reaction = -1;
-        __try { const uint8_t* fm = *reinterpret_cast<uint8_t**>(0x00F38130); if (fm) reaction = *reinterpret_cast<const int*>(fm + 2048); }
+        __try { const uint8_t* fm = *reinterpret_cast<uint8_t**>(EXE(0x00F38130)); if (fm) reaction = *reinterpret_cast<const int*>(fm + 2048); }
         __except (EXCEPTION_EXECUTE_HANDLER) {}
         Log("[mkprobe]   health %d / %d | reaction roll %d", hp, hpMax, reaction);
         // +1580 state, +1584 queued state, +1596 its duration, +1595 queued-lock, +1632.. state timer
@@ -387,8 +387,8 @@ static void PatchDuelEventProbe() {
 // The AI's transition conditions ask "may queued state N start now?" (answer: queued == N and, if
 // the lock byte +1595 is set, yes at once). Logged at entry for the Mourning King record only, when
 // the question or the record's state changes; read-only.
-static const uintptr_t ADDR_QUEUED_CHECK = 0x007EF4D0;
-static uintptr_t g_resumeQueuedCheck = 0x007EF4D5;
+static const uintptr_t ADDR_QUEUED_CHECK = EXE(0x007EF4D0);
+static uintptr_t g_resumeQueuedCheck = EXE(0x007EF4D5);
 
 extern "C" void __cdecl QueuedCheckProbe(uint8_t* rec, int state) {
     if (!rec || rec != g_mkRecord) return;
@@ -400,7 +400,7 @@ extern "C" void __cdecl QueuedCheckProbe(uint8_t* rec, int state) {
         Log("[mkprobe] t=%lu can-start(%d)? | state %d queued %d lock %u", GetTickCount(), state, cur, q, rec[1595]);
         if (q == 6 || cur == 6) {   // the heal is queued or running: everything its start condition reads
             const uint8_t* gdd = *reinterpret_cast<uint8_t**>(rec + 24);
-            const uint32_t fm = *reinterpret_cast<uint32_t*>(0x00F38130);
+            const uint32_t fm = *reinterpret_cast<uint32_t*>(EXE(0x00F38130));
             const float pairSq = fm && !IsBadReadPtr(reinterpret_cast<void*>(fm + 1900), 4) ? *reinterpret_cast<float*>(fm + 1900) : -1.0f;
             const uint32_t* t1 = reinterpret_cast<const uint32_t*>(rec + 1696);
             const uint32_t* t2 = reinterpret_cast<const uint32_t*>(rec + 1792);
@@ -411,7 +411,7 @@ extern "C" void __cdecl QueuedCheckProbe(uint8_t* rec, int state) {
                     *reinterpret_cast<const float*>(gdd + 120), *reinterpret_cast<const float*>(gdd + 124),
                     *reinterpret_cast<const float*>(gdd + 128), pairSq >= 0 ? sqrtf(pairSq) : -1.0f,
                     *reinterpret_cast<const uint32_t*>(rec + 1380), t1[0], t1[2], t2[0], t2[2],
-                    *reinterpret_cast<const uint32_t*>(0x00F33318));
+                    *reinterpret_cast<const uint32_t*>(EXE(0x00F33318)));
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }

@@ -45,6 +45,6 @@ static uint8_t g_descriptors[64][128];   // room for up to 64 classes; we only u
 //   3. count x DLCAddon (0x14F43DD7) uid
 // Without a real slot 2 the object reads zero bytes and the stream desyncs into the next
 // record, which re-enters World::Deserialize and crashes the DLCWorld load.
-static const uintptr_t ADDR_SUB_935400 = 0x00935400;   // PC WorldComponent::Deserialize
+static const uintptr_t ADDR_SUB_935400 = EXE(0x00935400);   // PC WorldComponent::Deserialize
 
 static int g_dlcwcCount = 0;

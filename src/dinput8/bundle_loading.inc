@@ -74,7 +74,7 @@ static bool PatchArchiveLookup() {
 // Patched at the tail (0x9CA7E4, `pop edi/esi/ebp/ebx; retn 4`, 7 bytes) so the body runs first;
 // esi is this+0x18 there (`add esi,18h` at 0x9CA7D4). The table is extended rather than the lookup
 // hooked because dword_F0E868 has 48 consumers and sub_96AD80 only 3.
-static const uintptr_t ADDR_REGISTRY_TAIL = 0x009CA7E4;
+static const uintptr_t ADDR_REGISTRY_TAIL = EXE(0x009CA7E4);
 static const uint32_t  DLCWORLD_ID        = 0x60AE0000;
 static const char      kDlcWorldName[]    = "DLCWorld";
 
@@ -195,8 +195,8 @@ extern "C" void __cdecl AppendDlcWorld(uint8_t* esiAtTail) {
 //     if ((h[2] & 0x10000000) && h[0])  keep;  else  erase(index);
 // Logging the array on entry shows dropped items. Hooked through the vtable (the 4-byte prologues
 // do not fit a 5-byte jmp).
-static const uintptr_t ADDR_VT_MILIST   = 0x00D99E18;   // MissionItemList
-static const uintptr_t ADDR_VT_MISCENE  = 0x00D99F20;   // MissionItemSceneSequencer
+static const uintptr_t ADDR_VT_MILIST   = EXE(0x00D99E18);   // MissionItemList
+static const uintptr_t ADDR_VT_MISCENE  = EXE(0x00D99F20);   // MissionItemSceneSequencer
 static const uint32_t  VT_SLOT_START    = 22;           // called as vtable+88
 
 typedef void (__thiscall* MissionStartFn)(void*);
@@ -319,10 +319,10 @@ static const uint32_t UID_KING_CORRUPTED= 0x8DF08064;   // King_Corrupted (th f2
 //     handle = sub_513BC0(&refMgr, uid, 0);                 // __thiscall
 //     sub_516810(*(void**)0xE46938, *(void**)0xE4693C,      // plain globals
 //                uid, &dword_E484CC, 0, 0, 0);              // __cdecl, 7 args
-static const uintptr_t ADDR_REQUEST_RESOURCE = 0x00516810;
-static const uintptr_t ADDR_LOADCTX_A        = 0x00E46938;   // sub_520240() returns this
-static const uintptr_t ADDR_LOADCTX_B        = 0x00E4693C;   // sub_520250() returns this
-static const uintptr_t ADDR_LOAD_TAG         = 0x00E484CC;
+static const uintptr_t ADDR_REQUEST_RESOURCE = EXE(0x00516810);
+static const uintptr_t ADDR_LOADCTX_A        = EXE(0x00E46938);   // sub_520240() returns this
+static const uintptr_t ADDR_LOADCTX_B        = EXE(0x00E4693C);   // sub_520250() returns this
+static const uintptr_t ADDR_LOAD_TAG         = EXE(0x00E484CC);
 
 // DLCLoadOnDemandAddon 0xa741c06c -> LoadOnDemandObjects[12]
 static const uint32_t kLoadOnDemand[12] = {
@@ -367,7 +367,7 @@ static bool g_mkLodEnabled  = false;   // OPT-IN: dlc_dll.cfg DLC_MK_LOD turns i
 
 static void DlcLoadOnDemandApply() {
     if (g_lodRequested) return;
-    void* mgr = reinterpret_cast<void*>(0x00E483B0);          // the ref manager (its ADDRESS)
+    void* mgr = reinterpret_cast<void*>(EXE(0x00E483B0));          // the ref manager (its ADDRESS)
     uint32_t ctxA = *reinterpret_cast<uint32_t*>(ADDR_LOADCTX_A);
     uint32_t ctxB = *reinterpret_cast<uint32_t*>(ADDR_LOADCTX_B);
     // The streaming context globals are both 0xFFFFFFFF outside a world load, and sub_516810 faults with
@@ -407,7 +407,7 @@ static void* g_kingPack = nullptr;   // King_Corrupted ObjectPack, captured when
 // thread's job pump (sub_51AFE0 -> sub_51AA40) for job type 0:
 //     sub_526380(bundleId, job+52, job+36, job+40)
 // First instruction `mov eax, dword_EE9318` is exactly 5 bytes.
-static const uintptr_t ADDR_LOAD_BUNDLE = 0x00526380;
+static const uintptr_t ADDR_LOAD_BUNDLE = EXE(0x00526380);
 static uintptr_t g_resumeLoadBundle = ADDR_LOAD_BUNDLE + 5;
 
 static volatile uint32_t g_loaderBundleId = 0;
@@ -425,8 +425,8 @@ extern "C" void __cdecl LogLoadBundle(uint32_t a1, uint32_t a2, uint32_t a3, uin
 
 // The job pump calls the bundle load at 0x51ABB5 (the only call site). Wrapped so the uid-map lock
 // can be checked after each bundle. Loader thread only.
-static const uintptr_t ADDR_LOADER_BUNDLE_CALL = 0x0051ABB5;
-static uintptr_t g_realLoadBundleFn = 0x00526380;
+static const uintptr_t ADDR_LOADER_BUNDLE_CALL = EXE(0x0051ABB5);
+static uintptr_t g_realLoadBundleFn = EXE(0x00526380);
 static uintptr_t g_loaderCallRet = 0;
 extern "C" void __cdecl LoaderBundleDone() {
     const LONG held = UidLockDepthMine();
@@ -444,8 +444,8 @@ __declspec(naked) void LoaderBundleCallWrap() {
 }
 // Diagnostic, read-only: create-by-uid sub_536A90(hash, uid, existing) -> sub_534F70. For DLC classes,
 // looks the uid up first (sub_534F20, thiscall on *0xF0E864) and logs an existing mapping.
-static const uintptr_t ADDR_CREATE_BY_UID = 0x00536A90;
-static uintptr_t g_createByUidResume = 0x00536A98;
+static const uintptr_t ADDR_CREATE_BY_UID = EXE(0x00536A90);
+static uintptr_t g_createByUidResume = EXE(0x00536A98);
 static int g_cbuLogs = 0;
 extern "C" void __cdecl CreateByUidProbe(uint32_t mgr, uint32_t hash, uint32_t uid, uint32_t existing) {
     if (!uid || !mgr || g_cbuLogs >= 60) return;
@@ -453,7 +453,7 @@ extern "C" void __cdecl CreateByUidProbe(uint32_t mgr, uint32_t hash, uint32_t u
     if (!ourVt) return;
     const LONG entry = UidLockDepthMine();
     uintptr_t old = 0;
-    __try { old = reinterpret_cast<uintptr_t (__thiscall*)(uint32_t, int)>(0x00534F20)(mgr, static_cast<int>(uid)); }
+    __try { old = reinterpret_cast<uintptr_t (__thiscall*)(uint32_t, int)>(EXE(0x00534F20))(mgr, static_cast<int>(uid)); }
     __except (EXCEPTION_EXECUTE_HANDLER) { old = 0; }
     UidLockRestore(entry, "CreateByUidProbe", uid);
     if (!old) return;
@@ -502,7 +502,7 @@ static bool PatchCreateByUidProbe() {
 // `mov ecx,[ebx] / mov edx,[ecx] / mov eax,[edx+8]` then `push esi / call eax` (slot 2); [esp+0Ch]
 // uid, [esp+10h] type hash, ebx = slot. Logs null objects, DLC types without their class's vtable,
 // and EnergizeObjects.
-static uintptr_t g_deserSlotResume = 0x00515BD8;
+static uintptr_t g_deserSlotResume = EXE(0x00515BD8);
 static int g_dsLogs = 0;
 extern "C" void __cdecl DeserSlotProbe(uint32_t slot, uint32_t uid, uint32_t typeHash) {
     if (g_dsLogs >= 48) return;
@@ -541,12 +541,12 @@ __declspec(naked) void DeserSlotHook() {
     }
 }
 static bool PatchDeserSlotProbe() {
-    uint8_t* p = reinterpret_cast<uint8_t*>(0x00515BD1);
+    uint8_t* p = reinterpret_cast<uint8_t*>(EXE(0x00515BD1));
     static const uint8_t kExpect[7] = { 0x8B, 0x0B, 0x8B, 0x11, 0x8B, 0x42, 0x08 };
     if (memcmp(p, kExpect, 7) != 0) { Log("[uid] deserialize-slot probe: bytes differ -- not installed"); return false; }
     DWORD oldProtect;
     if (!VirtualProtect(p, 7, PAGE_EXECUTE_READWRITE, &oldProtect)) return false;
-    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&DeserSlotHook) - (0x00515BD1 + 5));
+    const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&DeserSlotHook) - (EXE(0x00515BD1) + 5));
     p[0] = 0xE9; memcpy(p + 1, &rel, 4); p[5] = 0x90; p[6] = 0x90;
     VirtualProtect(p, 7, oldProtect, &oldProtect);
     Log("[uid] deserialize-slot probe installed at 0x00515bd1");
@@ -555,8 +555,9 @@ static bool PatchDeserSlotProbe() {
 
 static bool PatchLoaderBundleCallSite() {
     uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_LOADER_BUNDLE_CALL);
-    static const uint8_t kExpect[5] = { 0xE8, 0xC6, 0xB7, 0x00, 0x00 };
-    if (memcmp(p, kExpect, 5) != 0) {
+    static const uint8_t kSteam[5] = { 0xE8, 0xC6, 0xB7, 0x00, 0x00 };
+    static const uint8_t kGog[5]   = { 0xE8, 0xA6, 0xB7, 0x00, 0x00 };
+    if (memcmp(p, exe::Pick(kSteam, kGog), 5) != 0) {
         Log("[uid] loader bundle call site: bytes differ (%02x %02x %02x %02x %02x) -- not patched",
             p[0], p[1], p[2], p[3], p[4]);
         return false;
@@ -572,6 +573,7 @@ static bool PatchLoaderBundleCallSite() {
     return true;
 }
 
+static const uintptr_t kExeEE9318 = EXE(0x00EE9318);
 __declspec(naked) void LoadBundleHook() {
     __asm {
         pushad
@@ -588,14 +590,14 @@ __declspec(naked) void LoadBundleHook() {
         add  esp, 16
         popfd
         popad
-        mov  eax, dword ptr [0x00EE9318]   // displaced 5-byte instruction
+        mov  eax, kExeEE9318   // displaced 5-byte instruction
         jmp  [g_resumeLoadBundle]
     }
 }
 
 static void PatchLoadBundle() {
     uint8_t* p = reinterpret_cast<uint8_t*>(ADDR_LOAD_BUNDLE);
-    if (p[0] != 0xA1 || p[1] != 0x18 || p[2] != 0x93 || p[3] != 0xEE || p[4] != 0x00) {
+    if (p[0] != 0xA1 || *reinterpret_cast<uint32_t*>(p + 1) != kExeEE9318) {
         Log("[load] bundle hook: unexpected bytes (%02x %02x %02x %02x %02x) -- not patching",
             p[0], p[1], p[2], p[3], p[4]);
         return;
@@ -635,7 +637,7 @@ static void PatchLoadBundle() {
 //     sub_5167B0(0, v27, sub_520250(), uid, &dword_E484CC, sub_87AF10, ctx20, 0);
 // A1 is the archive index resolved from the uid through dword_F0E868 ("PC_<world>"); an unregistered
 // uid gives "PC_Unknown". Displaces 8B 44 24 20 / 8B 4C 24 1C (8 bytes, no relatives).
-static const uintptr_t ADDR_REQ_LOAD = 0x005167B0;
+static const uintptr_t ADDR_REQ_LOAD = EXE(0x005167B0);
 static uintptr_t g_resumeReqLoad = ADDR_REQ_LOAD + 8;
 
 extern "C" void __cdecl LogReqLoad(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
@@ -645,7 +647,7 @@ extern "C" void __cdecl LogReqLoad(uint32_t a0, uint32_t a1, uint32_t a2, uint32
     if (n++ >= 600) return;
     // resolve the uid through the engine's table, so the log shows the archive name
     const char* world = "?";
-    uint8_t* reg = *reinterpret_cast<uint8_t**>(0x00F0E868);
+    uint8_t* reg = *reinterpret_cast<uint8_t**>(EXE(0x00F0E868));
     if (reg && !IsBadReadPtr(reg + 0x1C, 8)) {
         uint32_t* arr = *reinterpret_cast<uint32_t**>(reg + 0x1C);
         uint32_t cnt = (*reinterpret_cast<uint32_t*>(reg + 0x20)) & 0x3FFF;
@@ -725,8 +727,8 @@ static void PatchReqLoad() {
 //           && !this[11][3] /* no request pending */)
 //               sub_9B7FA0(dword_F0E82C, &templateRef, 0, 0)   -> sub_5167B0
 //   sub_A804B0  true iff the template is in the pack's ObjectsHnd and not in Objects.
-static const uintptr_t ADDR_REQ_TEMPLATE = 0x00931CF0;   // 56 57 8B 7C 24 0C          (6 bytes)
-static const uintptr_t ADDR_GET_TEMPLATE = 0x00937FC0;   // 83 EC 0C 56 8B F1          (6 bytes)
+static const uintptr_t ADDR_REQ_TEMPLATE = EXE(0x00931CF0);   // 56 57 8B 7C 24 0C          (6 bytes)
+static const uintptr_t ADDR_GET_TEMPLATE = EXE(0x00937FC0);   // 83 EC 0C 56 8B F1          (6 bytes)
 static uintptr_t g_resumeReqTemplate = ADDR_REQ_TEMPLATE + 6;
 static uintptr_t g_resumeGetTemplate = ADDR_GET_TEMPLATE + 6;
 
@@ -839,7 +841,7 @@ static void PatchOne(uintptr_t addr, const uint8_t* want, size_t n, void* hook, 
 // sub_9B7FA0:
 //     if (*(BYTE*)(this+0x28))  sub_5167B0(1, *(this+8), 0, uid, &dword_E484CC, cb, ctx, 0);
 //     else                      sub_97F820(ecx = this+0x2C, {uid, cb, ctx}, 0);   // defer
-static const uintptr_t ADDR_ONDEMAND_REQ = 0x009B7FA0;   // 83 EC 0C 53 8B D9   (6 bytes)
+static const uintptr_t ADDR_ONDEMAND_REQ = EXE(0x009B7FA0);   // 83 EC 0C 53 8B D9   (6 bytes)
 static uintptr_t g_resumeOnDemandReq = ADDR_ONDEMAND_REQ + 6;
 
 // sub_509BD0 resolves an archive name to its index; table = *(*(mgr + 40) + 68), entry =
@@ -855,7 +857,7 @@ static int LodDlcArchiveIndex(uint32_t uid) {
     if (tries++ > 32) return -1;
     int idx = -1;
     __try {
-        idx = reinterpret_cast<ArchiveIndexForUidFn>(0x00915C30)(uid);
+        idx = reinterpret_cast<ArchiveIndexForUidFn>(EXE(0x00915C30))(uid);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[arch] sub_915C30(%08x) FAULTED code=%08X", uid, GetExceptionCode());
         return -1;
@@ -904,7 +906,7 @@ static void ForceLodDlcRequest(uint32_t uid) {
     if (nDone < 16) done[nDone++] = uid;
     __try {
         char r = reinterpret_cast<ReqLoadFn>(ADDR_REQ_LOAD)(
-            1, static_cast<uint32_t>(idx), 0, uid, 0x00E484CC, 0, 0, 0);
+            1, static_cast<uint32_t>(idx), 0, uid, EXE(0x00E484CC), 0, 0, 0);
         Log("[mk] STREAM uid=%08x requested from archive %d -> ret=%d", uid, idx, r);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Log("[mk] STREAM uid=%08x FAULTED code=%08X", uid, GetExceptionCode());
@@ -982,7 +984,7 @@ static void PatchSpawnProbes() {
 // Diagnostic: the uid<->world registry, re-dumped when its count changes
 static void DumpWorldRegistry() {
     static uint32_t s_lastCount = 0xFFFFFFFFu;
-    uint8_t* reg = *reinterpret_cast<uint8_t**>(0x00F0E868);
+    uint8_t* reg = *reinterpret_cast<uint8_t**>(EXE(0x00F0E868));
     if (!reg || IsBadReadPtr(reg + 0x1C, 8)) return;
     uint32_t* arr = *reinterpret_cast<uint32_t**>(reg + 0x1C);
     uint32_t cnt = (*reinterpret_cast<uint32_t*>(reg + 0x20)) & 0x3FFF;
@@ -1008,10 +1010,10 @@ static void MourningKingProbe() {
     if (now - s_last < 500) return;
     s_last = now;
     if (++s_ticks > 2400) return;                 // ~20 min of polling, then give up
-    void* reg = *reinterpret_cast<void**>(0x00F0E864);
+    void* reg = *reinterpret_cast<void**>(EXE(0x00F0E864));
     if (!reg) return;
     typedef void* (__thiscall *FindByUidFn)(void* registry, uint32_t uid);
-    FindByUidFn find = reinterpret_cast<FindByUidFn>(0x00534F20);
+    FindByUidFn find = reinterpret_cast<FindByUidFn>(EXE(0x00534F20));
     // all 12 on-demand uids; the English LocalizationPackage is the control
     struct { uint32_t uid; const char* nm; } q[] = {
         { 0x28620445u,        "LoD bundle Hunter"            },
@@ -1069,7 +1071,7 @@ static void KingPackTick() {
 // archive, +40 = 0 disabled; sub_93A2E0 enables). sub_9B7FA0 loads from the single archive *(this+8).
 static void OnDemandLoaderTick() {
     static uint32_t s_arch = 0xFFFFFFFEu; static uint8_t s_en = 0xFF; static uint32_t s_qn = 0xFFFFFFFFu;
-    uint32_t self = *reinterpret_cast<uint32_t*>(0x00F0E82C);
+    uint32_t self = *reinterpret_cast<uint32_t*>(EXE(0x00F0E82C));
     if (!self || IsBadReadPtr(reinterpret_cast<void*>(self), 44)) return;
     uint32_t arch = *reinterpret_cast<uint32_t*>(self + 8);
     uint8_t  en   = *reinterpret_cast<uint8_t*>(self + 40);
@@ -1111,7 +1113,7 @@ static void KingPackHandlesTick() {
 // key of every effect (EKFramejob* excepted) at the shader lookup sub_4E70A0 (key object = arg 2, u64
 // at +0), with a timestamp, for checking against EKShadersPC.BIN. DLC_NO_SHADER_KEY_PROBE disables it.
 static bool g_noKeyProbe = false;
-static const uintptr_t ADDR_SHADER_LOOKUP = 0x004E70A0;     // A1 48 07 F3 00  mov eax, [F30748h]
+static const uintptr_t ADDR_SHADER_LOOKUP = EXE(0x004E70A0);     // A1 48 07 F3 00  mov eax, [F30748h]
 static uintptr_t g_shaderLookupResume = ADDR_SHADER_LOOKUP + 5;
 static uint64_t g_keySeen[4096];
 static volatile LONG g_keySeenN = 0;
@@ -1130,6 +1132,7 @@ extern "C" void __stdcall ShaderKeyProbe(const uint32_t* keyObj) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+static const uintptr_t kExeF30748 = EXE(0x00F30748);
 __declspec(naked) void ShaderLookupHook() {
     __asm {
         pushad
@@ -1138,7 +1141,8 @@ __declspec(naked) void ShaderLookupHook() {
         call ShaderKeyProbe
         popfd
         popad
-        mov  eax, dword ptr ds:[0x00F30748]   // displaced
+        mov  eax, kExeF30748   // displaced
+        mov  eax, dword ptr [eax]
         jmp  dword ptr [g_shaderLookupResume]
     }
 }

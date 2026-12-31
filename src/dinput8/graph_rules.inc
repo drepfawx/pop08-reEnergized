@@ -144,7 +144,7 @@ enum : uint32_t {
 static bool g_forceRuleRuntime = false;
 // Books nest: Evaluate calls slot 12 on every element, which is Evaluate again on a book, and each
 // nested book runs its own LoadRulesOnDemand when reached
-static const uint32_t VT_GRAPHRULEBOOK = 0x00D8AA08;
+static const uint32_t VT_GRAPHRULEBOOK = EXE(0x00D8AA08);
 
 static void DlcGraphDumpBook(const char* what, uint32_t book) {
     if (!book || IsBadReadPtr(reinterpret_cast<void*>(book), 76)) {
@@ -219,9 +219,9 @@ static void DlcGraphDumpBook(const char* what, uint32_t book) {
 //     a version/date comparison on sub_AB99D0(0xDD11B1BA)
 // The probe reports each gate.
 
-static const uintptr_t ADDR_RULE_EVALUATE = 0x0097B0D0;   // 56 8B F1 8A 46 1C   6 displaced
-static const uintptr_t ADDR_RULE_EXECUTE  = 0x00970C00;   // 83 EC 0C 53 55      5 displaced
-static const uintptr_t ADDR_TUT_QUEUE     = 0x007BC370;   // 51 53 55 8B E9      5 displaced
+static const uintptr_t ADDR_RULE_EVALUATE = EXE(0x0097B0D0);   // 56 8B F1 8A 46 1C   6 displaced
+static const uintptr_t ADDR_RULE_EXECUTE  = EXE(0x00970C00);   // 83 EC 0C 53 55      5 displaced
+static const uintptr_t ADDR_TUT_QUEUE     = EXE(0x007BC370);   // 51 53 55 8B E9      5 displaced
 static uintptr_t g_resumeRuleEval = ADDR_RULE_EVALUATE + 6;
 static uintptr_t g_resumeRuleExec = ADDR_RULE_EXECUTE  + 5;
 static uintptr_t g_resumeTutQueue = ADDR_TUT_QUEUE     + 5;
@@ -400,8 +400,8 @@ extern "C" void __cdecl TutQueueProbe(uint32_t handler, uint32_t info, uint32_t 
     }
     unsigned tutOn = 0xFFu;
     uint32_t glob = 0;
-    if (!IsBadReadPtr(reinterpret_cast<void*>(0x00F37F64), 4)) {
-        glob = *reinterpret_cast<uint32_t*>(0x00F37F64);
+    if (!IsBadReadPtr(reinterpret_cast<void*>(EXE(0x00F37F64)), 4)) {
+        glob = *reinterpret_cast<uint32_t*>(EXE(0x00F37F64));
         if (glob && !IsBadReadPtr(reinterpret_cast<void*>(glob + 0x385), 1))
             tutOn = *reinterpret_cast<uint8_t*>(glob + 0x385);
     }
@@ -537,7 +537,7 @@ static void RuleWatchTick() {
     // Watches CombatFX Rules (PLU 828d057e). Logged on change.
     {
         uint32_t ctx = 0;
-        ChargeReadU32(0x00F0E82C, &ctx);
+        ChargeReadU32(EXE(0x00F0E82C), &ctx);
         if (ctx && !IsBadReadPtr(reinterpret_cast<void*>(ctx), 52)) {
             uint32_t arr = 0, packed = 0, arch = 0;
             // deferred DArray at ctx+0x2C/+0x30 (sub_9B7FA0: lea ecx,[ebx+2Ch]; drained by sub_9BC140)
@@ -701,8 +701,8 @@ static bool DlcGraphMergeBook(uint32_t addon, uint32_t graph) {
     return true;
 }
 
-static const uintptr_t ADDR_ONDEMAND_CTX = 0x00F0E82C;   // holds the loader context object
-static const uintptr_t ADDR_ONDEMAND_REQ_FN = 0x009B7FA0;   // __thiscall(ctx, int** pHandle, a3, a4)
+static const uintptr_t ADDR_ONDEMAND_CTX = EXE(0x00F0E82C);   // holds the loader context object
+static const uintptr_t ADDR_ONDEMAND_REQ_FN = EXE(0x009B7FA0);   // __thiscall(ctx, int** pHandle, a3, a4)
 typedef char (__thiscall* OnDemandReqFn)(uint32_t ctx, uint32_t* pHandle, int a3, int a4);
 
 static uint8_t  g_bookAsked[5];
@@ -980,7 +980,7 @@ static void DlcRequestGraphBooksOnDemand() {
 // A book's vt[21] (PC sub_96C200) exits every child whose +0x1D is set, running its executions'
 // OnExit, which restores what EnableGraphRuleExecution2 switched off in base-game rules. The same
 // exit + reset runs on each merged rule before it is removed.
-static const uintptr_t ADDR_RULE_EXIT = 0x00964110;         // __thiscall(rule), retn  (X360 sub_823E0CB0)
+static const uintptr_t ADDR_RULE_EXIT = EXE(0x00964110);         // __thiscall(rule), retn  (X360 sub_823E0CB0)
 static bool CodeInImage(uint32_t fn);                       // defined with the quit guards
 
 static void RuleExitAndReset(uint32_t handle, int* exited) {

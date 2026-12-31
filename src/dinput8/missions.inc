@@ -12,7 +12,7 @@ static void MStateWalk(FILE* f, uint32_t h, int depth, int* n) {
     for (uint32_t o = 0x00; o < 0xD0; o += 4)
         fprintf(f, " %08x", *reinterpret_cast<uint32_t*>(obj + o));
     fprintf(f, "\n");
-    if (vt != 0x00D99E18) return;
+    if (vt != EXE(0x00D99E18)) return;
     uint32_t arr = *reinterpret_cast<uint32_t*>(obj + 156);
     uint32_t cnt = *reinterpret_cast<uint32_t*>(obj + 160) & 0x3FFF;
     if (!arr || cnt > 512 || IsBadReadPtr(reinterpret_cast<void*>(arr), cnt * 4)) return;
@@ -32,7 +32,7 @@ static void MissionStateSnapshotTick() {
     if (!f) return;
     int n = 0;
     __try {
-        const uint32_t mm = *reinterpret_cast<uint32_t*>(0x00F0E86C);
+        const uint32_t mm = *reinterpret_cast<uint32_t*>(EXE(0x00F0E86C));
         const uint32_t root = mm ? *reinterpret_cast<uint32_t*>(mm + 72) : 0;   // holder(+40)+32
         fprintf(f, "world=%08x MissionManager=%08x root handle=%08x\n", CurrentWorldUid(), mm, root);
         if (mm && !IsBadReadPtr(reinterpret_cast<void*>(mm), 0x100)) {
@@ -127,7 +127,7 @@ __declspec(naked) void MISceneStartHook() {
 // calls it only when the /mission name resolved to a live uid, and skips it silently on a miss.
 // Logging the uid shows whether DLC_Root (d3258002) became the root. The 5-byte prologue is
 // whole instructions.
-static const uintptr_t ADDR_SET_ROOT_MISSION = 0x00A88F30;
+static const uintptr_t ADDR_SET_ROOT_MISSION = EXE(0x00A88F30);
 static uintptr_t g_resumeSetRoot = ADDR_SET_ROOT_MISSION + 5;
 
 uint32_t g_bootRootUid = 0;   // the root WinMain's mission bootstrap set (/mission:pop0_root)
@@ -225,15 +225,15 @@ __declspec(naked) void RegistryTailHook() {
 
 // Diagnostic: log the world-load entry points (sub_407150 and the registry) on every boot,
 // so a normal boot and a DLC boot can be compared.
-static const uintptr_t ADDR_SUB_407150 = 0x00407150;   // prologue: A1 18 93 EE 00 (5 bytes)
-static const uintptr_t ADDR_SUB_96AD80 = 0x0096AD80;   // prologue: 53 55 56 57 8B D9 (6 bytes)
-static const uintptr_t ADDR_SUB_9CA650 = 0x009CA650;   // prologue: 53 55 56 57 8B 7C 24 14 (8)
-static uintptr_t g_resume407150 = 0x00407155;
-static uintptr_t g_resume96AD80 = 0x0096AD86;
-static uintptr_t g_resume9CA650 = 0x009CA658;
+static const uintptr_t ADDR_SUB_407150 = EXE(0x00407150);   // prologue: A1 18 93 EE 00 (5 bytes)
+static const uintptr_t ADDR_SUB_96AD80 = EXE(0x0096AD80);   // prologue: 53 55 56 57 8B D9 (6 bytes)
+static const uintptr_t ADDR_SUB_9CA650 = EXE(0x009CA650);   // prologue: 53 55 56 57 8B 7C 24 14 (8)
+static uintptr_t g_resume407150 = EXE(0x00407155);
+static uintptr_t g_resume96AD80 = EXE(0x0096AD86);
+static uintptr_t g_resume9CA650 = EXE(0x009CA658);
 
 static void LogRegistrySnapshot(const char* when) {
-    uint8_t* reg = *reinterpret_cast<uint8_t**>(0x00F0E868);
+    uint8_t* reg = *reinterpret_cast<uint8_t**>(EXE(0x00F0E868));
     if (!reg) { Log("[dlc] %s: dword_F0E868 = NULL", when); return; }
     if (IsBadReadPtr(reg + 0x1C, 8)) { Log("[dlc] %s: dword_F0E868 = %p (unreadable)", when, reg); return; }
     uint8_t** arr = *reinterpret_cast<uint8_t***>(reg + 0x1C);
@@ -279,7 +279,8 @@ __declspec(naked) void Sub407150Hook() {
         add esp, 4
         popfd
         popad
-        mov eax, dword ptr ds:[0x00EE9318]      // the displaced prologue
+        mov  eax, kExeEE9318      // the displaced prologue
+        mov  eax, dword ptr [eax]
         jmp [g_resume407150]
     }
 }
@@ -345,19 +346,19 @@ void SlotResolveHook();
 void BlockStreamHook();
 void BlockReadHook();
 void ResSetupHook();
-static const uintptr_t ADDR_SUB_5017B0_FWD = 0x005017B0;
-static const uintptr_t ADDR_BLOCKREAD_FWD = 0x004F451D;
-static const uintptr_t ADDR_SUB_4F44F0_FWD = 0x004F44F0;
-static const uintptr_t ADDR_SUB_5137B0_FWD = 0x005137B0;
+static const uintptr_t ADDR_SUB_5017B0_FWD = EXE(0x005017B0);
+static const uintptr_t ADDR_BLOCKREAD_FWD = EXE(0x004F451D);
+static const uintptr_t ADDR_SUB_4F44F0_FWD = EXE(0x004F44F0);
+static const uintptr_t ADDR_SUB_5137B0_FWD = EXE(0x005137B0);
 void CursorHook();
 extern "C" void __cdecl DumpCursors(void);
 void ConstructByUidHook();
-static const uintptr_t ADDR_SUB_509C50_FWD = 0x00509C50;
+static const uintptr_t ADDR_SUB_509C50_FWD = EXE(0x00509C50);
 void NestedObjectHook();
-static const uintptr_t ADDR_SUB_956C60_FWD = 0x00956C60;
-static const uintptr_t ADDR_SUB_515B50_FWD = 0x00515B50;
+static const uintptr_t ADDR_SUB_956C60_FWD = EXE(0x00956C60);
+static const uintptr_t ADDR_SUB_515B50_FWD = EXE(0x00515B50);
 
 // Diagnostic: sub_473C00 (stream@ecx, dest, ti), the in-place embedded reader (PS3 sub_1399A8).
 // It reads the [uid][typehash] header and calls Deserialize (slot 2) on the object at dest.
 // Logs dest and caller when dest has a null vtable (historic DuelPackAddon fault at 0x473C54).
-static uintptr_t g_resume473C00 = 0x00473C07;   // 55 56 8B F1 8B 46 10 = 7 displaced bytes
+static uintptr_t g_resume473C00 = EXE(0x00473C07);   // 55 56 8B F1 8B 46 10 = 7 displaced bytes

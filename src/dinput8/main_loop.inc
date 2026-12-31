@@ -6,7 +6,7 @@ static PeekMessageA_t g_realPeekMessageA = nullptr;
 // title. The class name stays.
 static const char kWindowTitle[] = "Prince of Persia: reEnergized";
 static void PatchWindowTitle() {
-    static const uintptr_t kPush = 0x004018BA;
+    static const uintptr_t kPush = EXE(0x004018BA);
     static const uint8_t want[5] = { 0x68, 0x6C, 0x9B, 0xD2, 0x00 };   // push 0xD29B6C
     uint8_t* p = reinterpret_cast<uint8_t*>(kPush);
     if (memcmp(p, want, sizeof want) != 0) {
@@ -33,14 +33,14 @@ static BOOL WINAPI MyPeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UI
     }
     EnergizeHostFrameTick();
     // A window-mode wrapper (dxwnd for example) replaces the import slot after us: call whatever it holds now, so the wrapper still runs. If the slot is still ours, call the real function.
-    PeekMessageA_t next = *reinterpret_cast<PeekMessageA_t volatile*>(0x00D25394);
+    PeekMessageA_t next = *reinterpret_cast<PeekMessageA_t volatile*>(EXE(0x00D25394));
     if (next == &MyPeekMessageA || !next) next = g_realPeekMessageA;
     return next(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg);
 }
 
 static PeekMessageA_t g_peekThunk = &MyPeekMessageA;
 static void PatchPeekMessageCallSite() {
-    static const uintptr_t kLoad = 0x00846118;
+    static const uintptr_t kLoad = EXE(0x00846118);
     static const uint8_t want[6] = { 0x8B, 0x3D, 0x94, 0x53, 0xD2, 0x00 };
     if (memcmp(reinterpret_cast<void*>(kLoad), want, sizeof want) != 0) {
         Log("[dlc] message pump: unexpected bytes at %08x -- tick stays on the import slot", static_cast<unsigned>(kLoad));
@@ -58,7 +58,7 @@ static void PatchPeekMessageCallSite() {
 
 static bool HookMainLoop() {
     DWORD oldProtect;
-    uintptr_t* iat = reinterpret_cast<uintptr_t*>(0x00D25394);
+    uintptr_t* iat = reinterpret_cast<uintptr_t*>(EXE(0x00D25394));
     if (!VirtualProtect(iat, sizeof(uintptr_t), PAGE_EXECUTE_READWRITE, &oldProtect)) {
         Log("[dlc] HookMainLoop: VirtualProtect failed %lu", GetLastError());
         return false;
@@ -79,8 +79,8 @@ static bool HookMainLoop() {
 //   ebp = shader system; +0x88 = effect records (76 bytes, std::string name at +4), +0x8C count
 // The patch replays the two covered instructions (movzx eax,[esi]; mov ecx,[ebp+8Ch]) and
 // resumes at 0x4E7263.
-static const uintptr_t ADDR_SHADER_MISS        = 0x004E725A;
-static const uintptr_t ADDR_SHADER_MISS_RESUME = 0x004E7263;
+static const uintptr_t ADDR_SHADER_MISS        = EXE(0x004E725A);
+static const uintptr_t ADDR_SHADER_MISS_RESUME = EXE(0x004E7263);
 
 static uint64_t g_missKeys[1024];
 static int      g_missCount   = 0;

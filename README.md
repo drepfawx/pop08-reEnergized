@@ -12,7 +12,7 @@ In March 2009, Ubisoft released the Epilogue for the PS3 and Xbox 360, picking u
 
 ## Requirements
 
-1. A retail PC copy of *Prince of Persia* (2008) on Steam
+1. A retail PC copy of *Prince of Persia* (2008), from Steam or GOG
 2. The Epilogue files from a **PS3 or Xbox 360** copy you own (either console works, you don't need both):
 
    | | PS3 | Xbox 360 |
@@ -30,7 +30,7 @@ In March 2009, Ubisoft released the Epilogue for the PS3 and Xbox 360, picking u
 
 ### Step 1: Convert and install the DLC
 
-Run `reEnergized-gui.exe`. Choose the folder with your PS3 or Xbox 360 Epilogue files under **Console Epilogue Folder** and your game folder under **PC Game Folder** (a Steam install is found automatically), then select **Convert & Install**. The conversion takes a few minutes. It installs the converted DLC and the mod's DLLs, so there's nothing to copy by hand.
+Run `reEnergized-gui.exe`. Choose the folder with your PS3 or Xbox 360 Epilogue files under **Console Epilogue Folder** and your game folder under **PC Game Folder** (a Steam or GOG install is found automatically), then select **Convert & Install**. The conversion takes a few minutes. It installs the converted DLC and the mod's DLLs, so there's nothing to copy by hand.
 
 <p align="center">
   <img width="635" height="354" alt="image" src="https://github.com/user-attachments/assets/5902d8c9-700d-48ea-b912-be968bbb56e2" />
@@ -44,7 +44,7 @@ reEnergized-cli.exe "C:\Path\To\Epilogue_Files" "C:\Program Files (x86)\Steam\st
 
 Nothing else needs installing for Xbox 360 files: the tool that decodes the Xbox 360 audio (vgmstream) is packed into both executables.
 
-The converter backs up your original shader bank as `ekshaderspccompress.bin.retail_bak` and places the converted files into a new `dlc\` folder inside your game folder. It puts `dinput8.dll` next to `PrinceOfPersia_Launcher.exe` and the other DLLs into `dlc\`.
+The converter backs up your original shader bank as `ekshaderspccompress.bin.retail_bak` and places the converted files into a new `dlc\` folder inside your game folder. It puts `dinput8.dll` next to the game exe (`PrinceOfPersia_Launcher.exe` on Steam, `Prince of Persia.exe` on GOG) and the other DLLs into `dlc\`.
 
 ### Step 2: Play
 

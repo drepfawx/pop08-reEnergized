@@ -20,20 +20,20 @@ static bool g_keepOutroTeleport = false;
 
 static const uint32_t UID_OUTRO_ACTING[2] = { 0x0922974Fu,   // the Prince's outro ActingClip
                                               0x09229750u }; // Elika's (LoverActor a33f44d4)
-static const uintptr_t VT_ACTINGCLIP         = 0x00D52738;
-static const uintptr_t ADDR_ACTINGCLIP_BEGIN = 0x0068C690;
-static const uintptr_t ADDR_EMPTY_REF        = 0x00513B60;   // __thiscall(ecx = 0xE483B0, 0, 0) -> the shared empty handle (+1 ref)
-static const uintptr_t ADDR_REF_OWNER        = 0x00E483B0;
+static const uintptr_t VT_ACTINGCLIP         = EXE(0x00D52738);
+static const uintptr_t ADDR_ACTINGCLIP_BEGIN = EXE(0x0068C690);
+static const uintptr_t ADDR_EMPTY_REF        = EXE(0x00513B60);   // __thiscall(ecx = 0xE483B0, 0, 0) -> the shared empty handle (+1 ref)
+static const uintptr_t ADDR_REF_OWNER        = EXE(0x00E483B0);
 
 typedef int (__thiscall *ClipBeginFn)(void*);
 static ClipBeginFn g_actingClipBegin = nullptr;
 
 static void* OutroFindUid(uint32_t uid) {
-    void* reg = *reinterpret_cast<void**>(0x00F0E864);
+    void* reg = *reinterpret_cast<void**>(EXE(0x00F0E864));
     if (!reg) return nullptr;
     typedef void* (__thiscall *FindFn)(void*, uint32_t);
     void* o = nullptr;
-    __try { o = reinterpret_cast<FindFn>(0x00534F20)(reg, uid); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { o = reinterpret_cast<FindFn>(EXE(0x00534F20))(reg, uid); } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return o;
 }
 
